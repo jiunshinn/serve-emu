@@ -119,14 +119,34 @@ function spawnLogcat(serial: string): LogcatChild {
   return spawnAdb(serial, ["logcat", "-T", "1", "-v", "threadtime"]);
 }
 
+const TEXT_ENCODER = new TextEncoder();
+
 // Payloads are typed by the shared contract so the UI parser cannot drift.
 function encodeEvent<Event extends keyof LogcatEventMap>(
   event: Event,
   value: LogcatEventMap[Event],
 ): Uint8Array {
-  return new TextEncoder().encode(
+  return TEXT_ENCODER.encode(
     `event: ${event}\ndata: ${JSON.stringify(value)}\n\n`,
   );
+}
+
+function isAsciiWs(code: number): boolean {
+  return code === 32 || (code >= 9 && code <= 13);
+}
+
+function extractThreadtimePid(line: string): string | undefined {
+  const len = line.length;
+  let i = 0;
+  // Skip leading whitespace and first 2 tokens (date, time), then return token 2 (pid).
+  for (let token = 0; token < 3; token++) {
+    while (i < len && isAsciiWs(line.charCodeAt(i))) i++;
+    if (i >= len) return undefined;
+    const start = i;
+    while (i < len && !isAsciiWs(line.charCodeAt(i))) i++;
+    if (token === 2) return line.slice(start, i);
+  }
+  return undefined;
 }
 
 class BoundedLineQueue {
@@ -148,10 +168,11 @@ class BoundedLineQueue {
     return this.#bytes;
   }
 
-  push(value: LogcatLine): number {
+  push(value: LogcatLine, precomputedBytes?: number): number {
     const bytes =
+      precomputedBytes ??
       Buffer.byteLength(value.line, "utf8") +
-      Buffer.byteLength(value.at, "utf8");
+        Buffer.byteLength(value.at, "utf8");
     let dropped = 0;
     if (bytes > this.maxBytes) {
       this.#droppedSinceFlush++;
@@ -177,9 +198,11 @@ class BoundedLineQueue {
   }
 
   drain(): { lines: LogcatLine[]; dropped: number } {
-    const lines = this.#entries
-      .slice(this.#head)
-      .map((entry) => entry.value);
+    const count = this.#entries.length - this.#head;
+    const lines = new Array<LogcatLine>(count);
+    for (let i = 0; i < count; i++) {
+      lines[i] = this.#entries[this.#head + i]!.value;
+    }
     const dropped = this.#droppedSinceFlush;
     this.#entries = [];
     this.#head = 0;
@@ -495,14 +518,33 @@ export class LogcatHub {
       text = text.slice(newline + 1);
       this.#discardingLongLine = false;
     }
-    const lines = `${this.#lineBuffer}${text}`.split("\n");
-    this.#lineBuffer = lines.pop() ?? "";
-    for (const rawLine of lines) {
-      this.#acceptSourceLine(rawLine.replace(/\r$/, ""));
+    let start = 0;
+    let nl = text.indexOf("\n");
+    if (nl === -1) {
+      this.#lineBuffer += text;
+    } else {
+      const firstEnd = nl > 0 && text.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+      const firstLine =
+        this.#lineBuffer.length > 0
+          ? `${this.#lineBuffer}${text.slice(0, firstEnd)}`
+          : text.slice(0, firstEnd);
+      this.#lineBuffer = "";
+      this.#acceptSourceLine(firstLine);
+      start = nl + 1;
+      while ((nl = text.indexOf("\n", start)) !== -1) {
+        const lineEnd =
+          nl > start && text.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+        if (lineEnd > start) {
+          this.#acceptSourceLine(text.slice(start, lineEnd));
+        }
+        start = nl + 1;
+      }
+      this.#lineBuffer = start < text.length ? text.slice(start) : "";
     }
     if (
+      this.#lineBuffer.length > 0 &&
       Buffer.byteLength(this.#lineBuffer, "utf8") >
-      this.#maxSourceLineBytes
+        this.#maxSourceLineBytes
     ) {
       this.#lineBuffer = "";
       this.#discardingLongLine = true;
@@ -512,36 +554,54 @@ export class LogcatHub {
 
   #acceptSourceLine(line: string): void {
     if (!line) return;
-    if (Buffer.byteLength(line, "utf8") > this.#maxSourceLineBytes) {
+    const lineBytes = Buffer.byteLength(line, "utf8");
+    if (lineBytes > this.#maxSourceLineBytes) {
       this.#recordSourceDrop();
       return;
     }
-    this.#dispatchLine(line);
+    this.#dispatchLine(line, lineBytes);
   }
 
-  #dispatchLine(line: string): void {
-    const value = { line, at: this.#now().toISOString() };
+  #dispatchLine(line: string, lineBytes?: number): void {
+    if (this.#subscribers.size === 0) return;
+    let lowerLine: string | undefined;
+    let pid: string | undefined;
+    let pidParsed = false;
+    let value: LogcatLine | null = null;
+    let totalBytes = 0;
     for (const subscriber of this.#subscribers.values()) {
-      if (!this.#matches(subscriber, line)) continue;
-      const dropped = subscriber.queue.push(value);
+      if (subscriber.search) {
+        lowerLine ??= line.toLowerCase();
+        if (!lowerLine.includes(subscriber.search)) continue;
+      }
+      if (subscriber.packageName) {
+        if (!pidParsed) {
+          pid = extractThreadtimePid(line);
+          pidParsed = true;
+        }
+        if (
+          !(
+            (pid && subscriber.pids.has(pid)) ||
+            line.includes(subscriber.packageName)
+          )
+        ) {
+          continue;
+        }
+      }
+      if (!value) {
+        const at = this.#now().toISOString();
+        value = { line, at };
+        totalBytes =
+          (lineBytes ?? Buffer.byteLength(line, "utf8")) +
+          Buffer.byteLength(at, "utf8");
+      }
+      const dropped = subscriber.queue.push(value, totalBytes);
       if (dropped > 0) {
         subscriber.totalDropped += dropped;
         this.#totals.droppedLines += dropped;
       }
       this.#scheduleFlush(subscriber);
     }
-  }
-
-  #matches(subscriber: Subscriber, line: string): boolean {
-    if (subscriber.search && !line.toLowerCase().includes(subscriber.search)) {
-      return false;
-    }
-    if (!subscriber.packageName) return true;
-    const pid = line.trim().split(/\s+/, 4)[2];
-    return Boolean(
-      (pid && subscriber.pids.has(pid)) ||
-        line.includes(subscriber.packageName),
-    );
   }
 
   #scheduleFlush(subscriber: Subscriber): void {

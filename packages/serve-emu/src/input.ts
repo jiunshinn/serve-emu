@@ -99,20 +99,52 @@ function optionalMetaState(value: unknown): number | undefined {
   return n;
 }
 
-function textBytes(text: string): Buffer {
-  const out: string[] = [];
-  let total = 0;
-  for (const char of text) {
-    const bytes = Buffer.byteLength(char, "utf8");
-    if (total + bytes > MAX_TEXT_BYTES) break;
-    out.push(char);
-    total += bytes;
+function truncateTextUtf8(text: string): string {
+  const byteLen = Buffer.byteLength(text, "utf8");
+  if (byteLen === text.length) {
+    return byteLen <= MAX_TEXT_BYTES ? text : text.slice(0, MAX_TEXT_BYTES);
   }
-  return Buffer.from(out.join(""), "utf8");
+  let total = 0;
+  let i = 0;
+  let hasLoneSurrogate = false;
+  const len = text.length;
+  while (i < len) {
+    const code = text.charCodeAt(i);
+    let step = 1;
+    let bytes: number;
+    if (code <= 0x7f) {
+      bytes = 1;
+    } else if (code <= 0x7ff) {
+      bytes = 2;
+    } else if (code >= 0xd800 && code <= 0xdfff) {
+      if (
+        code <= 0xdbff &&
+        i + 1 < len &&
+        (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00
+      ) {
+        bytes = 4;
+        step = 2;
+      } else {
+        bytes = 3;
+        hasLoneSurrogate = true;
+      }
+    } else {
+      bytes = 3;
+    }
+    if (total + bytes > MAX_TEXT_BYTES) break;
+    total += bytes;
+    i += step;
+  }
+  const sliced = i === len ? text : text.slice(0, i);
+  return hasLoneSurrogate ? Buffer.from(sliced, "utf8").toString("utf8") : sliced;
+}
+
+function textBytes(text: string): Buffer {
+  return Buffer.from(truncateTextUtf8(text), "utf8");
 }
 
 export function normalizeTextForControl(text: string): string {
-  return textBytes(text).toString("utf8");
+  return truncateTextUtf8(text);
 }
 
 export function parseGesture(value: unknown): Gesture {
@@ -153,7 +185,7 @@ export function parseGesture(value: unknown): Gesture {
       };
     case "text":
       if (typeof value.text !== "string") throw new Error("text must be a string");
-      return { type: "text", text: textBytes(value.text).toString("utf8") };
+      return { type: "text", text: truncateTextUtf8(value.text) };
     case "back":
     case "home":
     case "recents":
@@ -172,28 +204,31 @@ function touchPacket(
   pointerId = PRIMARY_POINTER_ID,
 ): Buffer {
   const buf = Buffer.allocUnsafe(32);
-  let o = 0;
-  buf.writeUInt8(TYPE_INJECT_TOUCH, o); o += 1;
-  buf.writeUInt8(action, o); o += 1;
-  buf.writeBigUInt64BE(pointerId, o); o += 8;
-  buf.writeInt32BE(Math.round(x), o); o += 4;
-  buf.writeInt32BE(Math.round(y), o); o += 4;
-  buf.writeUInt16BE(screen.width, o); o += 2;
-  buf.writeUInt16BE(screen.height, o); o += 2;
-  buf.writeUInt16BE(action === ACTION_UP ? 0 : PRESSURE_FULL, o); o += 2;
-  buf.writeUInt32BE(BUTTON_PRIMARY, o); o += 4;
-  buf.writeUInt32BE(action === ACTION_UP ? 0 : BUTTON_PRIMARY, o); o += 4;
+  buf[0] = TYPE_INJECT_TOUCH;
+  buf[1] = action;
+  if (pointerId >= 0n && pointerId <= 0xffffffffn) {
+    buf.writeUInt32BE(0, 2);
+    buf.writeUInt32BE(Number(pointerId), 6);
+  } else {
+    buf.writeBigUInt64BE(pointerId, 2);
+  }
+  buf.writeInt32BE(Math.round(x), 10);
+  buf.writeInt32BE(Math.round(y), 14);
+  buf.writeUInt16BE(screen.width, 18);
+  buf.writeUInt16BE(screen.height, 20);
+  buf.writeUInt16BE(action === ACTION_UP ? 0 : PRESSURE_FULL, 22);
+  buf.writeUInt32BE(BUTTON_PRIMARY, 24);
+  buf.writeUInt32BE(action === ACTION_UP ? 0 : BUTTON_PRIMARY, 28);
   return buf;
 }
 
 function keyPacket(action: number, keycode: number, metaState = 0): Buffer {
   const buf = Buffer.allocUnsafe(14);
-  let o = 0;
-  buf.writeUInt8(TYPE_INJECT_KEYCODE, o); o += 1;
-  buf.writeUInt8(action, o); o += 1;
-  buf.writeInt32BE(keycode, o); o += 4;
-  buf.writeInt32BE(0, o); o += 4; // repeat
-  buf.writeInt32BE(metaState, o); o += 4;
+  buf[0] = TYPE_INJECT_KEYCODE;
+  buf[1] = action;
+  buf.writeInt32BE(keycode, 2);
+  buf.writeInt32BE(0, 6); // repeat
+  buf.writeInt32BE(metaState, 10);
   return buf;
 }
 
@@ -201,7 +236,7 @@ function textPacket(text: string): Buffer {
   const bytes = textBytes(text);
   const len = bytes.length;
   const buf = Buffer.allocUnsafe(5 + len);
-  buf.writeUInt8(TYPE_INJECT_TEXT, 0);
+  buf[0] = TYPE_INJECT_TEXT;
   buf.writeUInt32BE(len, 1);
   bytes.copy(buf, 5);
   return buf;
@@ -209,8 +244,8 @@ function textPacket(text: string): Buffer {
 
 function backOrScreenOnPacket(action: number): Buffer {
   const buf = Buffer.allocUnsafe(2);
-  buf.writeUInt8(TYPE_BACK_OR_SCREEN_ON, 0);
-  buf.writeUInt8(action, 1);
+  buf[0] = TYPE_BACK_OR_SCREEN_ON;
+  buf[1] = action;
   return buf;
 }
 
@@ -252,8 +287,10 @@ export function compileGesture(
   const px = (n: number) => n * screen.width;
   const py = (n: number) => n * screen.height;
   const steps: ControlStep[] = [];
+  let bytes = 0;
   const append = (packet: Buffer, delayMs = 0) => {
     steps.push({ delayMs, packet });
+    bytes += packet.length;
   };
 
   switch (normalized.type) {
@@ -354,6 +391,6 @@ export function compileGesture(
   return {
     gesture: normalized,
     steps,
-    bytes: steps.reduce((total, step) => total + step.packet.length, 0),
+    bytes,
   };
 }

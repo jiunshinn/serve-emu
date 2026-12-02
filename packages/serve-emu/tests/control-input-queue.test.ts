@@ -784,4 +784,37 @@ describe("ControlInputQueue priority packets", () => {
       queue.enqueuePacket(RESET, { coalesceKey: "k8", priority: true }),
     );
   });
+
+  test("queues and coalesces non-priority standalone packets and compacts drained buffers", async () => {
+    const writer = new FakeWriter();
+    const clock = new ManualSleeper();
+    const queue = makeQueue(writer, clock, { maxDepth: 256 });
+    const first = queue.enqueuePacket(Buffer.from([17, 1]), {
+      coalesceKey: "sync",
+    });
+    const second = queue.enqueuePacket(Buffer.from([17, 2]), {
+      coalesceKey: "sync",
+    });
+    const distinct = queue.enqueuePacket(Buffer.from([17, 3]));
+    await flushMicrotasks();
+    expect(await first.completion).toEqual({ status: "coalesced" });
+    expect(await second.completion).toEqual({ status: "completed" });
+    expect(await distinct.completion).toEqual({ status: "completed" });
+    expect(writer.writes).toEqual([Buffer.from([17, 2]), Buffer.from([17, 3])]);
+
+    // Enqueue >64 distinct entries to exercise head compaction without dropping order.
+    const gate = writer.deferNext();
+    const handles = [];
+    for (let i = 0; i < 130; i++) {
+      handles.push(queue.enqueue({ type: "key", keycode: 3, action: "down" }, SCREEN));
+    }
+    await flushMicrotasks();
+    gate.resolve();
+    const results = await Promise.all(handles.map((h) => h.completion));
+    expect(results).toHaveLength(130);
+    expect(results.every((r) => r.status === "completed")).toBe(true);
+    expect(() => queue.enqueuePacket(Buffer.alloc(0))).toThrow(
+      "control packet must be a non-empty Buffer",
+    );
+  });
 });

@@ -332,30 +332,37 @@ const renderFromQueue = (generation: number, vsyncAt?: number) => {
   }
 
   const timing = resources.takeTiming(frame.timestamp);
+  const renderedAt = epochNowMs();
   if (timing) {
     if (timing.serverTsMs !== null) {
       const elapsed = clockSync.elapsedSinceServer(
         timing.serverTsMs,
-        epochNowMs(),
+        renderedAt,
       );
       if (elapsed !== null) {
         e2eSumMs += elapsed;
         e2eCount++;
       }
     }
+    if (timing.decodedAt !== null) {
+      streamPerformance.presented(timing.decodedAt, renderedAt);
+    }
   }
-  if (timing?.decodedAt !== null && timing?.decodedAt !== undefined)
-    streamPerformance.presented(timing.decodedAt, epochNowMs());
   frame.close();
   const firstRenderedFrame = !lifecycle.rendered;
-  const renderedAt = epochNowMs();
-  applyLifecycle({ type: "frame-rendered", generation, at: renderedAt });
-  if (firstRenderedFrame && lifecycle.rendered) {
-    postLifecycle();
-    postDerivedStatus(renderedAt, true);
-    // Tell the main thread right away, before the next stats tick — the first
-    // health poll races against it and would otherwise latch "waiting for video".
-    postEvent({ type: "rendered", generation, at: renderedAt });
+  if (!firstRenderedFrame && lifecycle.generation === generation) {
+    const at = Math.max(lifecycle.generationStartedAt, renderedAt);
+    lifecycle.lastRenderedAt =
+      lifecycle.lastRenderedAt === null ? at : Math.max(lifecycle.lastRenderedAt, at);
+  } else {
+    applyLifecycle({ type: "frame-rendered", generation, at: renderedAt });
+    if (firstRenderedFrame && lifecycle.rendered) {
+      postLifecycle();
+      postDerivedStatus(renderedAt, true);
+      // Tell the main thread right away, before the next stats tick — the first
+      // health poll races against it and would otherwise latch "waiting for video".
+      postEvent({ type: "rendered", generation, at: renderedAt });
+    }
   }
   renderedSinceTick++;
 };
@@ -434,7 +441,11 @@ const feedFrame = (raw: ArrayBuffer, generation: number) => {
     beginDecoderRecovery();
     return;
   }
-  applyLifecycle({ type: "packet-received", generation, at: recvMs });
+  if (lifecycle.generation === generation) {
+    const at = Math.max(lifecycle.generationStartedAt, recvMs);
+    lifecycle.lastPacketAt =
+      lifecycle.lastPacketAt === null ? at : Math.max(lifecycle.lastPacketAt, at);
+  }
   if (packet.serverTsMs !== null) {
     const elapsed = clockSync.elapsedSinceServer(packet.serverTsMs, recvMs);
     if (elapsed !== null) {
@@ -534,8 +545,10 @@ const connect = (reason: "connect" | "reconnect") => {
   }
   sock.binaryType = "arraybuffer";
   ws = sock;
+  let openedOnce = false;
   sock.onopen = () => {
     if (stopped || ws !== sock) return;
+    openedOnce = true;
     reconnectDelay = 500;
     requestClockSync();
     controlDropNotifiedGeneration = null;
@@ -552,9 +565,21 @@ const connect = (reason: "connect" | "reconnect") => {
     if (stopped || ws !== sock) return;
     postStatus("connection error");
   };
-  sock.onclose = () => {
+  sock.onclose = (event) => {
     if (stopped || ws !== sock) return;
     ws = null;
+    // Code 1012 (Service Restart) means the server already published the next
+    // device session: reconnect immediately instead of sleeping 500ms, while
+    // guarding with `openedOnce` so repeated 1012s fall back to normal backoff.
+    if (event.code === 1012 && openedOnce) {
+      reconnectDelay = 500;
+      beginWorkerGeneration("connecting", "reconnect");
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        connect("reconnect");
+      }, 0);
+      return;
+    }
     const retryIn = reconnectDelay;
     beginWorkerGeneration("disconnected", "disconnect");
     postStatus(
@@ -663,9 +688,14 @@ workerPort.addEventListener("message", (e: MessageEvent) => {
         return;
       }
       canvas = msg.canvas;
-      ctx = canvas.getContext("2d", {
-        alpha: false,
-      }) as OffscreenCanvasRenderingContext2D | null;
+      ctx =
+        (canvas.getContext("2d", {
+          alpha: false,
+          desynchronized: true,
+        }) as OffscreenCanvasRenderingContext2D | null) ??
+        (canvas.getContext("2d", {
+          alpha: false,
+        }) as OffscreenCanvasRenderingContext2D | null);
       if (!ctx) {
         publishInitFailure("canvas unavailable");
         return;

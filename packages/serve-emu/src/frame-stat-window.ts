@@ -14,6 +14,7 @@ export type FrameStatsSummary = {
 export class FrameStatWindow {
   #capacity: number;
   #intervalsMs: Float64Array;
+  #sortBuf: Float64Array;
   #sizes: Uint32Array;
   #isKey: Uint8Array;
   #idx = 0;
@@ -23,6 +24,7 @@ export class FrameStatWindow {
   constructor(capacity: number) {
     this.#capacity = capacity;
     this.#intervalsMs = new Float64Array(capacity);
+    this.#sortBuf = new Float64Array(capacity);
     this.#sizes = new Uint32Array(capacity);
     this.#isKey = new Uint8Array(capacity);
   }
@@ -44,13 +46,15 @@ export class FrameStatWindow {
 
   summary(): FrameStatsSummary | null {
     if (this.#count === 0) return null;
-    const intervals: number[] = [];
+    const sortBuf = this.#sortBuf;
+    let intervalCount = 0;
     let keyBytes = 0;
     let keyFrames = 0;
     let deltaBytes = 0;
     let deltaFrames = 0;
     for (let i = 0; i < this.#count; i++) {
-      if (this.#intervalsMs[i] > 0) intervals.push(this.#intervalsMs[i]);
+      const interval = this.#intervalsMs[i];
+      if (interval > 0) sortBuf[intervalCount++] = interval;
       if (this.#isKey[i]) {
         keyBytes += this.#sizes[i];
         keyFrames++;
@@ -59,15 +63,19 @@ export class FrameStatWindow {
         deltaFrames++;
       }
     }
-    intervals.sort((a, b) => a - b);
-    const at = (q: number) => intervals[Math.min(intervals.length - 1, Math.floor(intervals.length * q))];
-    const round1 = (n: number) => Math.round(n * 10) / 10;
+    let intervalMs: { p50: number; p95: number; max: number } | null = null;
+    if (intervalCount > 0) {
+      const sorted = sortBuf.subarray(0, intervalCount).sort();
+      const round1 = (n: number) => Math.round(n * 10) / 10;
+      intervalMs = {
+        p50: round1(sorted[Math.min(intervalCount - 1, Math.floor(intervalCount * 0.5))]),
+        p95: round1(sorted[Math.min(intervalCount - 1, Math.floor(intervalCount * 0.95))]),
+        max: round1(sorted[intervalCount - 1]),
+      };
+    }
     return {
       windowFrames: this.#count,
-      intervalMs:
-        intervals.length > 0
-          ? { p50: round1(at(0.5)), p95: round1(at(0.95)), max: round1(intervals[intervals.length - 1]) }
-          : null,
+      intervalMs,
       avgKeyFrameBytes: keyFrames > 0 ? Math.round(keyBytes / keyFrames) : null,
       avgDeltaFrameBytes: deltaFrames > 0 ? Math.round(deltaBytes / deltaFrames) : null,
       keyFramesInWindow: keyFrames,

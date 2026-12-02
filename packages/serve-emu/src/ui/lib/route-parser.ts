@@ -122,7 +122,7 @@ class ParseBudget {
     });
   }
 
-  async visit(amount = 1): Promise<void> {
+  visit(amount = 1): void | Promise<void> {
     this.throwIfCancelled();
     if (!Number.isSafeInteger(amount) || amount < 1) return;
     if (this.complexity > this.limits.maxComplexity - amount) {
@@ -136,8 +136,9 @@ class ParseBudget {
     if (this.#sinceYield < this.yieldEvery) return;
     this.#sinceYield = 0;
     this.report();
-    await this.yieldControl();
-    this.throwIfCancelled();
+    return this.yieldControl().then(() => {
+      this.throwIfCancelled();
+    });
   }
 
   checkDepth(depth: number): void {
@@ -222,9 +223,10 @@ async function parseWaypointArray(
   budget: ParseBudget,
   points: RoutePoint[],
 ): Promise<void> {
-  for (const value of values) {
-    await budget.visit();
-    budget.addPoint(points, pointFromRecord(value));
+  for (let i = 0; i < values.length; i++) {
+    const maybeYield = budget.visit();
+    if (maybeYield) await maybeYield;
+    budget.addPoint(points, pointFromRecord(values[i]));
   }
 }
 
@@ -235,7 +237,8 @@ async function parseGeoJson(value: unknown, budget: ParseBudget, points: RoutePo
   while (stack.length > 0) {
     const task = stack.pop()!;
     budget.checkDepth(task.depth);
-    await budget.visit();
+    const maybeYield = budget.visit();
+    if (maybeYield) await maybeYield;
 
     if (task.kind === "coordinates") {
       if (!Array.isArray(task.value)) {
@@ -323,17 +326,34 @@ async function parseJson(text: string, budget: ParseBudget): Promise<RoutePoint[
   return points;
 }
 
-type XmlToken =
-  | { type: "open"; name: string; localName: string; attributes: Map<string, string>; selfClosing: boolean }
-  | { type: "close"; name: string; localName: string }
-  | { type: "text"; text: string };
-
-function xmlNameStart(character: string): boolean {
-  return /[A-Za-z_:]/.test(character);
+function isWsCode(code: number): boolean {
+  return (
+    code === 32 ||
+    (code >= 9 && code <= 13) ||
+    code === 0xa0 ||
+    code === 0xfeff
+  );
 }
 
-function xmlNameCharacter(character: string): boolean {
-  return /[A-Za-z0-9_.:-]/.test(character);
+function isXmlNameStartCode(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95 ||
+    code === 58
+  );
+}
+
+function isXmlNameCharCode(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    (code >= 48 && code <= 57) ||
+    code === 95 ||
+    code === 46 ||
+    code === 58 ||
+    code === 45
+  );
 }
 
 function localXmlName(name: string): string {
@@ -341,124 +361,114 @@ function localXmlName(name: string): string {
   return (colon < 0 ? name : name.slice(colon + 1)).toLowerCase();
 }
 
+function hasNonWhitespace(text: string, start: number, end: number): boolean {
+  for (let i = start; i < end; i++) {
+    if (!isWsCode(text.charCodeAt(i))) return true;
+  }
+  return false;
+}
+
 function findTagEnd(text: string, start: number): number {
-  let quote = "";
-  for (let index = start; index < text.length; index += 1) {
-    const character = text[index];
-    if (quote) {
-      if (character === quote) quote = "";
-    } else if (character === '"' || character === "'") {
-      quote = character;
-    } else if (character === ">") {
-      return index;
+  const len = text.length;
+  for (let index = start; index < len; index += 1) {
+    const code = text.charCodeAt(index);
+    if (code === 62) return index;
+    if (code === 34 || code === 39) {
+      const close = text.indexOf(code === 34 ? '"' : "'", index + 1);
+      if (close < 0) return -1;
+      index = close;
     }
   }
   return -1;
 }
 
-function parseOpenTag(source: string): XmlToken & { type: "open" } {
-  let index = 0;
-  while (/\s/.test(source[index] ?? "")) index += 1;
+type OpenTagInfo = {
+  name: string;
+  localName: string;
+  lat: string | undefined;
+  lon: string | undefined;
+  selfClosing: boolean;
+};
+
+function parseOpenTagRange(text: string, start: number, end: number): OpenTagInfo {
+  let index = start;
+  while (index < end && isWsCode(text.charCodeAt(index))) index += 1;
   const nameStart = index;
-  if (!xmlNameStart(source[index] ?? "")) {
+  if (index >= end || !isXmlNameStartCode(text.charCodeAt(index))) {
     throw new RouteParseError("invalid-xml", "XML tag name is invalid");
   }
   index += 1;
-  while (xmlNameCharacter(source[index] ?? "")) index += 1;
-  const name = source.slice(nameStart, index);
-  const attributes = new Map<string, string>();
+  while (index < end && isXmlNameCharCode(text.charCodeAt(index))) index += 1;
+  const name = text.slice(nameStart, index);
+  let attrCount = 0;
+  let attrKey0 = "";
+  let attrKey1 = "";
+  let seenAttrs: Set<string> | null = null;
+  let lat: string | undefined;
+  let lon: string | undefined;
   let selfClosing = false;
-  while (index < source.length) {
-    while (/\s/.test(source[index] ?? "")) index += 1;
-    if (index >= source.length) break;
-    if (source[index] === "/") {
+  while (index < end) {
+    while (index < end && isWsCode(text.charCodeAt(index))) index += 1;
+    if (index >= end) break;
+    const ch = text.charCodeAt(index);
+    if (ch === 47) {
       selfClosing = true;
       index += 1;
-      while (/\s/.test(source[index] ?? "")) index += 1;
-      if (index !== source.length) throw new RouteParseError("invalid-xml", "XML self-closing tag is invalid");
+      while (index < end && isWsCode(text.charCodeAt(index))) index += 1;
+      if (index !== end) throw new RouteParseError("invalid-xml", "XML self-closing tag is invalid");
       break;
     }
     const attributeStart = index;
-    if (!xmlNameStart(source[index] ?? "")) {
+    if (!isXmlNameStartCode(ch)) {
       throw new RouteParseError("invalid-xml", "XML attribute name is invalid");
     }
     index += 1;
-    while (xmlNameCharacter(source[index] ?? "")) index += 1;
-    const attributeName = localXmlName(source.slice(attributeStart, index));
-    while (/\s/.test(source[index] ?? "")) index += 1;
-    if (source[index] !== "=") throw new RouteParseError("invalid-xml", "XML attributes require quoted values");
-    index += 1;
-    while (/\s/.test(source[index] ?? "")) index += 1;
-    const quote = source[index];
-    if (quote !== '"' && quote !== "'") {
+    while (index < end && isXmlNameCharCode(text.charCodeAt(index))) index += 1;
+    const attributeName = localXmlName(text.slice(attributeStart, index));
+    while (index < end && isWsCode(text.charCodeAt(index))) index += 1;
+    if (index >= end || text.charCodeAt(index) !== 61) {
       throw new RouteParseError("invalid-xml", "XML attributes require quoted values");
     }
     index += 1;
-    const valueStart = index;
-    while (index < source.length && source[index] !== quote) index += 1;
-    if (index >= source.length) throw new RouteParseError("invalid-xml", "XML attribute quote is not closed");
-    if (attributes.has(attributeName)) {
-      throw new RouteParseError("invalid-xml", `duplicate XML attribute: ${attributeName}`);
+    while (index < end && isWsCode(text.charCodeAt(index))) index += 1;
+    const quoteCode = index < end ? text.charCodeAt(index) : 0;
+    if (quoteCode !== 34 && quoteCode !== 39) {
+      throw new RouteParseError("invalid-xml", "XML attributes require quoted values");
     }
-    attributes.set(attributeName, source.slice(valueStart, index));
+    const quoteChar = quoteCode === 34 ? '"' : "'";
     index += 1;
-  }
-  return { type: "open", name, localName: localXmlName(name), attributes, selfClosing };
-}
-
-async function* tokenizeXml(text: string, budget: ParseBudget): AsyncGenerator<XmlToken> {
-  let index = text.charCodeAt(0) === 0xfeff ? 1 : 0;
-  while (index < text.length) {
-    budget.throwIfCancelled();
-    const open = text.indexOf("<", index);
-    if (open < 0) {
-      if (text.slice(index).trim()) yield { type: "text", text: text.slice(index) };
-      break;
+    const valueStart = index;
+    const valueEnd = text.indexOf(quoteChar, index);
+    if (valueEnd < 0 || valueEnd >= end) {
+      throw new RouteParseError("invalid-xml", "XML attribute quote is not closed");
     }
-    if (open > index) yield { type: "text", text: text.slice(index, open) };
-    if (text.startsWith("<!--", open)) {
-      const end = text.indexOf("-->", open + 4);
-      if (end < 0) throw new RouteParseError("invalid-xml", "XML comment is not closed");
-      await budget.visit();
-      index = end + 3;
-      continue;
-    }
-    if (text.startsWith("<![CDATA[", open)) {
-      const end = text.indexOf("]]>", open + 9);
-      if (end < 0) throw new RouteParseError("invalid-xml", "XML CDATA is not closed");
-      await budget.visit();
-      yield { type: "text", text: text.slice(open + 9, end) };
-      index = end + 3;
-      continue;
-    }
-    if (text.startsWith("<?", open)) {
-      const end = text.indexOf("?>", open + 2);
-      if (end < 0) throw new RouteParseError("invalid-xml", "XML processing instruction is not closed");
-      await budget.visit();
-      index = end + 2;
-      continue;
-    }
-    if (text.startsWith("<!", open)) {
-      throw new RouteParseError("invalid-xml", "unsupported XML declaration");
-    }
-    const end = findTagEnd(text, open + 1);
-    if (end < 0) throw new RouteParseError("invalid-xml", "XML tag is not closed");
-    const source = text.slice(open + 1, end);
-    await budget.visit();
-    if (source.startsWith("/")) {
-      const name = source.slice(1).trim();
-      if (!name || !xmlNameStart(name[0]) || [...name].some((character) => !xmlNameCharacter(character))) {
-        throw new RouteParseError("invalid-xml", "XML closing tag is invalid");
+    if (attrCount === 0) {
+      attrKey0 = attributeName;
+      attrCount = 1;
+    } else if (attrCount === 1) {
+      if (attributeName === attrKey0) {
+        throw new RouteParseError("invalid-xml", `duplicate XML attribute: ${attributeName}`);
       }
-      yield { type: "close", name, localName: localXmlName(name) };
+      attrKey1 = attributeName;
+      attrCount = 2;
     } else {
-      yield parseOpenTag(source);
+      if (!seenAttrs) {
+        seenAttrs = new Set([attrKey0, attrKey1]);
+      }
+      if (seenAttrs.has(attributeName)) {
+        throw new RouteParseError("invalid-xml", `duplicate XML attribute: ${attributeName}`);
+      }
+      seenAttrs.add(attributeName);
     }
-    index = end + 1;
+    if (attributeName === "lat") lat = text.slice(valueStart, valueEnd);
+    else if (attributeName === "lon") lon = text.slice(valueStart, valueEnd);
+    index = valueEnd + 1;
   }
+  return { name, localName: localXmlName(name), lat, lon, selfClosing };
 }
 
 function rejectDangerousXml(text: string): void {
+  if (text.indexOf("!") === -1) return;
   if (/<\s*!\s*DOCTYPE\b/i.test(text) || /<\s*!\s*ENTITY\b/i.test(text)) {
     throw new RouteParseError("dangerous-xml", "DOCTYPE and entity declarations are not allowed in route XML");
   }
@@ -476,19 +486,22 @@ function parseKmlCoordinateTuple(tuple: string): RoutePoint {
 
 async function addKmlCoordinates(source: string, budget: ParseBudget, points: RoutePoint[]): Promise<void> {
   let index = 0;
-  while (index < source.length) {
-    while (/\s/.test(source[index] ?? "")) index += 1;
-    if (index >= source.length) break;
+  const len = source.length;
+  while (index < len) {
+    while (index < len && isWsCode(source.charCodeAt(index))) index += 1;
+    if (index >= len) break;
     const start = index;
-    while (index < source.length && !/\s/.test(source[index])) index += 1;
-    await budget.visit();
+    while (index < len && !isWsCode(source.charCodeAt(index))) index += 1;
+    const maybeYield = budget.visit();
+    if (maybeYield) await maybeYield;
     budget.addPoint(points, parseKmlCoordinateTuple(source.slice(start, index)));
   }
 }
 
 async function addGxCoordinate(source: string, budget: ParseBudget, points: RoutePoint[]): Promise<void> {
   const values = source.trim().split(/\s+/);
-  await budget.visit();
+  const maybeYield = budget.visit();
+  if (maybeYield) await maybeYield;
   if (values.length < 2 || values.length > 3) {
     throw new RouteParseError("invalid-route", "KML gx:coord value is invalid");
   }
@@ -501,18 +514,127 @@ async function parseXml(text: string, format: "gpx" | "kml", budget: ParseBudget
   const stack: string[] = [];
   let root: string | undefined;
   let rootClosed = false;
-  let activeGpxPoint: { tag: string; point: RoutePoint; elevation: string[] } | undefined;
-  let capture: { tag: "ele" | "coordinates" | "coord"; text: string[] } | undefined;
+  let activeGpxPoint: { tag: string; point: RoutePoint; elevation: string } | undefined;
+  let captureTag: "ele" | "coordinates" | "coord" | null = null;
+  let captureText = "";
 
-  for await (const token of tokenizeXml(text, budget)) {
-    if (token.type === "text") {
-      if (capture) capture.text.push(token.text);
-      else if (stack.length === 0 && token.text.trim()) {
+  const textLen = text.length;
+  let index = text.charCodeAt(0) === 0xfeff ? 1 : 0;
+  while (index < textLen) {
+    budget.throwIfCancelled();
+    const open = text.indexOf("<", index);
+    if (open < 0) {
+      if (hasNonWhitespace(text, index, textLen)) {
+        if (captureTag !== null) captureText += text.slice(index);
+        else if (stack.length === 0) {
+          throw new RouteParseError("invalid-xml", "XML text appears outside the root element");
+        }
+      }
+      break;
+    }
+    if (open > index) {
+      if (captureTag !== null) {
+        captureText = captureText.length === 0 ? text.slice(index, open) : captureText + text.slice(index, open);
+      } else if (stack.length === 0 && hasNonWhitespace(text, index, open)) {
         throw new RouteParseError("invalid-xml", "XML text appears outside the root element");
       }
+    }
+
+    const nextCode = open + 1 < textLen ? text.charCodeAt(open + 1) : 0;
+    if (nextCode === 33) { // '!'
+      if (text.startsWith("<!--", open)) {
+        const end = text.indexOf("-->", open + 4);
+        if (end < 0) throw new RouteParseError("invalid-xml", "XML comment is not closed");
+        const maybeYield = budget.visit();
+        if (maybeYield) await maybeYield;
+        index = end + 3;
+        continue;
+      }
+      if (text.startsWith("<![CDATA[", open)) {
+        const end = text.indexOf("]]>", open + 9);
+        if (end < 0) throw new RouteParseError("invalid-xml", "XML CDATA is not closed");
+        const maybeYield = budget.visit();
+        if (maybeYield) await maybeYield;
+        if (captureTag !== null) {
+          captureText = captureText.length === 0 ? text.slice(open + 9, end) : captureText + text.slice(open + 9, end);
+        } else if (stack.length === 0 && hasNonWhitespace(text, open + 9, end)) {
+          throw new RouteParseError("invalid-xml", "XML text appears outside the root element");
+        }
+        index = end + 3;
+        continue;
+      }
+      throw new RouteParseError("invalid-xml", "unsupported XML declaration");
+    }
+    if (nextCode === 63) { // '?'
+      const end = text.indexOf("?>", open + 2);
+      if (end < 0) throw new RouteParseError("invalid-xml", "XML processing instruction is not closed");
+      const maybeYield = budget.visit();
+      if (maybeYield) await maybeYield;
+      index = end + 2;
       continue;
     }
-    if (token.type === "open") {
+
+    const end = findTagEnd(text, open + 1);
+    if (end < 0) throw new RouteParseError("invalid-xml", "XML tag is not closed");
+    const maybeYield = budget.visit();
+    if (maybeYield) await maybeYield;
+
+    if (nextCode === 47) { // '/'
+      let closeStart = open + 2;
+      let closeEnd = end;
+      while (closeStart < closeEnd && isWsCode(text.charCodeAt(closeStart))) closeStart++;
+      while (closeEnd > closeStart && isWsCode(text.charCodeAt(closeEnd - 1))) closeEnd--;
+      if (closeStart >= closeEnd || !isXmlNameStartCode(text.charCodeAt(closeStart))) {
+        throw new RouteParseError("invalid-xml", "XML closing tag is invalid");
+      }
+      for (let i = closeStart + 1; i < closeEnd; i++) {
+        if (!isXmlNameCharCode(text.charCodeAt(i))) {
+          throw new RouteParseError("invalid-xml", "XML closing tag is invalid");
+        }
+      }
+      const closeName = text.slice(closeStart, closeEnd);
+      const closeLocal = localXmlName(closeName);
+      const expected = stack.pop();
+      if (expected !== closeName) {
+        throw new RouteParseError("invalid-xml", `XML closing tag does not match ${expected ?? "root"}`);
+      }
+      if (format === "gpx" && captureTag === "ele" && closeLocal === "ele") {
+        if (!activeGpxPoint) throw new RouteParseError("invalid-xml", "GPX elevation has no waypoint");
+        activeGpxPoint.elevation =
+          activeGpxPoint.elevation.length === 0
+            ? captureText
+            : activeGpxPoint.elevation + captureText;
+        captureTag = null;
+        captureText = "";
+      } else if (
+        format === "kml" &&
+        captureTag !== null &&
+        (captureTag === "coordinates" || captureTag === "coord") &&
+        closeLocal === captureTag
+      ) {
+        const coordinateText = captureText;
+        const tag = captureTag;
+        captureTag = null;
+        captureText = "";
+        if (tag === "coordinates") await addKmlCoordinates(coordinateText, budget, points);
+        else await addGxCoordinate(coordinateText, budget, points);
+      }
+
+      if (format === "gpx" && activeGpxPoint?.tag === closeName) {
+        const elevation = activeGpxPoint.elevation.trim();
+        if (elevation) {
+          activeGpxPoint.point = pointFromValues(
+            activeGpxPoint.point.latitude,
+            activeGpxPoint.point.longitude,
+            elevation,
+          );
+        }
+        budget.addPoint(points, activeGpxPoint.point);
+        activeGpxPoint = undefined;
+      }
+      if (stack.length === 0) rootClosed = true;
+    } else {
+      const token = parseOpenTagRange(text, open + 1, end);
       if (!root) root = token.localName;
       else if (stack.length === 0 || rootClosed) {
         throw new RouteParseError("invalid-xml", "XML must contain exactly one root element");
@@ -520,65 +642,47 @@ async function parseXml(text: string, format: "gpx" | "kml", budget: ParseBudget
       budget.checkDepth(stack.length + 1);
       if (!token.selfClosing) stack.push(token.name);
 
-      if (format === "gpx" && ["trkpt", "rtept", "wpt"].includes(token.localName)) {
+      if (
+        format === "gpx" &&
+        (token.localName === "trkpt" ||
+          token.localName === "rtept" ||
+          token.localName === "wpt")
+      ) {
         if (activeGpxPoint) throw new RouteParseError("invalid-xml", "GPX waypoint elements cannot be nested");
         activeGpxPoint = {
           tag: token.name,
-          point: pointFromValues(token.attributes.get("lat"), token.attributes.get("lon")),
-          elevation: [],
+          point: pointFromValues(token.lat, token.lon),
+          elevation: "",
         };
         if (token.selfClosing) {
           budget.addPoint(points, activeGpxPoint.point);
           activeGpxPoint = undefined;
         }
       } else if (format === "gpx" && token.localName === "ele" && activeGpxPoint) {
-        if (capture) throw new RouteParseError("invalid-xml", "GPX elevation elements cannot be nested");
-        capture = { tag: "ele", text: [] };
-      } else if (format === "kml" && (token.localName === "coordinates" || token.localName === "coord")) {
-        if (capture) throw new RouteParseError("invalid-xml", "KML coordinate elements cannot be nested");
-        capture = { tag: token.localName, text: [] };
+        if (captureTag !== null) throw new RouteParseError("invalid-xml", "GPX elevation elements cannot be nested");
+        captureTag = "ele";
+        captureText = "";
+      } else if (
+        format === "kml" &&
+        (token.localName === "coordinates" || token.localName === "coord")
+      ) {
+        if (captureTag !== null) throw new RouteParseError("invalid-xml", "KML coordinate elements cannot be nested");
+        captureTag = token.localName;
+        captureText = "";
       }
 
-      if (token.selfClosing && capture) {
-        if (capture.tag === "coordinates") await addKmlCoordinates("", budget, points);
-        else if (capture.tag === "coord") throw new RouteParseError("invalid-route", "KML gx:coord is empty");
-        capture = undefined;
+      if (token.selfClosing && captureTag !== null) {
+        const tag = captureTag;
+        captureTag = null;
+        captureText = "";
+        if (tag === "coordinates") await addKmlCoordinates("", budget, points);
+        else if (tag === "coord") throw new RouteParseError("invalid-route", "KML gx:coord is empty");
       }
-      continue;
     }
-
-    const expected = stack.pop();
-    if (expected !== token.name) throw new RouteParseError("invalid-xml", `XML closing tag does not match ${expected ?? "root"}`);
-    if (format === "gpx" && capture?.tag === "ele" && token.localName === "ele") {
-      if (!activeGpxPoint) throw new RouteParseError("invalid-xml", "GPX elevation has no waypoint");
-      activeGpxPoint.elevation.push(capture.text.join(""));
-      capture = undefined;
-    } else if (
-      format === "kml" &&
-      capture &&
-      (capture.tag === "coordinates" || capture.tag === "coord") &&
-      token.localName === capture.tag
-    ) {
-      const coordinateText = capture.text.join("");
-      if (capture.tag === "coordinates") await addKmlCoordinates(coordinateText, budget, points);
-      else await addGxCoordinate(coordinateText, budget, points);
-      capture = undefined;
-    }
-
-    if (format === "gpx" && activeGpxPoint?.tag === token.name) {
-      const elevation = activeGpxPoint.elevation.join("").trim();
-      if (elevation) activeGpxPoint.point = pointFromValues(
-        activeGpxPoint.point.latitude,
-        activeGpxPoint.point.longitude,
-        elevation,
-      );
-      budget.addPoint(points, activeGpxPoint.point);
-      activeGpxPoint = undefined;
-    }
-    if (stack.length === 0) rootClosed = true;
+    index = end + 1;
   }
 
-  if (stack.length > 0 || capture || activeGpxPoint) {
+  if (stack.length > 0 || captureTag !== null || activeGpxPoint) {
     throw new RouteParseError("invalid-xml", "XML document ended before its elements were closed");
   }
   if (root !== format) {

@@ -176,7 +176,11 @@ export class ActiveDeviceSession<
   /** Video resets in the {@link VIDEO_RESET_RATE_WINDOW_MS} before `nowMs`. */
   recentVideoResets(nowMs: number): number {
     const since = nowMs - VIDEO_RESET_RATE_WINDOW_MS;
-    return this.#recentVideoResetMs.filter((at) => at > since).length;
+    let count = 0;
+    for (let i = 0; i < this.#recentVideoResetMs.length; i++) {
+      if (this.#recentVideoResetMs[i]! > since) count++;
+    }
+    return count;
   }
 
   get signal(): AbortSignal {

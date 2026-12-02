@@ -343,3 +343,200 @@ describe("readFrame terminal mapping", () => {
     expect(await readFrame(r, 4)).toMatchObject({ pts: 99n, data: Buffer.of(5) });
   });
 });
+
+describe("FramedReader push packet pump", () => {
+  test("delivers v4 session, config, key, and multi-chunk delta frames with headroom", async () => {
+    const { s, r } = makeReader();
+    const packets: unknown[] = [];
+    let ended = false;
+    let error: Error | null = null;
+
+    r.startPacketPump(4, {
+      headroomBytes: 24,
+      onPacket: (packet) => packets.push(packet),
+      onEnd: () => {
+        ended = true;
+      },
+      onError: (err) => {
+        error = err;
+      },
+    });
+    await Promise.resolve();
+
+    // Session + config + keyframe in one contiguous chunk (fast path).
+    const configPayload = Buffer.of(0, 0, 0, 1, 0x67, 0x42);
+    const keyPayload = Buffer.of(0, 0, 0, 1, 0x65, 0x88);
+    s.emit(
+      "data",
+      Buffer.concat([
+        sessionHeader(1080, 1920, true),
+        frameHeader(4, { size: configPayload.length, config: true }),
+        configPayload,
+        frameHeader(4, { size: keyPayload.length, pts: 100n, key: true }),
+        keyPayload,
+      ]),
+    );
+
+    // Multi-chunk delta frame gets a private 24-byte headroom buffer.
+    const deltaHeader = frameHeader(4, { size: 6, pts: 200n });
+    s.emit("data", deltaHeader.subarray(0, 5));
+    s.emit("data", Buffer.concat([deltaHeader.subarray(5), Buffer.of(1, 2)]));
+    s.emit("data", Buffer.of(3, 4, 5, 6));
+    s.emit("end");
+
+    expect(error).toBeNull();
+    expect(ended).toBe(true);
+    expect(packets).toHaveLength(4);
+    expect(packets[0]).toEqual({
+      type: "session",
+      width: 1080,
+      height: 1920,
+      clientResized: true,
+    });
+    expect(packets[1]).toEqual({
+      type: "frame",
+      data: configPayload,
+      pts: 0n,
+      isConfig: true,
+      isKey: false,
+    });
+    expect(packets[2]).toEqual({
+      type: "frame",
+      data: keyPayload,
+      pts: 100n,
+      isConfig: false,
+      isKey: true,
+    });
+    const delta = packets[3] as {
+      type: "frame";
+      data: Buffer;
+      frameBuffer?: Buffer;
+      pts: bigint;
+      isConfig: boolean;
+      isKey: boolean;
+    };
+    expect(delta.pts).toBe(200n);
+    expect(delta.isKey).toBe(false);
+    expect(delta.data).toEqual(Buffer.of(1, 2, 3, 4, 5, 6));
+    expect(delta.frameBuffer).toBeDefined();
+    expect(delta.frameBuffer!.length).toBe(24 + 6);
+    expect(delta.frameBuffer!.subarray(24)).toEqual(delta.data);
+  });
+
+  test("delivers v3 frames with high-bit PTS and reports truncation, invalid size, and socket errors", async () => {
+    {
+      const { s, r } = makeReader();
+      const packets: unknown[] = [];
+      let ended = false;
+      const highPts = (1n << 33n) | 7n;
+      r.prepend(
+        Buffer.concat([
+          frameHeader(3, { size: 2, pts: highPts, key: true }),
+          Buffer.of(9, 8),
+        ]),
+      );
+      r.startPacketPump(3, {
+        onPacket: (packet) => packets.push(packet),
+        onEnd: () => {
+          ended = true;
+        },
+        onError: () => {},
+      });
+      await Promise.resolve();
+      s.emit("end");
+      expect(ended).toBe(true);
+      expect(packets).toEqual([
+        {
+          type: "frame",
+          data: Buffer.of(9, 8),
+          pts: highPts,
+          isConfig: false,
+          isKey: true,
+        },
+      ]);
+    }
+
+    // Truncated header
+    {
+      const { s, r } = makeReader();
+      const codes: string[] = [];
+      r.startPacketPump(4, {
+        onPacket: () => {},
+        onEnd: () => {},
+        onError: (err) => {
+          codes.push(err.code);
+        },
+      });
+      await Promise.resolve();
+      s.emit("data", Buffer.alloc(5));
+      s.emit("end");
+      expect(codes).toEqual(["truncated-header"]);
+    }
+
+    // Truncated payload
+    {
+      const { s, r } = makeReader();
+      const codes: string[] = [];
+      r.startPacketPump(4, {
+        onPacket: () => {},
+        onEnd: () => {},
+        onError: (err) => {
+          codes.push(err.code);
+        },
+      });
+      await Promise.resolve();
+      s.emit("data", frameHeader(4, { size: 10 }));
+      s.emit("data", Buffer.alloc(3));
+      s.emit("end");
+      expect(codes).toEqual(["truncated-payload"]);
+    }
+
+    // Invalid frame size
+    {
+      const { s, r } = makeReader();
+      const codes: string[] = [];
+      r.startPacketPump(4, {
+        onPacket: () => {},
+        onEnd: () => {},
+        onError: (err) => {
+          codes.push(err.code);
+        },
+      });
+      await Promise.resolve();
+      s.emit("data", frameHeader(4, { size: 0 }));
+      expect(codes).toEqual(["invalid-frame-size"]);
+      expect(s.destroyed).toBe(true);
+    }
+
+    // Pre-existing error before startPacketPump
+    {
+      const { s, r } = makeReader();
+      const codes: string[] = [];
+      s.emit("error", new Error("ECONNRESET"));
+      r.startPacketPump(4, {
+        onPacket: () => {},
+        onEnd: () => {},
+        onError: (err) => {
+          codes.push(err.code);
+        },
+      });
+      await Promise.resolve();
+      expect(codes).toEqual(["socket-error"]);
+    }
+
+    // Stop detaches before subsequent data
+    {
+      const { s, r } = makeReader();
+      const packets: unknown[] = [];
+      const stop = r.startPacketPump(4, {
+        onPacket: (packet) => packets.push(packet),
+        onEnd: () => {},
+        onError: () => {},
+      });
+      await Promise.resolve();
+      stop();
+      s.emit("data", Buffer.concat([frameHeader(4, { size: 2 }), Buffer.of(1, 2)]));
+      expect(packets).toHaveLength(0);
+    }
+  });
+});
