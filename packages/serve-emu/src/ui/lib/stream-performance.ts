@@ -4,21 +4,23 @@ const MAX_DECODE_WAIT_MS = 250;
 const HARD_DECODE_QUEUE_SIZE = 48;
 
 class Samples {
-  #values: number[] = [];
+  #values = new Float64Array(SAMPLE_CAPACITY);
+  #count = 0;
   #cursor = 0;
   add(value: number): void {
     if (!Number.isFinite(value) || value < 0) return;
     this.#values[this.#cursor] = value;
     this.#cursor = (this.#cursor + 1) % SAMPLE_CAPACITY;
+    if (this.#count < SAMPLE_CAPACITY) this.#count++;
   }
   takeP95(): number | null {
-    const sorted = this.#values.sort((a, b) => a - b);
-    const value = sorted.length
-      ? sorted[Math.ceil(sorted.length * 0.95) - 1]!
-      : null;
-    this.#values = [];
+    const count = this.#count;
+    if (count === 0) return null;
+    const sorted = this.#values.subarray(0, count).sort();
+    const value = sorted[Math.ceil(count * 0.95) - 1]!;
+    this.#count = 0;
     this.#cursor = 0;
-    return value === null ? null : Math.round(value * 10) / 10;
+    return Math.round(value * 10) / 10;
   }
 }
 
@@ -72,29 +74,45 @@ const VSYNC_SAMPLE_MAX_AGE_MS = 2_000;
  */
 export class VsyncEstimator {
   #last: number | null = null;
-  #gaps: Array<{ at: number; gap: number }> = [];
+  #times = new Float64Array(VSYNC_WINDOW);
+  #gaps = new Float64Array(VSYNC_WINDOW);
+  #head = 0;
+  #count = 0;
 
   observe(timestampMs: number): void {
     if (!Number.isFinite(timestampMs)) return;
     if (this.#last !== null) {
       const gap = timestampMs - this.#last;
       // 4–50 ms covers 240 Hz through 20 Hz; anything else is a pause.
-      if (gap >= 4 && gap <= 50) this.#gaps.push({ at: timestampMs, gap });
+      if (gap >= 4 && gap <= 50) {
+        if (this.#count === VSYNC_WINDOW) {
+          this.#head = (this.#head + 1) & (VSYNC_WINDOW - 1);
+          this.#count--;
+        }
+        const tail = (this.#head + this.#count) & (VSYNC_WINDOW - 1);
+        this.#times[tail] = timestampMs;
+        this.#gaps[tail] = gap;
+        this.#count++;
+      }
     }
     while (
-      this.#gaps.length > VSYNC_WINDOW ||
-      (this.#gaps.length > 0 &&
-        timestampMs - this.#gaps[0]!.at > VSYNC_SAMPLE_MAX_AGE_MS)
+      this.#count > 0 &&
+      timestampMs - this.#times[this.#head] > VSYNC_SAMPLE_MAX_AGE_MS
     ) {
-      this.#gaps.shift();
+      this.#head = (this.#head + 1) & (VSYNC_WINDOW - 1);
+      this.#count--;
     }
     this.#last = timestampMs;
   }
 
   get intervalMs(): number {
-    return this.#gaps.length
-      ? Math.min(...this.#gaps.map(({ gap }) => gap))
-      : DEFAULT_VSYNC_MS;
+    if (this.#count === 0) return DEFAULT_VSYNC_MS;
+    let min = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < this.#count; i++) {
+      const gap = this.#gaps[(this.#head + i) & (VSYNC_WINDOW - 1)];
+      if (gap < min) min = gap;
+    }
+    return min;
   }
 }
 
@@ -203,37 +221,66 @@ type ClockSample = { at: number; offsetMs: number; uncertaintyMs: number };
 
 export class StreamClockSync {
   #samples: ClockSample[] = [];
+  #cachedBest: ClockSample | null = null;
+  #cacheMinNow = Number.POSITIVE_INFINITY;
+  #cacheValidUntil = Number.NEGATIVE_INFINITY;
+
   observe(sentMs: number, receivedMs: number, serverMs: number): void {
     const rtt = receivedMs - sentMs;
     if (
-      ![sentMs, receivedMs, serverMs].every(Number.isFinite) ||
+      !Number.isFinite(sentMs) ||
+      !Number.isFinite(receivedMs) ||
+      !Number.isFinite(serverMs) ||
       rtt < 0 ||
       rtt > 5000
     )
       return;
-    this.#samples = this.#samples
-      .filter((s) => receivedMs - s.at < 60_000)
-      .slice(-11);
+    let write = 0;
+    for (let i = 0; i < this.#samples.length; i++) {
+      const sample = this.#samples[i]!;
+      if (receivedMs - sample.at < 60_000) {
+        this.#samples[write++] = sample;
+      }
+    }
+    if (write > 11) {
+      const drop = write - 11;
+      for (let i = 0; i < 11; i++) this.#samples[i] = this.#samples[i + drop]!;
+      write = 11;
+    }
+    this.#samples.length = write;
     this.#samples.push({
       at: receivedMs,
       offsetMs: serverMs - (sentMs + receivedMs) / 2,
       uncertaintyMs: rtt / 2,
     });
+    this.#cachedBest = null;
+    this.#cacheMinNow = Number.POSITIVE_INFINITY;
+    this.#cacheValidUntil = Number.NEGATIVE_INFINITY;
   }
   estimate(now: number) {
-    return this.#samples
-      .filter((s) => now - s.at < 60_000)
-      .reduce<ClockSample | null>(
-        (best, sample) =>
-          !best || sample.uncertaintyMs < best.uncertaintyMs ? sample : best,
-        null,
-      );
+    if (now >= this.#cacheMinNow && now < this.#cacheValidUntil) {
+      return this.#cachedBest;
+    }
+    let best: ClockSample | null = null;
+    for (let i = 0; i < this.#samples.length; i++) {
+      const sample = this.#samples[i]!;
+      if (now - sample.at < 60_000) {
+        if (!best || sample.uncertaintyMs < best.uncertaintyMs) best = sample;
+      }
+    }
+    this.#cachedBest = best;
+    this.#cacheMinNow = now;
+    this.#cacheValidUntil = best ? best.at + 60_000 : Number.POSITIVE_INFINITY;
+    return best;
   }
   elapsedSinceServer(serverMs: number, now: number): number | null {
     const sample = this.estimate(now);
     return sample ? Math.max(0, now + sample.offsetMs - serverMs) : null;
   }
   reset(): void {
-    this.#samples = [];
+    this.#samples.length = 0;
+    this.#cachedBest = null;
+    this.#cacheMinNow = Number.POSITIVE_INFINITY;
+    this.#cacheValidUntil = Number.NEGATIVE_INFINITY;
   }
 }

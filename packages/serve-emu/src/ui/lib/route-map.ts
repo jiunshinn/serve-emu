@@ -163,45 +163,50 @@ export function unprojectLocation(point: WorldPoint, zoom: number): LocationPoin
   };
 }
 
-function pointToSegmentDistanceSquared(
-  point: WorldPoint,
-  start: WorldPoint,
-  end: WorldPoint,
-): number {
-  const dx = end.x - start.x;
-  const dy = end.y - start.y;
-  if (dx === 0 && dy === 0) {
-    const pointDx = point.x - start.x;
-    const pointDy = point.y - start.y;
-    return pointDx * pointDx + pointDy * pointDy;
-  }
-
-  const projection = clamp(
-    ((point.x - start.x) * dx + (point.y - start.y) * dy) / (dx * dx + dy * dy),
-    0,
-    1,
-  );
-  const projectedX = start.x + projection * dx;
-  const projectedY = start.y + projection * dy;
-  const pointDx = point.x - projectedX;
-  const pointDy = point.y - projectedY;
-  return pointDx * pointDx + pointDy * pointDy;
-}
+const DEG_TO_RAD = Math.PI / 180;
+const INV_4PI = 1 / (4 * Math.PI);
 
 function segmentFor(
-  points: readonly ProjectedRoutePoint[],
+  xs: Float64Array,
+  ys: Float64Array,
   start: number,
   end: number,
 ): Segment | null {
   if (end - start < 2) return null;
 
+  const sx = xs[start];
+  const sy = ys[start];
+  const dx = xs[end] - sx;
+  const dy = ys[end] - sy;
+  const lenSq = dx * dx + dy * dy;
+
   let farthest = start + 1;
   let distanceSquared = -1;
-  for (let index = start + 1; index < end; index += 1) {
-    const candidate = pointToSegmentDistanceSquared(points[index]!, points[start]!, points[end]!);
-    if (candidate > distanceSquared) {
-      distanceSquared = candidate;
-      farthest = index;
+  if (lenSq === 0) {
+    for (let index = start + 1; index < end; index += 1) {
+      const pdx = xs[index] - sx;
+      const pdy = ys[index] - sy;
+      const candidate = pdx * pdx + pdy * pdy;
+      if (candidate > distanceSquared) {
+        distanceSquared = candidate;
+        farthest = index;
+      }
+    }
+  } else {
+    const invLenSq = 1 / lenSq;
+    for (let index = start + 1; index < end; index += 1) {
+      const px = xs[index];
+      const py = ys[index];
+      let t = ((px - sx) * dx + (py - sy) * dy) * invLenSq;
+      if (t < 0) t = 0;
+      else if (t > 1) t = 1;
+      const pdx = px - (sx + t * dx);
+      const pdy = py - (sy + t * dy);
+      const candidate = pdx * pdx + pdy * pdy;
+      if (candidate > distanceSquared) {
+        distanceSquared = candidate;
+        farthest = index;
+      }
     }
   }
   return { start, end, farthest, distanceSquared };
@@ -228,9 +233,11 @@ class SegmentHeap {
     segments.push(segment);
     let index = segments.length - 1;
     while (index > 0) {
-      const parent = Math.floor((index - 1) / 2);
+      const parent = (index - 1) >> 1;
       if (!segmentHasHigherPriority(segments[index]!, segments[parent]!)) break;
-      [segments[index], segments[parent]] = [segments[parent]!, segments[index]!];
+      const tmp = segments[index]!;
+      segments[index] = segments[parent]!;
+      segments[parent] = tmp;
       index = parent;
     }
   }
@@ -242,19 +249,22 @@ class SegmentHeap {
     if (!first || segments.length === 0) return first;
     segments[0] = last!;
 
+    const len = segments.length;
     let index = 0;
     while (true) {
       const left = index * 2 + 1;
       const right = left + 1;
       let highest = index;
-      if (left < segments.length && segmentHasHigherPriority(segments[left]!, segments[highest]!)) {
+      if (left < len && segmentHasHigherPriority(segments[left]!, segments[highest]!)) {
         highest = left;
       }
-      if (right < segments.length && segmentHasHigherPriority(segments[right]!, segments[highest]!)) {
+      if (right < len && segmentHasHigherPriority(segments[right]!, segments[highest]!)) {
         highest = right;
       }
       if (highest === index) break;
-      [segments[index], segments[highest]] = [segments[highest]!, segments[index]!];
+      const tmp = segments[index]!;
+      segments[index] = segments[highest]!;
+      segments[highest] = tmp;
       index = highest;
     }
     return first;
@@ -265,51 +275,100 @@ function projectRoutePoints(
   sourcePoints: readonly LocationPoint[],
   zoom: number,
   project: ProjectLocation,
-): { points: ProjectedRoutePoint[]; anchorX: number } {
+): { xs: Float64Array; ys: Float64Array; anchorX: number } {
+  const len = sourcePoints.length;
   const size = worldSizeAtZoom(zoom);
-  const points: ProjectedRoutePoint[] = [];
-  let previousX: number | undefined;
+  const xs = new Float64Array(len);
+  const ys = new Float64Array(len);
+  let previousX = 0;
+  let hasPrevious = false;
   let minimumX = Number.POSITIVE_INFINITY;
   let maximumX = Number.NEGATIVE_INFINITY;
 
-  for (let sourceIndex = 0; sourceIndex < sourcePoints.length; sourceIndex += 1) {
-    const projected = project(sourcePoints[sourceIndex]!, zoom);
-    if (!Number.isFinite(projected.x) || !Number.isFinite(projected.y)) {
-      throw new Error(`route projection returned a non-finite coordinate at index ${sourceIndex}`);
+  if (project === projectLocation) {
+    const invSize = 1 / size;
+    const inv360Size = size / 360;
+    for (let sourceIndex = 0; sourceIndex < len; sourceIndex += 1) {
+      const loc = sourcePoints[sourceIndex]!;
+      const rawLat = loc.latitude;
+      const rawLon = loc.longitude;
+      if (!Number.isFinite(rawLat)) throw new Error("latitude must be finite");
+      if (!Number.isFinite(rawLon)) throw new Error("longitude must be finite");
+      const lon =
+        rawLon >= -180 && rawLon < 180
+          ? rawLon
+          : ((((rawLon + 180) % 360) + 360) % 360) - 180;
+      const lat =
+        rawLat < -WEB_MERCATOR_MAX_LATITUDE
+          ? -WEB_MERCATOR_MAX_LATITUDE
+          : rawLat > WEB_MERCATOR_MAX_LATITUDE
+            ? WEB_MERCATOR_MAX_LATITUDE
+            : rawLat;
+      const sinLat = Math.sin(lat * DEG_TO_RAD);
+      const projX = (lon + 180) * inv360Size;
+      const projY = (0.5 - Math.log((1 + sinLat) / (1 - sinLat)) * INV_4PI) * size;
+      const x = !hasPrevious
+        ? projX
+        : projX + Math.round((previousX - projX) * invSize) * size;
+      xs[sourceIndex] = x;
+      ys[sourceIndex] = projY;
+      previousX = x;
+      hasPrevious = true;
+      if (x < minimumX) minimumX = x;
+      if (x > maximumX) maximumX = x;
     }
+  } else {
+    for (let sourceIndex = 0; sourceIndex < len; sourceIndex += 1) {
+      const projected = project(sourcePoints[sourceIndex]!, zoom);
+      if (!Number.isFinite(projected.x) || !Number.isFinite(projected.y)) {
+        throw new Error(`route projection returned a non-finite coordinate at index ${sourceIndex}`);
+      }
 
-    // Use the nearest copy of the wrapped world to the previous waypoint. A route
-    // from +179° to -179° therefore crosses two degrees, not the whole map.
-    const x = previousX === undefined
-      ? projected.x
-      : nearestWrappedWorldX(projected.x, previousX, size);
-    points.push({ x, y: projected.y, sourceIndex });
-    previousX = x;
-    minimumX = Math.min(minimumX, x);
-    maximumX = Math.max(maximumX, x);
+      // Use the nearest copy of the wrapped world to the previous waypoint. A route
+      // from +179° to -179° therefore crosses two degrees, not the whole map.
+      const x = !hasPrevious
+        ? projected.x
+        : nearestWrappedWorldX(projected.x, previousX, size);
+      xs[sourceIndex] = x;
+      ys[sourceIndex] = projected.y;
+      previousX = x;
+      hasPrevious = true;
+      if (x < minimumX) minimumX = x;
+      if (x > maximumX) maximumX = x;
+    }
   }
 
   return {
-    points,
-    anchorX: points.length === 0 ? 0 : (minimumX + maximumX) / 2,
+    xs,
+    ys,
+    anchorX: len === 0 ? 0 : (minimumX + maximumX) / 2,
   };
 }
 
 function simplifyProjectedPoints(
-  points: readonly ProjectedRoutePoint[],
+  xs: Float64Array,
+  ys: Float64Array,
   pixelTolerance: number,
   maxDisplayPoints: number,
 ): { points: ProjectedRoutePoint[]; maxErrorPx: number; capped: boolean } {
-  if (points.length <= 1) {
-    return { points: points.slice(), maxErrorPx: 0, capped: false };
+  const len = xs.length;
+  if (len === 0) {
+    return { points: [], maxErrorPx: 0, capped: false };
+  }
+  if (len === 1) {
+    return {
+      points: [{ x: xs[0], y: ys[0], sourceIndex: 0 }],
+      maxErrorPx: 0,
+      capped: false,
+    };
   }
 
-  const selected = new Uint8Array(points.length);
+  const selected = new Uint8Array(len);
   selected[0] = 1;
-  selected[points.length - 1] = 1;
+  selected[len - 1] = 1;
   let selectedCount = 2;
   const heap = new SegmentHeap();
-  heap.push(segmentFor(points, 0, points.length - 1));
+  heap.push(segmentFor(xs, ys, 0, len - 1));
   const toleranceSquared = pixelTolerance * pixelTolerance;
 
   // This is iterative, best-first Douglas-Peucker. When the hard cap is reached,
@@ -322,14 +381,17 @@ function simplifyProjectedPoints(
     const segment = heap.pop()!;
     selected[segment.farthest] = 1;
     selectedCount += 1;
-    heap.push(segmentFor(points, segment.start, segment.farthest));
-    heap.push(segmentFor(points, segment.farthest, segment.end));
+    heap.push(segmentFor(xs, ys, segment.start, segment.farthest));
+    heap.push(segmentFor(xs, ys, segment.farthest, segment.end));
   }
 
   const remainingErrorSquared = heap.peek()?.distanceSquared ?? 0;
-  const simplified: ProjectedRoutePoint[] = [];
-  for (let index = 0; index < points.length; index += 1) {
-    if (selected[index]) simplified.push(points[index]!);
+  const simplified = new Array<ProjectedRoutePoint>(selectedCount);
+  let out = 0;
+  for (let index = 0; index < len; index += 1) {
+    if (selected[index]) {
+      simplified[out++] = { x: xs[index], y: ys[index], sourceIndex: index };
+    }
   }
   return {
     points: simplified,
@@ -351,18 +413,24 @@ export function simplifyRouteForDisplay(
   const normalized = normalizeOptions(options);
   const projected = projectRoutePoints(sourcePoints, zoom, options.project ?? projectLocation);
   const simplified = simplifyProjectedPoints(
-    projected.points,
+    projected.xs,
+    projected.ys,
     normalized.pixelTolerance,
     normalized.maxDisplayPoints,
   );
-  const displayPoints = simplified.points.map((point) => ({ ...point }));
+  const displayPoints = simplified.points;
+  const svgParts = new Array<string>(displayPoints.length);
+  for (let i = 0; i < displayPoints.length; i += 1) {
+    const point = displayPoints[i]!;
+    svgParts[i] = `${point.x},${point.y}`;
+  }
 
   return {
     zoom,
     worldSize: worldSizeAtZoom(zoom),
     sourcePointCount: sourcePoints.length,
     points: displayPoints,
-    svgPoints: displayPoints.map((point) => `${point.x},${point.y}`).join(" "),
+    svgPoints: svgParts.join(" "),
     anchorX: projected.anchorX,
     requestedTolerancePx: normalized.pixelTolerance,
     maxErrorPx: simplified.maxErrorPx,

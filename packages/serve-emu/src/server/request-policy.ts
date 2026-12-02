@@ -32,6 +32,8 @@ export function normalizeHostname(value: string): string | null {
  * names that never go through DNS (IP literals and `localhost`) are accepted,
  * plus names the user configured explicitly.
  */
+const MAX_HOST_CACHE_ENTRIES = 256;
+
 export function createHostAllowlist(
   configured: Iterable<string | undefined>,
 ): (hostHeader: string | null) => boolean {
@@ -41,18 +43,23 @@ export function createHostAllowlist(
     const hostname = normalizeHostname(name);
     if (hostname) allowed.add(hostname);
   }
+  const cache = new Map<string, boolean>();
   return (hostHeader) => {
     // Browsers always send Host. A request without one is a raw HTTP client,
     // which cannot be a rebound page.
     if (hostHeader === null) return true;
+    const cached = cache.get(hostHeader);
+    if (cached !== undefined) return cached;
     const hostname = normalizeHostname(hostHeader);
-    if (!hostname) return false;
-    return (
-      isIP(hostname) !== 0 ||
-      hostname === "localhost" ||
-      hostname.endsWith(".localhost") ||
-      allowed.has(hostname)
-    );
+    const verdict =
+      hostname !== null &&
+      (isIP(hostname) !== 0 ||
+        hostname === "localhost" ||
+        hostname.endsWith(".localhost") ||
+        allowed.has(hostname));
+    if (cache.size >= MAX_HOST_CACHE_ENTRIES) cache.clear();
+    cache.set(hostHeader, verdict);
+    return verdict;
   };
 }
 
@@ -65,10 +72,10 @@ export function createHostAllowlist(
  * work such as a screencap or a logcat child. Clients that send no Fetch
  * Metadata, such as the CLI and agents, are unaffected.
  */
-export function fetchMetadataAllowed(req: Request): boolean {
+export function fetchMetadataAllowed(req: Request, parsedUrl?: URL): boolean {
   if (req.headers.get("sec-fetch-site") !== "cross-site") return true;
   const dest = req.headers.get("sec-fetch-dest");
-  const { pathname } = new URL(req.url);
+  const { pathname } = parsedUrl ?? new URL(req.url);
   return (
     !isServicePath(pathname) &&
     (req.method === "GET" || req.method === "HEAD") &&

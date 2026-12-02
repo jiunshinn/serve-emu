@@ -22,15 +22,20 @@ big-endian.
 ## scrcpy transport
 
 The host creates an adb forward from `tcp:<port>` to
-`localabstract:scrcpy_<scid>`, starts the device server with audio disabled and
-video and control enabled, then opens two TCP connections through that forward:
+`localabstract:scrcpy_<scid>` in parallel with device jar preparation, starts
+the device server with audio disabled and video and control enabled, then opens
+two TCP connections through that forward:
 
 1. the video socket, carrying the device/codec preamble and framed Annex-B video;
 2. the control socket, carrying input and video-reset messages.
 
 The device waits for every enabled socket before streaming. With
 `send_dummy_byte=true`, current upstream scrcpy writes one `0x00` dummy byte to
-the first enabled socket, rather than one byte to every socket. The host must not
+the first enabled socket immediately upon accepting it (before accepting the
+control socket), rather than one byte to every socket. The host uses this
+directly to detect when `@scrcpy_<scid>` is listening without polling
+`/proc/net/unix`: early TCP connects that hit immediate EOF or reset are retried
+with short adaptive backoff until the dummy byte arrives. The host must not
 blindly discard the first byte: `parseVideoPreamble()` accepts the video preamble
 at offset 0 or 1 and validates its codec and dimensions. The control socket is
 drained for any device-to-host events that this package does not consume.
@@ -95,13 +100,15 @@ streams. Closing the wrapper kills the helper; stderr contains diagnostics.
 Before starting the server, the host prepares the jar on the device. The cache
 is content-addressed,
 `/data/local/tmp/serve-emu-scrcpy-server-v<version>.jar-<first 24 hex of its SHA-256>`,
-and is reused only when `sha256sum` on the device prints exactly the local
-jar's digest. Otherwise (a missing, empty, or truncated file, or a device
-without `sha256sum`) the host pushes the jar to a temporary path, runs `sync`,
-and `mv -f`s it over the cache name, so a hard stop cannot leave a
-complete-looking empty cache. Each session copies the cache to its own working
-path and removes that copy when it ends. A damaged cache therefore repairs
-itself on the next start; deleting it by hand is never required.
+and is verified and copied to the session's working path in one `adb shell`
+round-trip when `sha256sum` on the device matches the local jar's digest.
+Otherwise (a missing, empty, or truncated file, or a device without `sha256sum`)
+the host pushes the jar to a temporary path and runs one compound `adb shell`
+command that flushes it (`fsync` when available, falling back to `sync`),
+atomically `mv -f`s it over the cache name, and copies it to the working path,
+so a hard stop cannot leave a complete-looking empty cache. Each session removes
+its working copy when it ends. A damaged cache therefore repairs itself on the
+next start; deleting it by hand is never required.
 
 ## Video preamble
 
@@ -176,8 +183,12 @@ PTS bits are zero in the upstream v4 stream).
 
 Codec-configuration packets contain SPS/PPS data. `serve-emu` caches the latest
 configuration and prepends it to key frames so that a browser joining or
-refreshing mid-stream can initialize its decoder. Slow clients drop frames until
-the next key frame and may request a video reset.
+refreshing mid-stream can initialize its decoder. It also keeps a small bounded
+GOP cache (latest key frame plus up to 32 frames / 1 MiB of subsequent deltas)
+so newly connected clients can start decoding immediately without forcing an
+encoder restart; if no complete cached GOP is available, the server falls back
+to requesting a key frame via `reset-video`. Slow clients drop frames until the
+next key frame and may request a video reset.
 
 A session packet starts a new encoder session, and the session's first packets
 are a codec configuration and a key frame. `serve-emu` and the browser wait for
