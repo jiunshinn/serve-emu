@@ -263,6 +263,45 @@ describe("scrcpy stream termination", () => {
     await waitForStatus(harness, "stopped");
   });
 
+  test("push-based frame handling that throws marks the session errored, not uncaught", async () => {
+    class MockVideoSock extends EventEmitter {
+      destroyed = false;
+      destroy() {
+        this.destroyed = true;
+        this.emit("close");
+      }
+    }
+    const videoSock = new MockVideoSock();
+    const reader = new FramedReader(videoSock as unknown as Socket);
+    const base = fakeScrcpy("push-throw-device");
+    const pushSession = {
+      ...base,
+      videoReader: reader,
+      readFrame: () => readFrame(reader, 4),
+    } as unknown as ScrcpySession;
+
+    const harness = await createHarness({ sessions: [pushSession as never] });
+    await Promise.resolve();
+    const client = await harness.openWebSocket();
+    client.getBufferedAmount = () => {
+      throw new Error("injected buffered-amount failure");
+    };
+
+    const header = Buffer.alloc(12);
+    header.writeBigUInt64BE((1n << 61n) | 100n, 0);
+    const idr = Buffer.from([0, 0, 0, 1, 0x65, 0x88]);
+    header.writeUInt32BE(idr.length, 8);
+    expect(() =>
+      videoSock.emit("data", Buffer.concat([header, idr])),
+    ).not.toThrow();
+
+    await waitForStatus(harness, "error");
+    expect((await health(harness)).body).toMatchObject({
+      status: "error",
+      lastError: expect.stringContaining("injected buffered-amount failure"),
+    });
+  });
+
   test("push-based FramedReader stream error marks session as errored", async () => {
     class MockVideoSock extends EventEmitter {
       destroyed = false;

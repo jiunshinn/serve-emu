@@ -486,3 +486,21 @@ test("a device switch clears the previous session's route state at once", async 
   await expect(routeLine).toHaveText("idle 0%");
   await releaseRoutePolls();
 });
+
+test("repeated service-restart closes back off instead of reconnecting in a loop", async ({ page, request }) => {
+  const opens = async () =>
+    ((await (await request.get("/__test/ws-opens")).json()) as { opens: number }).opens;
+  await page.goto("/");
+  await streaming(page);
+  await request.post("/__test/control", { data: { clear: true, restartCloses: true } });
+  try {
+    // Force one reconnect; from then on every socket closes with 1012.
+    await page.reload();
+    await expect.poll(opens).toBeGreaterThan(1);
+    await page.waitForTimeout(1_500);
+    // One immediate reconnect, then 500 ms and longer: a handful, not a storm.
+    expect(await opens()).toBeLessThan(8);
+  } finally {
+    await request.post("/__test/control", { data: { clear: true } });
+  }
+});

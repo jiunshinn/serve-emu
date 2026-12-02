@@ -372,11 +372,19 @@ export function createVideoPipeline(deps: {
         headroomBytes: FRAME_META_HEADER_BYTES,
         onPacket: (f) => {
           if (stopped) return;
-          if (isStopping() || !sessions.isCurrent(context)) {
+          // This runs inside the socket's `data` event: an exception here
+          // must end the session like the pull pump does, not escape as an
+          // uncaught error.
+          try {
+            if (isStopping() || !sessions.isCurrent(context)) {
+              finish();
+              return;
+            }
+            handlePacket(f);
+          } catch (err) {
             finish();
-            return;
+            handleError(err);
           }
-          handlePacket(f);
         },
         onEnd: () => {
           if (stopped) return;
