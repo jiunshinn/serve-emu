@@ -185,6 +185,14 @@ type VideoConnectBehavior =
   | "ready";
 
 type HarnessOptions = {
+  controlOnly?: boolean;
+  /**
+   * `getprop sys.boot_completed` results returned, in order, before "1". A
+   * "hang" probe never settles until aborted.
+   */
+  bootResults?: (AdbCommandResult | "hang")[];
+  /** `getprop sys.boot_completed` never settles until aborted. */
+  bootHangs?: boolean;
   /**
    * Real scrcpy writes the dummy byte (`0x00`) on video accept, and the rest
    * of the preamble arrives while the control socket connects, on a socket
@@ -248,6 +256,7 @@ function createHarness(options: HarnessOptions = {}) {
     rmAttempt: 0,
     videoConnectAttempt: 0,
     videoConnected: false,
+    bootAttempt: 0,
     scidIndex: 0,
   };
 
@@ -264,8 +273,17 @@ function createHarness(options: HarnessOptions = {}) {
       abortedAtCall: commandOptions.signal.aborted,
     };
     state.adbCalls.push(call);
-    state.events.push(`adb:${args[0]}:${args[1] ?? ""}`);
+    state.events.push(`adb:${args.join(" ")}`);
 
+    if (args[0] === "shell" && args[1] === "getprop" && args[2] === "sys.boot_completed") {
+      const next = options.bootHangs
+        ? "hang"
+        : (options.bootResults?.[state.bootAttempt++] ?? ok("1\n"));
+      if (next === "hang") {
+        return waitForDeferred(deferred<AdbCommandResult>(), commandOptions.signal);
+      }
+      return next;
+    }
     // Combined warm cache probe + copy script
     if (args[0] === "shell" && args[1]?.includes("sha256sum")) {
       state.probeCount++;
@@ -402,7 +420,9 @@ function createHarness(options: HarnessOptions = {}) {
           return socket as unknown as Socket;
         }
         state.videoConnected = true;
-        const fullStream = v4Stream();
+        const fullStream = options.controlOnly
+          ? v4Stream().subarray(0, 65)
+          : v4Stream();
         const socket = new FakeSocket(
           `video-${state.spawnCalls.length - 1}`,
           options.videoDataDuringControlConnect
@@ -434,6 +454,8 @@ function createHarness(options: HarnessOptions = {}) {
     },
     clearTimer: (timer) => clearTimeout(timer),
     timeouts: {
+      bootMs: 500,
+      bootPollMs: 500,
       pushMs: 500,
       copyMs: 500,
       forwardMs: 500,
@@ -468,6 +490,19 @@ function startWith(
 }
 
 describe("scrcpy async lifecycle", () => {
+  test("uses one control socket with dummy byte and device name when video is disabled", async () => {
+    const harness = createHarness({ controlOnly: true });
+    const session = await startScrcpy({ serial: SERIAL, video: false }, harness.deps);
+    expect(harness.state.spawnCalls[0]!.args).toContain("video=false");
+    expect(harness.state.connectCalls).toHaveLength(1);
+    expect(session.controlSocket as unknown).toBe(harness.state.sockets[0]);
+    expect(session.meta.deviceName).toBe("Lifecycle Device");
+    expect(await session.readFrame()).toBeNull();
+    for (let i = 0; i < 33; i++) harness.state.sockets[0]!.arrive(Buffer.alloc(1024 * 1024));
+    expect(harness.state.sockets[0]!.destroyed).toBe(false);
+    await session.close();
+    expect(harness.state.sockets[0]!.destroyed).toBe(true);
+  });
   test("preserves the two-socket protocol, reuses the cached jar, skips forward --list on normal close, and closes once", async () => {
     const harness = createHarness({ deferFirstRemove: true });
     const first = await startWith(harness);
@@ -1029,6 +1064,95 @@ describe("device server jar cache", () => {
     controller.abort(new Error("cancelled during the cache probe"));
     await expect(startup).rejects.toThrow("cancelled during the cache probe");
     expect(probe.signal.aborted).toBe(true);
+    expect(harness.state.pushCount).toBe(0);
+    expect(harness.state.spawnCalls).toHaveLength(0);
+  });
+});
+
+describe("waiting for the device to boot", () => {
+  const BOOT_PROBE = "adb:shell getprop sys.boot_completed";
+
+  test("starts scrcpy only after the device reports sys.boot_completed=1", async () => {
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const harness = createHarness({
+        bootResults: [ok(""), failed("error: closed"), ok("0\n")],
+      });
+      const session = await startWith(harness);
+
+      const firstOther = harness.state.events.findIndex((event) => event !== BOOT_PROBE);
+      expect(harness.state.events.slice(0, firstOther)).toEqual(Array(4).fill(BOOT_PROBE));
+      expect(harness.state.events.lastIndexOf(BOOT_PROBE)).toBe(3);
+      expect(harness.state.sleepCalls.slice(0, 3).map((call) => call.ms)).toEqual([500, 500, 500]);
+      expect(harness.state.spawnCalls).toHaveLength(1);
+      expect(log.mock.calls).toEqual([
+        [`[scrcpy] ${SERIAL} is still booting; waiting to start scrcpy`],
+      ]);
+      await session.close();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  test("a booted device starts without waiting or logging", async () => {
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const harness = createHarness();
+      await (await startWith(harness)).close();
+      expect(harness.state.events.filter((event) => event === BOOT_PROBE)).toHaveLength(1);
+      expect(log).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  test("a probe that hangs past its deadline is tried again", async () => {
+    const log = spyOn(console, "log").mockImplementation(() => {});
+    try {
+      const harness = createHarness({ bootResults: ["hang"] });
+      harness.deps.timeouts!.bootPollMs = 1;
+      await (await startWith(harness)).close();
+      expect(harness.state.events.filter((event) => event === BOOT_PROBE)).toHaveLength(2);
+      expect(harness.state.spawnCalls).toHaveLength(1);
+      expect(log).toHaveBeenCalledTimes(1);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  test("a device that never finishes booting times out before the jar is pushed", async () => {
+    const harness = createHarness({ bootHangs: true });
+    harness.deps.timeouts!.bootMs = 20;
+
+    const error = await startWith(harness).catch((err: unknown) => err);
+    expect(error).toBeInstanceOf(CommandFailureError);
+    expect((error as CommandFailureError).code).toBe("adb-timeout");
+    expect((error as CommandFailureError).publicMessage).toBe(
+      "waiting for the device to finish booting timed out",
+    );
+    expect(harness.state.pushCount).toBe(0);
+    expect(harness.state.spawnCalls).toHaveLength(0);
+  });
+
+  test("a device adb cannot reach fails at once instead of waiting", async () => {
+    const harness = createHarness({
+      bootResults: [failed("adb: device offline")],
+    });
+
+    const error = await startWith(harness).catch((err: unknown) => err);
+    expect((error as CommandFailureError).code).toBe("adb-device-unavailable");
+    expect(harness.state.events.filter((event) => event === BOOT_PROBE)).toHaveLength(1);
+    expect(harness.state.pushCount).toBe(0);
+  });
+
+  test("aborting startup while the device boots stops before pushing", async () => {
+    const harness = createHarness({ bootHangs: true });
+    const controller = new AbortController();
+    const startup = startWith(harness, { signal: controller.signal });
+    await Promise.resolve();
+
+    controller.abort(new Error("cancelled while booting"));
+    await expect(startup).rejects.toThrow("cancelled while booting");
     expect(harness.state.pushCount).toBe(0);
     expect(harness.state.spawnCalls).toHaveLength(0);
   });

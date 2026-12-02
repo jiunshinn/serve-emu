@@ -34,7 +34,6 @@ export type ApiFailure = {
 };
 
 export type ApiSuccess<T extends object = Record<never, never>> = { ok: true } & T;
-export type ApiResult<T extends object = Record<never, never>> = ApiSuccess<T> | ApiFailure;
 
 export type SessionStatus = "streaming" | "stopped" | "error";
 export type DeviceSize = { width: number; height: number };
@@ -71,6 +70,20 @@ export type DeviceSelectionResponse = ApiSuccess<{
   device: string;
 }>;
 
+/** scrcpy encoder settings for one device's stream. */
+export type StreamQuality = {
+  /** Longest screen edge in pixels; 0 keeps the native size. */
+  maxSize: number;
+  maxFps: number;
+  bitRate: number;
+};
+
+export type StreamQualityResponse = ApiSuccess<{
+  serial: string;
+  generation: number;
+  quality: StreamQuality;
+}>;
+
 export type AvdStartResponse = ApiSuccess<{
   serial: string;
   avd: string;
@@ -80,6 +93,9 @@ export type AvdStartResponse = ApiSuccess<{
 }>;
 
 export type AvdStopResponse = ApiSuccess<{ serial: string }>;
+export type WebcamsResponse = ApiSuccess<{ webcams: { name: string; device: string }[] }>;
+export type CameraResponse = ApiSuccess<{ back: string | null; front: string | null }>;
+export type CameraImageResponse = ApiSuccess<{ camera: "back" | "front"; width: number; height: number; bytes: number; restartedApp?: string }>;
 
 export type OrientationMode = "auto" | "portrait" | "landscape";
 export type OrientationStatus = {
@@ -335,8 +351,12 @@ export type DeviceContention = {
 };
 
 export type HealthResponse = {
+  stream: { capture: "host" | "scrcpy" };
+  hostCaptureFallbackReason?: string;
   ok: boolean;
   status: SessionStatus;
+  /** The selected device's scrcpy transport is being reopened. */
+  recovering?: boolean;
   serial: string;
   device: string;
   codec: string;
@@ -414,11 +434,18 @@ export type ApiContractMap = {
     POST: EndpointContract<{ serial: string }, DeviceSelectionResponse>;
   };
   "/api/avds/start": {
-    POST: EndpointContract<{ avd: string; select?: boolean }, AvdStartResponse>;
+    POST: EndpointContract<{ avd: string; select?: boolean; cameraBack?: string; cameraFront?: string }, AvdStartResponse>;
+  };
+  "/api/stream-quality": {
+    GET: EndpointContract<undefined, StreamQualityResponse>;
+    POST: EndpointContract<Partial<StreamQuality>, StreamQualityResponse>;
   };
   "/api/avds/stop": {
     POST: EndpointContract<{ serial?: string; avd?: string }, AvdStopResponse>;
   };
+  "/api/webcams": { GET: EndpointContract<undefined, WebcamsResponse> };
+  "/api/camera": { GET: EndpointContract<undefined, CameraResponse> };
+  "/api/camera/image": { PUT: EndpointContract<Blob, CameraImageResponse> };
   "/api/avds/catalog": { GET: EndpointContract<undefined, AvdCatalogResponse> };
   "/api/avds/create": {
     POST: EndpointContract<
@@ -478,6 +505,9 @@ export type ApiContractMap = {
   "/api/files/import": { POST: EndpointContract<FormData, FileImportResponse> };
   "/api/apps/launch": {
     POST: EndpointContract<{ packageName: string; activity?: string }, AppActionResponse>;
+  };
+  "/api/deep-link": {
+    POST: EndpointContract<{ url: string; packageName?: string }, AppActionResponse>;
   };
   "/api/apps/clear": {
     POST: EndpointContract<{ packageName: string }, AppActionResponse>;
@@ -592,15 +622,6 @@ export function isApiFailure(value: unknown): value is ApiFailure {
   }
 }
 
-export function parseApiResult<T extends object>(
-  value: unknown,
-  parseSuccess: (value: unknown) => ApiSuccess<T>,
-): ApiResult<T> {
-  return isRecord(value) && value.ok === false
-    ? parseApiFailure(value)
-    : parseSuccess(value);
-}
-
 function parseDeviceSize(value: unknown, name = "size"): DeviceSize {
   const item = record(value, name);
   const width = number(item.width, `${name}.width`);
@@ -679,8 +700,57 @@ export function parseDeviceSelectionResponse(value: unknown): DeviceSelectionRes
   return parseOkDeviceResponse(value, "selection") as DeviceSelectionResponse;
 }
 
+function parseStreamQualityResponse(value: unknown): StreamQualityResponse {
+  const root = record(value, "stream quality response");
+  if (root.ok !== true) fail("stream quality response.ok must be true");
+  const quality = record(root.quality, "stream quality response.quality");
+  return {
+    ok: true,
+    serial: string(root.serial, "stream quality response.serial"),
+    generation: generation(root.generation, "stream quality response.generation"),
+    quality: {
+      maxSize: number(quality.maxSize, "stream quality response.quality.maxSize"),
+      maxFps: number(quality.maxFps, "stream quality response.quality.maxFps"),
+      bitRate: number(quality.bitRate, "stream quality response.quality.bitRate"),
+    },
+  };
+}
+
 export function parseAvdStartResponse(value: unknown): AvdStartResponse {
   return parseOkDeviceResponse(value, "avd-start") as AvdStartResponse;
+}
+
+function parseWebcamsResponse(value: unknown): WebcamsResponse {
+  const root = record(value, "webcams response");
+  if (root.ok !== true) fail("webcams response.ok must be true");
+  if (!Array.isArray(root.webcams)) fail("webcams must be an array");
+  return { ok: true, webcams: root.webcams.map((value: unknown) => {
+    const webcam = record(value, "webcam");
+    return { name: string(webcam.name, "webcam.name"), device: string(webcam.device, "webcam.device") };
+  }) };
+}
+
+function parseCameraResponse(value: unknown): CameraResponse {
+  const root = record(value, "camera response");
+  if (root.ok !== true) fail("camera response.ok must be true");
+  const mode = (value: unknown, name: string) => {
+    const result = nullableString(value, name);
+    if (result !== null && !/^(uploaded|emulated|none|environment|virtualscene|webcam\d+|imagefile|videofile|image360)$/.test(result)) fail(`${name} must be a camera mode without a file path`);
+    return result;
+  };
+  return { ok: true, back: mode(root.back, "camera.back"), front: mode(root.front, "camera.front") };
+}
+
+function parseCameraImageResponse(value: unknown): CameraImageResponse {
+  const root = record(value, "camera image response");
+  if (root.ok !== true) fail("camera image response.ok must be true");
+  if (root.camera !== "back" && root.camera !== "front") fail("camera must be back or front");
+  const positive = (value: unknown, name: string, max: number) => {
+    const result = number(value, name);
+    if (!Number.isInteger(result) || result < 1 || result > max) fail(`${name} is out of range`);
+    return result;
+  };
+  return { ok: true, camera: root.camera, width: positive(root.width, "width", 4096), height: positive(root.height, "height", 4096), bytes: positive(root.bytes, "bytes", 8 * 1024 * 1024), ...(root.restartedApp !== undefined ? { restartedApp: string(root.restartedApp, "restartedApp") } : {}) };
 }
 
 export function parseAvdStopResponse(value: unknown): AvdStopResponse {
@@ -765,6 +835,9 @@ function parseFoldableResponse(value: unknown): FoldableResponse {
       supported: boolean(item.supported, "foldable.supported"),
       posture: oneOf(item.posture, [...FOLD_POSTURES, "unknown"] as const, "foldable.posture"),
       ...(item.reason === undefined ? {} : { reason: string(item.reason, "foldable.reason") }),
+      ...(item.displayChanged === undefined
+        ? {}
+        : { displayChanged: boolean(item.displayChanged, "foldable.displayChanged") }),
     },
   };
 }
@@ -1251,8 +1324,13 @@ export function parseHealthResponse(value: unknown): HealthResponse {
   const root = record(value, "health response");
   // Validate the fields consumed by clients plus the nested state contracts.
   const health: HealthResponse = {
+    stream: { capture: oneOf(record(root.stream, "health response.stream").capture, ["host", "scrcpy"] as const, "health response.stream.capture") },
+    ...(root.hostCaptureFallbackReason === undefined ? {} : { hostCaptureFallbackReason: string(root.hostCaptureFallbackReason, "health response.hostCaptureFallbackReason") }),
     ok: boolean(root.ok, "health response.ok"),
     status: oneOf(root.status, ["streaming", "stopped", "error"] as const, "health response.status"),
+    ...(root.recovering === undefined ? {} : {
+      recovering: boolean(root.recovering, "health response.recovering"),
+    }),
     serial: string(root.serial, "health response.serial"),
     device: string(root.device, "health response.device"),
     codec: string(root.codec, "health response.codec"),
@@ -1321,6 +1399,10 @@ export const API_SUCCESS_PARSERS = {
   "/api/device-grid": { GET: parseDeviceGridResponse },
   "/api/devices/select": { POST: parseDeviceSelectionResponse },
   "/api/avds/start": { POST: parseAvdStartResponse },
+  "/api/webcams": { GET: parseWebcamsResponse },
+  "/api/camera": { GET: parseCameraResponse },
+  "/api/camera/image": { PUT: parseCameraImageResponse },
+  "/api/stream-quality": { GET: parseStreamQualityResponse, POST: parseStreamQualityResponse },
   "/api/avds/stop": { POST: parseAvdStopResponse },
   "/api/avds/catalog": { GET: parseAvdCatalogResponse },
   "/api/avds/create": { POST: parseAvdCreateResponse },
@@ -1345,6 +1427,7 @@ export const API_SUCCESS_PARSERS = {
   "/api/apps/install": { POST: parseAppActionResponse },
   "/api/files/import": { POST: parseFileImportResponse },
   "/api/apps/launch": { POST: parseAppActionResponse },
+  "/api/deep-link": { POST: parseAppActionResponse },
   "/api/apps/clear": { POST: parseAppActionResponse },
   "/api/apps/force-stop": { POST: parseAppActionResponse },
   "/api/apps/grant": { POST: parseAppActionResponse },

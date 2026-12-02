@@ -31,6 +31,24 @@ test.beforeEach(async ({ request }) => {
   ).toBe(true);
 });
 
+test("opening the grid leaves devices already at the tile preset alone", async ({ page, request }) => {
+  const serial = (await (await request.get("/health")).json()).serial;
+  const response = await request.post("/api/stream-quality", {
+    data: { maxSize: 480, maxFps: 15, bitRate: 1_000_000 },
+  });
+  expect(response.ok()).toBe(true);
+  const qualityWrites: string[] = [];
+  page.on("request", (request) => {
+    const pathname = new URL(request.url()).pathname;
+    if (request.method() === "POST" && pathname.endsWith("/api/stream-quality")) {
+      qualityWrites.push(pathname);
+    }
+  });
+  await page.goto("/grid");
+  await expect(page.locator("iframe")).toHaveCount(2);
+  expect(qualityWrites).not.toContain(`/d/${serial}/api/stream-quality`);
+});
+
 /** The canvas's center pixel as [r, g, b, a]. */
 async function centerColor(page: Page): Promise<number[]> {
   const screenshot = await page.locator("canvas").first().screenshot();
@@ -56,6 +74,17 @@ async function centerColor(page: Page): Promise<number[]> {
 
 const isRed = ([r, g, b]: number[]) => r! > 200 && g! < 60 && b! < 60;
 const isGreen = ([r, g, b]: number[]) => g! > 200 && r! < 60 && b! < 60;
+
+test("the compact grid streams both devices without mounting full controls", async ({ page }) => {
+  await page.goto("/grid/");
+  await expect(page.getByRole("heading", { name: "serve-emu devices" })).toBeVisible();
+  for (const serial of ["device-a", "device-b"]) {
+    const tile = page.frameLocator(`iframe[title="${serial}"]`);
+    await expect(tile.locator("canvas")).toBeVisible();
+    await expect(tile.locator(".tile-status")).toContainText("streaming");
+    await expect(tile.getByLabel("Devices sidebar")).toHaveCount(0);
+  }
+});
 
 /** Loads the stream worker with the fixture's never-outputting VideoDecoder. */
 async function useSlowDecoder(page: Page) {
@@ -128,18 +157,20 @@ test("a late-joining tab renders from the server's cached SPS/PPS", async ({
 }) => {
   // Resets are ignored, so the encoder never resends its config: the only
   // way a second tab can decode is the cached config the server prepends to
-  // the next periodic IDR.
+  // a cached or periodic IDR.
   await request.post("/__test/control", {
     data: { encoder: { answerResets: false, keyframeIntervalFrames: 20 } },
   });
   await page.goto("/");
   await streaming(page);
   const configsBefore = (await encoderStats(request)).configs;
+  const resetsBefore = (await (await request.get("/health")).json()).videoResetRequests;
   const late = await context.newPage();
   await late.goto("/");
   await streaming(late);
   await expect.poll(async () => isRed(await centerColor(late)) || isGreen(await centerColor(late))).toBe(true);
   expect((await encoderStats(request)).configs).toBe(configsBefore);
+  expect((await (await request.get("/health")).json()).videoResetRequests).toBe(resetsBefore);
 });
 
 test("another tab's device switch refreshes both device lists", async ({

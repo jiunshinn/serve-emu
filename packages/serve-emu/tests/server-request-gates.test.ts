@@ -318,7 +318,11 @@ describe("server HTTP and WebSocket boundaries", () => {
       ["POST", "/api/device-grid"],
       ["GET", "/api/devices/select"],
       ["GET", "/api/avds/start"],
+      ["POST", "/api/webcams"],
+      ["POST", "/api/camera"],
+      ["POST", "/api/camera/image"],
       ["GET", "/api/avds/stop"],
+      ["PUT", "/api/stream-quality"],
       ["PATCH", "/api/orientation"],
       ["PATCH", "/api/night-mode"],
       ["PATCH", "/api/font-scale"],
@@ -339,6 +343,7 @@ describe("server HTTP and WebSocket boundaries", () => {
       ["GET", "/api/apps/install"],
       ["GET", "/api/files/import"],
       ["GET", "/api/apps/launch"],
+      ["GET", "/api/deep-link"],
       ["GET", "/api/apps/clear"],
       ["GET", "/api/apps/force-stop"],
       ["GET", "/api/apps/grant"],
@@ -457,6 +462,9 @@ describe("server HTTP and WebSocket boundaries", () => {
       ["/api/devices/select", {}],
       ["/api/avds/start", {}],
       ["/api/avds/stop", {}],
+      ["/api/stream-quality", {}],
+      ["/api/stream-quality", { maxFps: 0 }],
+      ["/api/stream-quality", { maxSize: 720, codec: "h265" }],
       ["/api/avds/create", { name: "../escape", profile: "pixel_fold", image: "x" }],
       ["/api/foldable", { posture: "tent" }],
       ["/api/orientation", { orientation: "upside-down" }],
@@ -469,6 +477,8 @@ describe("server HTTP and WebSocket boundaries", () => {
       ["/api/text", {}],
       ["/api/key", {}],
       ["/api/apps/launch", null],
+      ["/api/deep-link", null],
+      ["/api/deep-link", { url: "no-scheme" }],
       ["/api/apps/clear", null],
       ["/api/apps/force-stop", null],
       ["/api/apps/grant", null],
@@ -505,10 +515,21 @@ describe("server HTTP and WebSocket boundaries", () => {
       const fixtureName = "__server-request-gates-fixture__.txt";
       await writeFile(join(uiDir, fixtureName), "static fixture\n", "utf8");
       await writeFile(join(uiDir, "index.html"), "<!doctype html>fixture ui", "utf8");
+      await writeFile(join(uiDir, "compact.html"), "<!doctype html>fixture compact ui", "utf8");
 
       const index = await response(harness.request("/"));
       expect(index.status).toBe(200);
       expect(await index.text()).toBe("<!doctype html>fixture ui");
+      for (const page of ["/d/emulator-5556", "/d/emulator-5556/", "/d/emulator-5556/index.html"]) {
+        const ui = await response(harness.request(page));
+        expect(ui.status, page).toBe(200);
+        expect(await ui.text()).toBe("<!doctype html>fixture ui");
+      }
+      for (const page of ["/grid", "/grid/", "/?tile=1", "/d/emulator-5556/?tile=1", "/d/emulator-5556/index.html?tile"]) {
+        const ui = await response(harness.request(page));
+        expect(ui.status, page).toBe(200);
+        expect(await ui.text()).toBe("<!doctype html>fixture compact ui");
+      }
 
       const existing = await response(harness.request(`/${fixtureName}`));
       expect(existing.status).toBe(200);

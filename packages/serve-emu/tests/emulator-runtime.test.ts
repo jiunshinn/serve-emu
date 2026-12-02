@@ -1,6 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { EventEmitter } from "node:events";
+import { EventEmitter, getEventListeners } from "node:events";
 import type { ChildProcess, spawn } from "node:child_process";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative } from "node:path";
 import {
   clearEmulatorResolutionCache,
   listAvds,
@@ -86,6 +89,19 @@ function spawnWith(proc: ChildProcess, calls: unknown[][] = []) {
 }
 
 afterEach(() => clearEmulatorResolutionCache());
+
+const cameraDirectories: string[] = [];
+afterEach(() => {
+  for (const directory of cameraDirectories.splice(0)) rmSync(directory, { recursive: true, force: true });
+});
+
+function cameraFile() {
+  const directory = mkdtempSync(join(tmpdir(), "serve-emu-camera-"));
+  cameraDirectories.push(directory);
+  const path = join(directory, "qr code.png");
+  writeFileSync(path, "camera fixture");
+  return { directory, path };
+}
 
 describe("emulator resolution and listing", () => {
   test("accepts an EPIPE PATH probe and searches unique SDK candidates in order", async () => {
@@ -228,8 +244,9 @@ describe("emulator lifecycle", () => {
     };
     const { proc, killSignals } = fakeProcess();
     const spawnCalls: unknown[][] = [];
+    const { signal } = new AbortController();
     const launch = await startEmulator(
-      { avd: "Pixel_8", emulatorPath: "/sdk/emulator", gpu: "host" },
+      { avd: "Pixel_8", emulatorPath: "/sdk/emulator", gpu: "host", signal },
       {
         execText: runExec,
         listAllDevices: readDevices,
@@ -240,6 +257,7 @@ describe("emulator lifecycle", () => {
     expect(launch.serial).toBe("emulator-5558");
     expect(launch.proc).toBe(proc);
     expect(launch.ownsProcess).toBe(true);
+    expect(getEventListeners(signal, "abort")).toHaveLength(0);
     expect(spawnCalls).toEqual([
       [
         "/sdk/emulator",
@@ -810,6 +828,36 @@ const refuseSpawn = (() => {
 }) as unknown as typeof spawn;
 
 describe("emulator cameras", () => {
+  test("uploaded cameras seed an owned placeholder before spawn and clean up on stop or boot failure", async () => {
+    for (const fail of [false, true]) {
+      const paths: string[] = [];
+      const fake = fakeProcess();
+      const launch = startEmulator({ avd: "Pixel_8", emulatorPath: "/sdk/emulator", port: 5554, cameraBack: "uploaded", cameraFront: "uploaded" }, {
+        execText: bootedExec(), listAllDevices: async () => [],
+        spawn: ((command: string, args: string[], opts: unknown) => {
+          for (const flag of ["-camera-back", "-camera-front"]) {
+            const mode = args[args.indexOf(flag) + 1]!;
+            expect(mode.startsWith("imagefile:")).toBe(true);
+            const path = mode.slice("imagefile:".length);
+            paths.push(path);
+            expect(readFileSync(path).subarray(1, 4).toString()).toBe("PNG");
+          }
+          if (fail) throw new Error("spawn failed");
+          void command; void opts;
+          return fake.proc;
+        }) as unknown as typeof spawn,
+      });
+      if (fail) await expect(launch).rejects.toThrow("spawn failed");
+      else {
+        const result = await launch;
+        expect(result.cameras?.modes).toEqual({ back: "uploaded", front: "uploaded" });
+        await result.stop();
+      }
+      expect(paths).toHaveLength(2);
+      for (const path of paths) expect(existsSync(dirname(path))).toBe(false);
+    }
+  });
+
   test("lists host webcams, including device names with quotes", async () => {
     const calls: unknown[][] = [];
     const runExec = (async (command, args, options) => {
@@ -840,7 +888,7 @@ describe("emulator cameras", () => {
       result("", { status: 1, stderr: "no display" })) as typeof execText;
     await expect(
       listWebcams("/sdk/emulator", { execText: failed }),
-    ).rejects.toThrow("emulator -webcam-list failed: no display");
+    ).rejects.toThrow("emulator -webcam-list failed");
   });
 
   test("boots with camera arguments after checking the requested webcam", async () => {
@@ -876,6 +924,7 @@ describe("emulator cameras", () => {
   });
 
   test("passes file and built-in camera modes through without listing webcams", async () => {
+    const { path } = cameraFile();
     const { runExec, emulatorCalls } = cameraExec();
     const spawnCalls: unknown[][] = [];
     await startEmulator(
@@ -883,7 +932,7 @@ describe("emulator cameras", () => {
         avd: "Pixel_8",
         emulatorPath: "/sdk/emulator",
         port: 5554,
-        cameraBack: "imagefile:/tmp/qr code.png",
+        cameraBack: `imagefile:${path}`,
         cameraFront: "none",
       },
       {
@@ -898,10 +947,52 @@ describe("emulator cameras", () => {
       "-port",
       "5554",
       "-camera-back",
-      "imagefile:/tmp/qr code.png",
+      `imagefile:${path}`,
       "-camera-front",
       "none",
     ]);
+  });
+
+  test("resolves every file camera mode on either camera before spawning", async () => {
+    const { path } = cameraFile();
+    for (const mode of ["imagefile", "videofile", "image360"]) {
+      for (const direction of ["cameraBack", "cameraFront"] as const) {
+        const { runExec, emulatorCalls } = cameraExec();
+        const spawnCalls: unknown[][] = [];
+        await startEmulator(
+          { avd: "Pixel_8", emulatorPath: "/sdk/emulator", port: 5554, [direction]: `${mode}:${relative(process.cwd(), path)}` },
+          { execText: runExec, listAllDevices: async () => [], spawn: spawnWith(fakeProcess().proc, spawnCalls) },
+        );
+        expect(emulatorCalls).toEqual([["-list-avds"]]);
+        expect(spawnCalls[0]?.[1]).toEqual([
+          "@Pixel_8", "-port", "5554", direction === "cameraBack" ? "-camera-back" : "-camera-front", `${mode}:${path}`,
+        ]);
+      }
+    }
+  });
+
+  test("rejects missing, directory and unreadable camera files before stopping a running AVD", async () => {
+    const { directory, path } = cameraFile();
+    chmodSync(path, 0);
+    for (const invalidPath of [join(directory, "missing.png"), directory, path]) {
+      for (const mode of ["imagefile", "videofile", "image360"]) {
+        for (const direction of ["cameraBack", "cameraFront"] as const) {
+          const { runExec } = cameraExec();
+          let deviceQueries = 0;
+          let spawned = false;
+          await expect(startEmulator(
+            { avd: "Pixel_8", emulatorPath: "/sdk/emulator", restartAvd: true, [direction]: `${mode}:${invalidPath}` },
+            {
+              execText: runExec,
+              listAllDevices: async () => { deviceQueries++; return [{ serial: "emulator-5554", state: "device" }]; },
+              spawn: (() => { spawned = true; throw new Error("must not spawn"); }) as typeof spawn,
+            },
+          )).rejects.toThrow(`${direction === "cameraBack" ? "--camera-back" : "--camera-front"} file "${invalidPath}" must exist and be a readable regular file.`);
+          expect(deviceQueries).toBe(0);
+          expect(spawned).toBe(false);
+        }
+      }
+    }
   });
 
   test("rejects invalid camera modes before running anything", async () => {
@@ -911,11 +1002,11 @@ describe("emulator cameras", () => {
     const cases = [
       [
         { cameraFront: "virtualscene" },
-        '--camera-front must be one of webcam<N>, emulated, environment, none, or videofile:/imagefile:/image360:<path> (got "virtualscene").',
+        '--camera-front must be one of webcam<N>, emulated, uploaded, environment, none, or videofile:/imagefile:/image360:<path> (got "virtualscene").',
       ],
       [
         { cameraBack: "webcam" },
-        '--camera-back must be one of webcam<N>, emulated, virtualscene, environment, none, or videofile:/imagefile:/image360:<path> (got "webcam").',
+        '--camera-back must be one of webcam<N>, emulated, uploaded, virtualscene, environment, none, or videofile:/imagefile:/image360:<path> (got "webcam").',
       ],
       [{ cameraBack: "imagefile:" }, '(got "imagefile:")'],
       [{ cameraBack: "" }, '(got "")'],

@@ -22,6 +22,7 @@ import {
 } from "./backpressure.ts";
 import type { Client, DeviceContext } from "./types.ts";
 import { sendJson } from "./ws.ts";
+import { JoinFrames } from "./join-frames.ts";
 
 const DROP_FRAME_BUFFERED_BYTES = 512 * 1024;
 const CLOSE_CLIENT_BUFFERED_BYTES = 16 * 1024 * 1024;
@@ -31,20 +32,6 @@ export const SOURCE_STALL_RESET_MS = 2500;
 const AWAITING_KEYFRAME_RESET_MS = 2500;
 export const RESET_SETTLE_MS = 2500;
 const MAX_RESET_SETTLE_MS = 30_000;
-const MAX_CACHED_GOP_FRAMES = 30;
-const MAX_CACHED_GOP_BYTES = 1024 * 1024;
-
-type CachedGopFrame = {
-  data: Buffer;
-  pts: bigint;
-  isKey: boolean;
-};
-
-type CachedGop = {
-  frames: CachedGopFrame[];
-  bytes: number;
-  complete: boolean;
-};
 
 function withFrameMeta(
   frameData: Buffer,
@@ -88,12 +75,6 @@ function withConfig(frameData: Buffer, config: Buffer | null): Buffer {
   return out;
 }
 
-function clearGop(gop: CachedGop): void {
-  gop.frames.length = 0;
-  gop.bytes = 0;
-  gop.complete = false;
-}
-
 /**
  * A device session's stream once it is activated: the frame pump that reads
  * scrcpy, frame delivery with backpressure, bounded GOP caching for instant
@@ -105,13 +86,23 @@ export function createVideoPipeline(deps: {
   clock: RecoveryWatchdogClock;
   /** True once the server is stopping; scrcpy endings are then expected. */
   isStopping: () => boolean;
+  onTerminated: (context: DeviceContext, disposed: Promise<void>) => void;
 }) {
   const { sessions, clock, isStopping } = deps;
   const recoveries = new WeakMap<
     DeviceContext,
     SessionRecoveryWatchdog<Client>
   >();
-  const gops = new WeakMap<DeviceContext, CachedGop>();
+  const joinFrames = new WeakMap<DeviceContext, JoinFrames>();
+
+  const canReceive = (client: Client) =>
+    client.ws.getBufferedAmount() <= DROP_FRAME_BUFFERED_BYTES;
+  const hasHealthyViewer = (context: DeviceContext, except?: Client) => {
+    for (const viewer of context.clients) {
+      if (viewer !== except && !viewer.awaitingKeyFrame && canReceive(viewer)) return true;
+    }
+    return false;
+  };
 
   const markTerminal = (
     context: DeviceContext,
@@ -126,19 +117,25 @@ export function createVideoPipeline(deps: {
     context.lastError = reason;
     context.lastErrorCode = detail?.code ?? null;
     context.lastErrorMeta = detail?.meta ?? null;
-    void context.dispose(reason, {
+    const disposed = context.dispose(reason, {
       status: nextStatus,
       clientCode: nextStatus === "error" ? 1011 : 1000,
     });
+    deps.onTerminated(context, disposed);
   };
 
-  const enqueueVideoReset = (context: DeviceContext, reason: string) => {
+  const enqueueVideoReset = (client: Client, reason: string) => {
+    const { context } = client;
     sessions.assertCurrent(context);
     context.inputQueue.assertOpen();
     const now = clock.now();
     // Client requests share the watchdog's gate, so they cannot restart an
     // encoder whose key frame is still on its way.
     const recovery = recoveries.get(context);
+    if ((!context.scrcpy.requestKeyFrame && hasHealthyViewer(context, client)) || !canReceive(client)) {
+      recovery?.markAwaiting(client);
+      return { completion: Promise.resolve({ status: "coalesced" as const }) };
+    }
     const blocked = recovery
       ? !recovery.canRequestReset(now)
       : now - context.lastVideoResetMs < VIDEO_RESET_COOLDOWN_MS;
@@ -148,7 +145,10 @@ export function createVideoPipeline(deps: {
     // Priority: a reset must not wait behind a long swipe (the next step
     // boundary is at most ~20 ms away), and it is excluded from the depth
     // limit so a full gesture queue cannot block it.
-    const accepted = context.inputQueue.enqueuePacket(resetVideoPacket(), {
+    const accepted = context.scrcpy.requestKeyFrame ? (() => {
+      context.scrcpy.requestKeyFrame();
+      return { completion: Promise.resolve({ status: "completed" as const }) };
+    })() : context.inputQueue.enqueuePacket(resetVideoPacket(), {
       coalesceKey: "reset-video",
       priority: true,
     });
@@ -169,11 +169,19 @@ export function createVideoPipeline(deps: {
       awaitingKeyFrameResetMs: AWAITING_KEYFRAME_RESET_MS,
       resetSettleMs: RESET_SETTLE_MS,
       maxResetSettleMs: MAX_RESET_SETTLE_MS,
+      shouldRetryAwaiting: (client, sourceQuiet) =>
+        canReceive(client) && (!!context.scrcpy.requestKeyFrame || !hasHealthyViewer(context) ||
+          (sourceQuiet && client.sentFrames === 0 && client.backpressureEvents === 0)),
       requestReset: (reason, now) => {
         if (!sessions.isCurrent(context) || context.status !== "streaming") {
           return false;
         }
         try {
+          if (context.scrcpy.requestKeyFrame) {
+            context.scrcpy.requestKeyFrame();
+            context.noteVideoReset(reason, now);
+            return true;
+          }
           const accepted = context.inputQueue.enqueuePacket(
             resetVideoPacket(),
             { coalesceKey: "reset-video", priority: true },
@@ -194,7 +202,6 @@ export function createVideoPipeline(deps: {
     client.droppedFrames++;
     client.context.totalDroppedFrames++;
     recovery?.markAwaiting(client);
-    recovery?.requestVideoReset("client backpressure");
   };
 
   const sendFrame = (
@@ -202,7 +209,7 @@ export function createVideoPipeline(deps: {
     payload: Buffer,
     isKeyFrame: boolean,
     recovery: SessionRecoveryWatchdog<Client> | undefined,
-  ) => {
+  ): boolean => {
     let sent: number;
     try {
       sent = client.ws.send(payload);
@@ -211,21 +218,22 @@ export function createVideoPipeline(deps: {
       try {
         client.ws.close(1011, "frame send failed");
       } catch {}
-      return;
+      return false;
     }
     const sendDecision = sendResultDecision(sent);
     if (sendDecision === "backpressure") {
       client.backpressureEvents++;
       client.context.totalBackpressureEvents++;
       dropUntilKeyFrame(client, recovery);
-      return;
+      return false;
     }
     if (sendDecision === "closed") {
       client.context.clients.delete(client);
-      return;
+      return false;
     }
     client.sentFrames++;
     if (isKeyFrame) recovery?.keyFrameAccepted(client);
+    return true;
   };
 
   const deliverFrameToClient = (
@@ -234,7 +242,7 @@ export function createVideoPipeline(deps: {
     isKeyFrame: boolean,
     recovery: SessionRecoveryWatchdog<Client> | undefined,
     payloadFor: (frameMeta: boolean) => Buffer,
-  ) => {
+  ): boolean => {
     const decision = frameDeliveryDecision({
       awaitingKeyFrame: client.awaitingKeyFrame,
       isKeyFrame,
@@ -245,51 +253,56 @@ export function createVideoPipeline(deps: {
     if (decision === "drop-awaiting-keyframe") {
       client.droppedFrames++;
       context.totalDroppedFrames++;
-      return;
+      return false;
     }
     if (decision === "close-slow-client") {
       context.clients.delete(client);
       try {
         client.ws.close(1013, "client too slow");
       } catch {}
-      return;
+      return false;
     }
     if (decision === "drop-buffered") {
       dropUntilKeyFrame(client, recovery);
-      return;
+      return false;
     }
-    sendFrame(client, payloadFor(client.frameMeta), isKeyFrame, recovery);
+    return sendFrame(client, payloadFor(client.frameMeta), isKeyFrame, recovery);
   };
 
-  /**
-   * Immediately replays the current bounded GOP (cached SPS/PPS + latest key
-   * frame + subsequent deltas) to a newly opened client so browser reloads,
-   * extra tabs, and device-switch reconnects render their first frame without
-   * waiting for an encoder restart. Returns false when no complete cached GOP
-   * is available yet, in which case the caller falls back to `reset-video`.
-   */
-  const replayCachedGop = (context: DeviceContext, client: Client): boolean => {
-    const gop = gops.get(context);
-    const config = context.cachedConfig;
-    if (!gop?.complete || gop.frames.length === 0 || !config) return false;
+  const join = (client: Client) => {
+    const { context } = client;
     const recovery = recoveries.get(context);
-    for (const frame of gop.frames) {
-      if (!context.clients.has(client) || client.awaitingKeyFrame) break;
-      const frameConfig = frame.isKey ? config : null;
-      deliverFrameToClient(context, client, frame.isKey, recovery, (meta) =>
-        meta
-          ? withFrameMeta(frame.data, frame, frameConfig)
-          : withConfig(frame.data, frameConfig),
-      );
+    recovery?.markAwaiting(client);
+    const frames = joinFrames.get(context)?.frames;
+    if (frames?.length) {
+      for (const frame of frames) {
+        const config = frame.isKey ? context.cachedConfig : null;
+        const sent = deliverFrameToClient(
+          context,
+          client,
+          frame.isKey,
+          recovery,
+          (meta) =>
+            meta
+              ? withFrameMeta(frame.data, frame, config)
+              : withConfig(frame.data, config),
+        );
+        if (!sent) break;
+      }
+    } else if (
+      canReceive(client) &&
+      (context.scrcpy.requestKeyFrame || !hasHealthyViewer(context, client))
+    ) {
+      recovery?.requestVideoReset("client opened");
     }
-    return true;
   };
 
   const startFramePump = (context: DeviceContext) => {
     context.cachedConfig = null;
     const recovery = recoveries.get(context);
-    const gop: CachedGop = { frames: [], bytes: 0, complete: false };
-    gops.set(context, gop);
+    const cache = new JoinFrames();
+    joinFrames.set(context, cache);
+    context.registerCleanup(() => cache.clear());
 
     const handlePacket = (f: VideoPacket) => {
       if (!sessions.isCurrent(context)) return;
@@ -298,7 +311,7 @@ export function createVideoPipeline(deps: {
           context.screen.width = f.width;
           context.screen.height = f.height;
           context.cachedConfig = null;
-          clearGop(gop);
+          cache.clear();
           // A new encoder session always opens with codec config and a
           // key frame. Requesting a reset here would restart the encoder
           // before it can send that key frame.
@@ -314,34 +327,16 @@ export function createVideoPipeline(deps: {
       }
       if (f.isConfig) {
         context.cachedConfig = f.data;
+        cache.clear();
         context.configPacketCount++;
-        clearGop(gop);
         return;
       }
       context.frameCount++;
       recovery?.recordFrame(f.isKey);
       context.frameStats.record(f.data.length, f.isKey);
-      if (f.isKey) {
-        if (f.data.length <= MAX_CACHED_GOP_BYTES) {
-          gop.frames = [{ data: f.data, pts: f.pts, isKey: true }];
-          gop.bytes = f.data.length;
-          gop.complete = true;
-        } else {
-          clearGop(gop);
-        }
-      } else if (gop.complete) {
-        if (
-          gop.frames.length < MAX_CACHED_GOP_FRAMES &&
-          gop.bytes + f.data.length <= MAX_CACHED_GOP_BYTES
-        ) {
-          gop.frames.push({ data: f.data, pts: f.pts, isKey: false });
-          gop.bytes += f.data.length;
-        } else {
-          clearGop(gop);
-        }
-      }
-      if (context.clients.size === 0) return;
       const config = f.isKey ? context.cachedConfig : null;
+      cache.append(f, config);
+      if (context.clients.size === 0) return;
       let rawOut: Buffer | null = null;
       let framedOut: Buffer | null = null;
       for (const c of context.clients) {
@@ -451,7 +446,7 @@ export function createVideoPipeline(deps: {
       ) {
         return;
       }
-      if (!isAbnormalExit(code, signal)) return;
+      if (!isAbnormalExit(code, signal) && context.scrcpy.transport !== "host-capture") return;
       const { reason, ...detail } = procExitDetail(code, signal);
       markTerminal(context, "error", reason, detail);
     });
@@ -468,6 +463,13 @@ export function createVideoPipeline(deps: {
         );
       }
     });
+    if (context.scrcpy.transport === "host-capture") {
+      context.scrcpy.controlSocket.once("close", () => {
+        if (!isStopping() && sessions.current === context && !context.signal.aborted) {
+          markTerminal(context, "error", "scrcpy control socket closed");
+        }
+      });
+    }
   };
 
   const activateContext = (context: DeviceContext) => {
@@ -481,8 +483,8 @@ export function createVideoPipeline(deps: {
 
   return {
     activate: activateContext,
+    join,
     enqueueVideoReset,
-    replayCachedGop,
     recovery: (context: DeviceContext) => recoveries.get(context),
   };
 }

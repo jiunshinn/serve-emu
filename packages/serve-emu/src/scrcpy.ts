@@ -36,7 +36,9 @@ type ScrcpyMeta = {
 type ScrcpyProtocol = 3 | 4;
 
 export type ScrcpySession = {
-  transport: "scrcpy";
+  transport: "scrcpy" | "host-capture";
+  hostCaptureFallbackReason?: string;
+  requestKeyFrame?: () => void;
   meta: ScrcpyMeta;
   protocol: ScrcpyProtocol;
   videoReader: FramedReader;
@@ -76,6 +78,7 @@ export type ScrcpyErrorCode =
 
 export type StartOpts = {
   serial: string;
+  video?: boolean;
   signal?: AbortSignal;
   maxFps?: number;
   bitRate?: number;
@@ -114,6 +117,8 @@ export type ScrcpyRuntime = {
 };
 
 export type ScrcpyTimeouts = {
+  bootMs: number;
+  bootPollMs: number;
   pushMs: number;
   copyMs: number;
   forwardMs: number;
@@ -129,6 +134,9 @@ export type ScrcpyDependencies = Partial<ScrcpyRuntime> & {
 };
 
 const DEFAULT_TIMEOUTS: ScrcpyTimeouts = {
+  // The same limit as a launched emulator's boot (startEmulator).
+  bootMs: 120_000,
+  bootPollMs: 5_000,
   pushMs: 30_000,
   copyMs: 5_000,
   forwardMs: 5_000,
@@ -607,6 +615,70 @@ async function removeWorkingJars(
   }
 }
 
+const BOOT_POLL_INTERVAL_MS = 500;
+
+/**
+ * adb lists a device as soon as adbd runs, seconds before Android starts its
+ * system services. A scrcpy server started in that window crashes: its
+ * Controller finds no input service (a NullPointerException in
+ * KeyCharacterMap.load), or the server exits after sending the device name.
+ * Wait until the device reports `sys.boot_completed=1`.
+ */
+async function waitForBootCompleted(
+  runtime: ScrcpyRuntime,
+  timeouts: ScrcpyTimeouts,
+  serial: string,
+  signal: AbortSignal,
+): Promise<void> {
+  const args = ["shell", "getprop", "sys.boot_completed"];
+  let reported = false;
+  await withDeadline(
+    runtime,
+    signal,
+    timeouts.bootMs,
+    `waiting for ${serial} to boot`,
+    async (bootSignal) => {
+      while (true) {
+        const result = await runAdbRaw(
+          runtime,
+          serial,
+          args,
+          timeouts.bootPollMs,
+          bootSignal,
+        ).catch((error: unknown) => {
+          // One probe can hang past its own deadline while adbd restarts during
+          // boot. Try again; only the boot deadline or an abort ends the wait.
+          if (bootSignal.aborted) throw error;
+          return null;
+        });
+        if (result?.status === 0 && result.stdout.trim() === "1") return;
+        // A closed shell channel is a transport race while the device boots;
+        // any other unavailable device fails the start at once.
+        if (
+          result &&
+          result.status !== 0 &&
+          isDeviceUnavailable(result) &&
+          !isConnectionClosed(result)
+        ) {
+          throw commandFailure(serial, args, result);
+        }
+        if (!reported) {
+          reported = true;
+          console.log(`[scrcpy] ${serial} is still booting; waiting to start scrcpy`);
+        }
+        await runtime.sleep(BOOT_POLL_INTERVAL_MS, bootSignal);
+      }
+    },
+    0,
+    () =>
+      new CommandFailureError(
+        "adb-timeout",
+        "waiting for the device to finish booting timed out",
+        `${serial} did not report sys.boot_completed=1 within ${timeouts.bootMs}ms`,
+      ),
+  );
+}
+
 /**
  * Connects the video socket directly through the local `adb forward` listener,
  * matching upstream scrcpy's `tunnel_forward=true` handshake instead of polling
@@ -734,10 +806,11 @@ export class FramedReader {
   private pump: PacketPumpState | null = null;
   private err: ScrcpyStreamError | null = null;
   private ended = false;
+  private discarding = false;
 
   constructor(public readonly sock: Socket) {
     sock.on("data", (d: Buffer) => {
-      if (this.err) return;
+      if (this.err || this.discarding) return;
       if (this.total + d.length > MAX_READER_BUFFER_BYTES) {
         this.fail(
           new ScrcpyStreamError(
@@ -860,13 +933,6 @@ export class FramedReader {
     if (this.pump) this.drainPump();
   }
 
-  tryRead(n: number): Buffer | null {
-    if (this.err || this.waiterHead < this.waiters.length || this.total < n) {
-      return null;
-    }
-    return this.consume(n);
-  }
-
   read(n: number, kind: ReadKind): Promise<Buffer> {
     if (this.err) return Promise.reject(this.err);
     if (this.waiterHead === this.waiters.length && this.total >= n) {
@@ -891,6 +957,13 @@ export class FramedReader {
       this.waiters.push({ n, kind, resolve, reject });
       this.flush();
     });
+  }
+
+  takeBuffered(n: number): Buffer | null {
+    if (this.err || this.waiterHead < this.waiters.length || this.total < n) {
+      return null;
+    }
+    return this.consume(n);
   }
 
   prepend(data: Buffer): void {
@@ -925,6 +998,15 @@ export class FramedReader {
       this.chunks = this.chunks.slice(this.chunkHead);
       this.chunkHead = 0;
     }
+  }
+
+  /** Drain device-to-host control messages after a control-only handshake. */
+  discard(): void {
+    this.discarding = true;
+    this.chunks.length = 0;
+    this.chunkHead = 0;
+    this.firstChunkOffset = 0;
+    this.total = 0;
   }
 
   private consume(n: number): Buffer {
@@ -1409,6 +1491,12 @@ export async function startScrcpy(
 
   try {
     throwIfAborted(startupController.signal, "scrcpy startup aborted");
+    await waitForBootCompleted(
+      runtime,
+      timeouts,
+      serial,
+      startupController.signal,
+    );
     const jar = await withDeadline(
       runtime,
       startupController.signal,
@@ -1478,6 +1566,7 @@ export async function startScrcpy(
       `scid=${scid}`,
       "log_level=info",
       "audio=false",
+      ...(opts.video === false ? ["video=false"] : []),
       "tunnel_forward=true",
       "control=true",
       "send_dummy_byte=true",
@@ -1541,8 +1630,10 @@ export async function startScrcpy(
     videoSock = connectedVideo.sock;
     const reader = connectedVideo.reader;
     throwIfAborted(startupController.signal, "scrcpy startup aborted");
-
-    controlSock = await withDeadline(
+    controlSock =
+      opts.video === false
+        ? videoSock
+        : await withDeadline(
       runtime,
       startupController.signal,
       timeouts.connectMs,
@@ -1551,6 +1642,40 @@ export async function startScrcpy(
     );
     throwIfAborted(startupController.signal, "scrcpy startup aborted");
     controlSock.on("data", () => {});
+
+    if (opts.video === false) {
+      const deviceMeta = await withDeadline(
+        runtime,
+        startupController.signal,
+        timeouts.preambleMs,
+        "reading scrcpy control device metadata",
+        () => reader.read(65, "header"),
+      );
+      throwIfAborted(startupController.signal, "scrcpy startup aborted");
+      if (deviceMeta[0] !== 0) {
+        throw new ScrcpyStreamError("protocol-parse", "Invalid scrcpy dummy byte");
+      }
+      reader.discard();
+      startupComplete = true;
+      return {
+        transport: "scrcpy",
+        meta: {
+          deviceName: deviceMeta.subarray(1).toString("utf8").replace(/\0+$/, ""),
+          codecId: "h264",
+          width: 0,
+          height: 0,
+        },
+        protocol: 4,
+        videoReader: reader,
+        controlSocket: controlSock,
+        proc,
+        scid,
+        localPort,
+        serial,
+        readFrame: async () => null,
+        close: () => closeWithReason(new Error("scrcpy session closed")),
+      };
+    }
 
     const preambleBytes = await withDeadline(
       runtime,
@@ -1613,7 +1738,7 @@ export async function readFrame(
   reader: FramedReader,
   protocol: ScrcpyProtocol,
 ): Promise<VideoPacket | null> {
-  let header = reader.tryRead(12);
+  let header = reader.takeBuffered(12);
   if (!header) {
     try {
       header = await reader.read(12, "header");
@@ -1637,7 +1762,8 @@ export async function readFrame(
   }
 
   const data =
-    reader.tryRead(parsed.size) ?? (await reader.read(parsed.size, "payload"));
+    reader.takeBuffered(parsed.size) ??
+    (await reader.read(parsed.size, "payload"));
   return {
     type: "frame",
     data,

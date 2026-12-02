@@ -26,6 +26,7 @@ import {
   DEFAULT_MAX_MEDIA_UPLOAD_BYTES,
   DEFAULT_MAX_QUEUED_UPLOADS,
   DEFAULT_UPLOAD_QUEUE_TIMEOUT_MS,
+  DEFAULT_MAX_DEVICES,
   startServer,
   type ServerOpts,
 } from "./server.ts";
@@ -41,13 +42,16 @@ export function parseCliArgs(argv: string[]) {
       host: { type: "string" },
       token: { type: "string" },
       "unsafe-no-auth": { type: "boolean" },
+      "allow-shared-device": { type: "boolean" },
       "allowed-host": { type: "string", multiple: true },
       serial: { type: "string", short: "s" },
       "max-fps": { type: "string", default: String(SCRCPY_DEFAULTS.maxFps) },
       "bit-rate": { type: "string", default: String(SCRCPY_DEFAULTS.bitRate) },
       "max-size": { type: "string", default: String(SCRCPY_DEFAULTS.maxSize) },
+      "host-capture": { type: "boolean" },
       "key-frame-interval": { type: "string", default: String(SCRCPY_DEFAULTS.keyFrameInterval) },
       "repeat-frame-ms": { type: "string", default: String(SCRCPY_DEFAULTS.repeatFrameMs) },
+      "max-devices": { type: "string", default: String(DEFAULT_MAX_DEVICES) },
       "max-apk-upload-bytes": { type: "string", default: String(DEFAULT_MAX_APK_UPLOAD_BYTES) },
       "max-media-upload-bytes": { type: "string", default: String(DEFAULT_MAX_MEDIA_UPLOAD_BYTES) },
       "max-active-uploads": { type: "string", default: String(DEFAULT_MAX_ACTIVE_UPLOADS) },
@@ -85,7 +89,7 @@ export function parseCliArgs(argv: string[]) {
 
 export type CliValues = ReturnType<typeof parseCliArgs>;
 
-type EmulatorLaunchSettings = Pick<StartEmulatorOpts, "emulatorPath" | "gpu" | "window">;
+type EmulatorLaunchSettings = Pick<StartEmulatorOpts, "emulatorPath" | "gpu" | "window" | "hostCapture">;
 
 /**
  * The emulator binary, `-gpu`, and window for every emulator this process
@@ -103,6 +107,7 @@ export function emulatorLaunchSettings(
     emulatorPath: values.emulator,
     gpu: values.gpu ?? (display ? "host" : "swiftshader_indirect"),
     window: values["emulator-window"] ?? display,
+    ...(values["host-capture"] ? { hostCapture: true } : {}),
   };
 }
 
@@ -132,6 +137,7 @@ export function serverOptions(
 ): ServerOpts {
   return {
     ...startup,
+    hostCapture: values["host-capture"],
     port: Number(values.port),
     allowedHosts: values["allowed-host"],
     maxFps: numberOption(values, "max-fps", SCRCPY_DEFAULTS.maxFps),
@@ -139,6 +145,7 @@ export function serverOptions(
     maxSize: numberOption(values, "max-size", SCRCPY_DEFAULTS.maxSize),
     keyFrameInterval: numberOption(values, "key-frame-interval", SCRCPY_DEFAULTS.keyFrameInterval),
     repeatFrameMs: numberOption(values, "repeat-frame-ms", SCRCPY_DEFAULTS.repeatFrameMs),
+    maxDevices: numberOption(values, "max-devices", DEFAULT_MAX_DEVICES),
     maxApkUploadBytes: numberOption(values, "max-apk-upload-bytes", DEFAULT_MAX_APK_UPLOAD_BYTES),
     maxMediaUploadBytes: numberOption(values, "max-media-upload-bytes", DEFAULT_MAX_MEDIA_UPLOAD_BYTES),
     maxActiveUploads: numberOption(values, "max-active-uploads", DEFAULT_MAX_ACTIVE_UPLOADS),
@@ -146,6 +153,7 @@ export function serverOptions(
     uploadQueueTimeoutMs: numberOption(values, "upload-queue-timeout-ms", DEFAULT_UPLOAD_QUEUE_TIMEOUT_MS),
     emulator: settings,
     probeDeviceContention: true,
+    refuseSharedDevice: !values["allow-shared-device"],
   };
 }
 
@@ -198,6 +206,11 @@ Options:
                          addresses, localhost, and --host are always accepted;
                          other names are rejected to block DNS rebinding.
   -s, --serial <serial>  adb device serial (defaults to the only booted device)
+      --allow-shared-device
+                         Stream a device even when another scrcpy session
+                         (another serve-emu or a desktop scrcpy) already
+                         encodes it. Each session slows every stream, so
+                         serve-emu refuses by default.
       --max-fps <n>      Cap source frame rate (default: ${SCRCPY_DEFAULTS.maxFps})
       --bit-rate <bps>   H.264 bit rate (default: ${SCRCPY_DEFAULTS.bitRate})
       --max-size <px>    Cap longest screen edge in pixels; 0 = native. The
@@ -216,6 +229,8 @@ Options:
                          screen change (0 keeps the encoder default of 100ms).
                          Android repeats a frame at most 10 times, so a static
                          screen still stops sending frames.
+      --max-devices <n>  Devices streamed at once: the selected one plus those
+                         opened under /d/<serial>/ (default: ${DEFAULT_MAX_DEVICES})
       --max-apk-upload-bytes <n>    Maximum streamed APK bytes (default: ${DEFAULT_MAX_APK_UPLOAD_BYTES})
       --max-media-upload-bytes <n>  Maximum streamed media bytes (default: ${DEFAULT_MAX_MEDIA_UPLOAD_BYTES})
       --max-active-uploads <n>      Concurrent uploads (default: ${DEFAULT_MAX_ACTIVE_UPLOADS})
@@ -225,6 +240,9 @@ Options:
                          If serve-emu started the emulator, serve-emu exits
                          when it exits while it is still the streamed device
                          (not for an AVD that was already running).
+      --host-capture     Encode emulator video on the macOS host (opt-in).
+                         Uses native display size; ignores --max-size. Falls
+                         back to scrcpy if unavailable. Requires token gRPC.
       --gpu <mode>       GPU mode for emulators serve-emu launches (default:
                          host, or swiftshader_indirect on Linux without a
                          display). host uses the real GPU for smooth ~60fps;
@@ -234,7 +252,7 @@ Options:
       --camera-back <mode>
                          Experimental. Back camera for --avd launches. webcam<N>
                          shows a host webcam (see --webcam-list); emulated,
-                         virtualscene, none, and imagefile:<path> also work. The
+                         uploaded, virtualscene, none, and imagefile:<path> also work. The
                          emulator picks cameras at boot, so add --restart-avd if
                          the AVD is already running.
       --camera-front <mode>
@@ -350,6 +368,7 @@ async function main(values: CliValues) {
     signal: lifecycle.signal,
   });
   const port = options.port;
+  options.initialEmulatorLaunch = emulatorLaunch ?? undefined;
   const startupTask = lifecycle.trackServer(startServer(options));
   let activeServer: ActiveServer;
   try {

@@ -1,3 +1,14 @@
+.camera-panel label {
+  display: block;
+  margin-bottom: 0.6rem;
+}
+
+.camera-panel input[type="file"] {
+  display: block;
+  width: 100%;
+  margin-top: 0.3rem;
+}
+
 :root {
   color-scheme: dark;
   font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
@@ -187,7 +198,7 @@ button:disabled {
   cursor: not-allowed;
   opacity: 0.55;
 }
-input {
+input, .camera-picker select {
   box-sizing: border-box;
   width: 100%;
   background: #111116;
@@ -618,6 +629,10 @@ input[type="checkbox"] {
   padding: 5px 8px;
   font-size: 11px;
 }
+.camera-picker { grid-column: 1 / -1; grid-row: 2; font-size: 12px; }
+.camera-picker summary { cursor: pointer; }
+.camera-picker label { display: grid; gap: 4px; margin-top: 6px; }
+.camera-picker select { max-width: 180px; }
 .device-row span {
   min-width: 0;
   overflow: hidden;
@@ -845,4 +860,71 @@ input[type="checkbox"] {
     max-width: 100%;
     max-height: 60vh;
   }
+}
+.foldable-notice {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #5c4a1f;
+  border-radius: 8px;
+  background: #2a2212;
+  color: #f0d79a;
+  font-size: 12px;
+}
+
+.grid-page {
+  grid-row: 1 / -1;
+  overflow: auto;
+}
+.grid-quality {
+  font-size: 13px;
+}
+.grid-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 16px;
+  padding: 16px;
+}
+.grid-tile {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #1f1f24;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #000;
+}
+.grid-tile > header {
+  padding: 8px 12px;
+  font-size: 13px;
+  background: #0b0b0e;
+}
+.grid-tile iframe {
+  border: 0;
+  width: 100%;
+  aspect-ratio: 9 / 19;
+}
+.grid-message {
+  margin: 0;
+  padding: 16px;
+  font-size: 13px;
+}
+.tile-view {
+  grid-row: 1 / -1;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000;
+  overflow: hidden;
+}
+.tile-view canvas {
+  max-height: 100vh;
+}
+.tile-status {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  background: rgba(0, 0, 0, 0.6);
 }

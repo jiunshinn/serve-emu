@@ -99,7 +99,7 @@ describe("API contracts", () => {
     ) as Record<ApiPath, true>;
     expect(request.latitude).toBe(51.5072);
     expect(response.ok).toBe(true);
-    expect(Object.keys(paths).length).toBe(35);
+    expect(Object.keys(paths).length).toBe(40);
   });
 
   test("validates health and logcat network boundaries without casts", () => {
@@ -119,6 +119,7 @@ describe("API contracts", () => {
       lastError: null,
     };
     const health = {
+      stream: { capture: "scrcpy" },
       ok: true,
       status: "streaming",
       serial: "emulator-5554",
