@@ -8,26 +8,47 @@ import {
 import { splitDevicePath } from "./device-path.ts";
 
 const SESSION_COOKIE = "semu_session";
+const MAX_ORIGIN_CACHE_ENTRIES = 128;
 
-/** Constant-time string compare that never throws on length mismatch. */
-function safeEqual(a: string, b: string): boolean {
-  const ab = Buffer.from(a, "utf8");
-  const bb = Buffer.from(b, "utf8");
-  if (ab.length !== bb.length) return false;
-  return timingSafeEqual(ab, bb);
+/** Constant-time compare against a pre-encoded secret using a reusable scratch buffer. */
+function safeEqualBuffer(
+  presented: string,
+  expected: Buffer,
+  scratch: Buffer,
+): boolean {
+  if (Buffer.byteLength(presented, "utf8") !== expected.length) return false;
+  scratch.write(presented, 0, expected.length, "utf8");
+  return timingSafeEqual(scratch, expected);
 }
 
-function parseCookies(header: string | null): Record<string, string> {
-  const out: Record<string, string> = {};
-  if (!header) return out;
-  for (const part of header.split(";")) {
-    const idx = part.indexOf("=");
-    if (idx < 0) continue;
-    const key = part.slice(0, idx).trim();
-    if (!key) continue;
-    out[key] = part.slice(idx + 1).trim();
+function readCookie(header: string | null, target: string): string | null {
+  if (!header) return null;
+  let found: string | null = null;
+  const len = header.length;
+  let start = 0;
+  while (start <= len) {
+    let end = header.indexOf(";", start);
+    if (end === -1) end = len;
+    const eq = header.indexOf("=", start);
+    if (eq !== -1 && eq < end) {
+      let kStart = start;
+      let kEnd = eq;
+      while (kStart < kEnd && header.charCodeAt(kStart) <= 32) kStart++;
+      while (kEnd > kStart && header.charCodeAt(kEnd - 1) <= 32) kEnd--;
+      if (
+        kEnd - kStart === target.length &&
+        header.startsWith(target, kStart)
+      ) {
+        let vStart = eq + 1;
+        let vEnd = end;
+        while (vStart < vEnd && header.charCodeAt(vStart) <= 32) vStart++;
+        while (vEnd > vStart && header.charCodeAt(vEnd - 1) <= 32) vEnd--;
+        found = header.slice(vStart, vEnd);
+      }
+    }
+    start = end + 1;
   }
-  return out;
+  return found;
 }
 
 /** Token presented by the request, from bearer header, cookie, or query. */
@@ -36,10 +57,12 @@ function presentedToken(req: Request, url: URL): string | null {
   if (authorization && authorization.startsWith("Bearer ")) {
     return authorization.slice("Bearer ".length).trim();
   }
-  const cookie = parseCookies(req.headers.get("cookie"))[SESSION_COOKIE];
+  const cookie = readCookie(req.headers.get("cookie"), SESSION_COOKIE);
   if (cookie) return cookie;
   return url.searchParams.get("token");
 }
+
+const originHostCache = new Map<string, string | null>();
 
 /**
  * Same-origin guard for state-changing requests and the WebSocket upgrade.
@@ -49,13 +72,19 @@ function presentedToken(req: Request, url: URL): string | null {
 function originAllowed(req: Request): boolean {
   const origin = req.headers.get("origin");
   if (!origin) return true;
-  let originHost: string;
-  try {
-    originHost = new URL(origin).host;
-  } catch {
-    return false;
+  let originHost = originHostCache.get(origin);
+  if (originHost === undefined) {
+    try {
+      originHost = new URL(origin).host;
+    } catch {
+      originHost = null;
+    }
+    if (originHostCache.size >= MAX_ORIGIN_CACHE_ENTRIES) {
+      originHostCache.clear();
+    }
+    originHostCache.set(origin, originHost);
   }
-  return originHost === req.headers.get("host");
+  return originHost !== null && originHost === req.headers.get("host");
 }
 
 function forbiddenResponse(message: string): Response {
@@ -77,6 +106,10 @@ export function createRequestGate(options: {
 }): (req: Request, url: URL) => Response | null {
   const authToken =
     options.token && options.token.length > 0 ? options.token : null;
+  const authTokenBuf = authToken ? Buffer.from(authToken, "utf8") : null;
+  const compareScratch = authTokenBuf
+    ? Buffer.allocUnsafe(authTokenBuf.length)
+    : null;
   for (const name of options.allowedHosts ?? []) {
     if (!normalizeHostname(name)) {
       throw new Error(`invalid allowed host ${JSON.stringify(name)}`);
@@ -89,9 +122,12 @@ export function createRequestGate(options: {
   let warnedForbiddenHost = false;
 
   const tokenValid = (req: Request, url: URL): boolean => {
-    if (!authToken) return true;
+    if (!authTokenBuf || !compareScratch) return true;
     const presented = presentedToken(req, url);
-    return presented !== null && safeEqual(presented, authToken);
+    return (
+      presented !== null &&
+      safeEqualBuffer(presented, authTokenBuf, compareScratch)
+    );
   };
 
   return (req, url) => {
@@ -112,7 +148,7 @@ export function createRequestGate(options: {
         return forbiddenResponse("forbidden host");
       }
     }
-    if (!fetchMetadataAllowed(req)) {
+    if (!fetchMetadataAllowed(req, url)) {
       return forbiddenResponse("forbidden cross-site request");
     }
 
@@ -124,11 +160,13 @@ export function createRequestGate(options: {
     // get their JSON response instead of a redirect.
     if (
       authToken &&
+      authTokenBuf &&
+      compareScratch &&
       req.method === "GET" &&
       (req.headers.get("accept") ?? "").includes("text/html")
     ) {
       const queryToken = url.searchParams.get("token");
-      if (queryToken && safeEqual(queryToken, authToken)) {
+      if (queryToken && safeEqualBuffer(queryToken, authTokenBuf, compareScratch)) {
         const clean = new URL(url);
         clean.searchParams.delete("token");
         return new Response(null, {

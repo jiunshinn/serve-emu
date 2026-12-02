@@ -193,7 +193,7 @@ describe("scrcpy stream termination", () => {
     });
   });
 
-  test("push-based FramedReader pipeline delivers headroom-framed packets and terminates cleanly on EOF", async () => {
+  test("push-based FramedReader pipeline delivers headroom-framed packets and replays cached GOP to late joiners", async () => {
     class MockVideoSock extends EventEmitter {
       destroyed = false;
       destroy() {
@@ -221,13 +221,14 @@ describe("scrcpy stream termination", () => {
     };
 
     const harness = await createHarness({ sessions: [pushSession as never] });
+    // Flush the initial microtask that starts the packet pump.
     await Promise.resolve();
 
     const sps = Buffer.from([0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1f]);
     const idr = Buffer.from([0, 0, 0, 1, 0x65, 0x88]);
     const delta = Buffer.from([0, 0, 0, 1, 0x41, 0x9a, 0xbc, 0xde]);
 
-    // Emit config + keyframe + multi-chunk delta before viewers join.
+    // Emit config + keyframe + multi-chunk delta BEFORE any client opens.
     videoSock.emit(
       "data",
       Buffer.concat([
@@ -242,12 +243,27 @@ describe("scrcpy stream termination", () => {
     videoSock.emit("data", delta.subarray(3));
     await waitFor(async () => (await health(harness)).body.frames === 2);
 
+    // Late-joining client receives cached SPS/PPS + IDR + delta immediately
+    // with ZERO reset-video writes to the control socket.
     const lateMeta = await harness.openWebSocket({ query: "?frame-meta=1" });
     const lateRaw = await harness.openWebSocket();
+    expect(base.fakeControlSocket.writes).toHaveLength(0);
     expect(lateMeta.sent).toHaveLength(2);
     expect(lateRaw.sent).toHaveLength(2);
 
-    // Live multi-chunk delta hits the zero-extra-copy headroom fast path.
+    const parsedKey = parseFramePacket(lateMeta.sent[0] as Buffer);
+    expect(parsedKey.isKey).toBe(true);
+    expect(parsedKey.timestamp).toBe(100);
+    expect(Buffer.from(parsedKey.data)).toEqual(Buffer.concat([sps, idr]));
+    expect(lateRaw.sent[0]).toEqual(Buffer.concat([sps, idr]));
+
+    const parsedDelta = parseFramePacket(lateMeta.sent[1] as Buffer);
+    expect(parsedDelta.isKey).toBe(false);
+    expect(parsedDelta.timestamp).toBe(200);
+    expect(Buffer.from(parsedDelta.data)).toEqual(delta);
+    expect(lateRaw.sent[1]).toEqual(delta);
+
+    // Live multi-chunk delta frame hits the zero-extra-copy headroom fast path.
     const liveDelta = Buffer.from([0, 0, 0, 1, 0x41, 0x11, 0x22, 0x33]);
     videoSock.emit("data", Buffer.concat([frameHdr(liveDelta.length, 300n), liveDelta.subarray(0, 2)]));
     videoSock.emit("data", liveDelta.subarray(2));
@@ -258,7 +274,7 @@ describe("scrcpy stream termination", () => {
     expect(Buffer.from(liveParsed.data)).toEqual(liveDelta);
     expect(lateRaw.sent[2]).toEqual(liveDelta);
 
-    // Clean EOF transitions session to "stopped".
+    // Push-mode clean EOF transitions session to "stopped".
     videoSock.emit("end");
     await waitForStatus(harness, "stopped");
   });
@@ -329,5 +345,24 @@ describe("scrcpy stream termination", () => {
       status: "error",
       lastErrorCode: "truncated-header",
     });
+  });
+
+  test("bounded GOP cache evicts oversized GOPs and falls back to reset-video", async () => {
+    const harness = await createHarness();
+    const sps = Buffer.from([0, 0, 0, 1, 0x67, 0x42]);
+    const idr = Buffer.from([0, 0, 0, 1, 0x65, 0x88]);
+    const delta = Buffer.from([0, 0, 0, 1, 0x41, 0x99]);
+
+    harness.session.pushFrame({ type: "frame", data: sps, pts: 0n, isConfig: true, isKey: false });
+    harness.session.pushFrame({ type: "frame", data: idr, pts: 1n, isConfig: false, isKey: true });
+    for (let i = 0; i < 32; i++) {
+      harness.session.pushFrame({ type: "frame", data: delta, pts: BigInt(i + 2), isConfig: false, isKey: false });
+    }
+    await waitFor(async () => (await health(harness)).body.frames === 33);
+
+    // GOP exceeded MAX_CACHED_GOP_FRAMES, so new client falls back to reset-video.
+    const ws = await harness.openWebSocket();
+    expect(ws.sent).toHaveLength(0);
+    await waitFor(() => harness.session.fakeControlSocket.writes.length === 1);
   });
 });

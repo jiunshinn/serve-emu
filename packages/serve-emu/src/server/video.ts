@@ -77,8 +77,9 @@ function withConfig(frameData: Buffer, config: Buffer | null): Buffer {
 
 /**
  * A device session's stream once it is activated: the frame pump that reads
- * scrcpy, frame delivery with backpressure, the recovery watchdog that asks
- * the encoder for key frames, and the terminal transitions when scrcpy ends.
+ * scrcpy, frame delivery with backpressure, bounded GOP caching for instant
+ * client joins, the recovery watchdog that asks the encoder for key frames,
+ * and the terminal transitions when scrcpy ends.
  */
 export function createVideoPipeline(deps: {
   sessions: DeviceSessionManager<DeviceContext>;
@@ -194,18 +195,54 @@ export function createVideoPipeline(deps: {
       },
     });
 
-  const dropUntilKeyFrame = (client: Client) => {
+  const dropUntilKeyFrame = (
+    client: Client,
+    recovery: SessionRecoveryWatchdog<Client> | undefined,
+  ) => {
     client.droppedFrames++;
     client.context.totalDroppedFrames++;
-    const recovery = recoveries.get(client.context);
     recovery?.markAwaiting(client);
   };
 
   const sendFrame = (
     client: Client,
-    data: () => Buffer,
+    payload: Buffer,
     isKeyFrame: boolean,
-  ) => {
+    recovery: SessionRecoveryWatchdog<Client> | undefined,
+  ): boolean => {
+    let sent: number;
+    try {
+      sent = client.ws.send(payload);
+    } catch {
+      client.context.clients.delete(client);
+      try {
+        client.ws.close(1011, "frame send failed");
+      } catch {}
+      return false;
+    }
+    const sendDecision = sendResultDecision(sent);
+    if (sendDecision === "backpressure") {
+      client.backpressureEvents++;
+      client.context.totalBackpressureEvents++;
+      dropUntilKeyFrame(client, recovery);
+      return false;
+    }
+    if (sendDecision === "closed") {
+      client.context.clients.delete(client);
+      return false;
+    }
+    client.sentFrames++;
+    if (isKeyFrame) recovery?.keyFrameAccepted(client);
+    return true;
+  };
+
+  const deliverFrameToClient = (
+    context: DeviceContext,
+    client: Client,
+    isKeyFrame: boolean,
+    recovery: SessionRecoveryWatchdog<Client> | undefined,
+    payloadFor: (frameMeta: boolean) => Buffer,
+  ): boolean => {
     const decision = frameDeliveryDecision({
       awaitingKeyFrame: client.awaitingKeyFrame,
       isKeyFrame,
@@ -215,43 +252,21 @@ export function createVideoPipeline(deps: {
     });
     if (decision === "drop-awaiting-keyframe") {
       client.droppedFrames++;
-      client.context.totalDroppedFrames++;
+      context.totalDroppedFrames++;
       return false;
     }
     if (decision === "close-slow-client") {
-      client.context.clients.delete(client);
+      context.clients.delete(client);
       try {
         client.ws.close(1013, "client too slow");
       } catch {}
       return false;
     }
     if (decision === "drop-buffered") {
-      dropUntilKeyFrame(client);
+      dropUntilKeyFrame(client, recovery);
       return false;
     }
-    let sent: number;
-    try {
-      sent = client.ws.send(data());
-    } catch {
-      client.context.clients.delete(client);
-      try {
-        client.ws.close(1011, "frame send failed");
-      } catch {}
-      return false;
-    }
-    if (sendResultDecision(sent) === "backpressure") {
-      client.backpressureEvents++;
-      client.context.totalBackpressureEvents++;
-      dropUntilKeyFrame(client);
-      return false;
-    }
-    if (sendResultDecision(sent) === "closed") {
-      client.context.clients.delete(client);
-      return false;
-    }
-    client.sentFrames++;
-    if (isKeyFrame) recoveries.get(client.context)?.keyFrameAccepted(client);
-    return true;
+    return sendFrame(client, payloadFor(client.frameMeta), isKeyFrame, recovery);
   };
 
   const join = (client: Client) => {
@@ -262,12 +277,22 @@ export function createVideoPipeline(deps: {
     if (frames?.length) {
       for (const frame of frames) {
         const config = frame.isKey ? context.cachedConfig : null;
-        const sent = sendFrame(client, () => client.frameMeta
-          ? withFrameMeta(frame.data, frame, config)
-          : withConfig(frame.data, config), frame.isKey);
+        const sent = deliverFrameToClient(
+          context,
+          client,
+          frame.isKey,
+          recovery,
+          (meta) =>
+            meta
+              ? withFrameMeta(frame.data, frame, config)
+              : withConfig(frame.data, config),
+        );
         if (!sent) break;
       }
-    } else if (canReceive(client) && (context.scrcpy.requestKeyFrame || !hasHealthyViewer(context, client))) {
+    } else if (
+      canReceive(client) &&
+      (context.scrcpy.requestKeyFrame || !hasHealthyViewer(context, client))
+    ) {
       recovery?.requestVideoReset("client opened");
     }
   };
@@ -315,13 +340,10 @@ export function createVideoPipeline(deps: {
       let rawOut: Buffer | null = null;
       let framedOut: Buffer | null = null;
       for (const c of context.clients) {
-        sendFrame(
-          c,
-          () =>
-            c.frameMeta
-              ? (framedOut ??= withFrameMeta(f.data, f, config, f.frameBuffer))
-              : (rawOut ??= withConfig(f.data, config)),
-          f.isKey,
+        deliverFrameToClient(context, c, f.isKey, recovery, (meta) =>
+          meta
+            ? (framedOut ??= withFrameMeta(f.data, f, config, f.frameBuffer))
+            : (rawOut ??= withConfig(f.data, config)),
         );
       }
     };
@@ -349,13 +371,9 @@ export function createVideoPipeline(deps: {
       }
     };
 
-    // Push path for scrcpy `FramedReader` sessions: parses packets directly
-    // inside `sock.on("data")` with no per-frame Promise or microtask overhead.
-    // Host-capture sessions read from the host encoder via `readFrame()`.
-    const reader =
-      context.scrcpy.transport === "scrcpy"
-        ? context.scrcpy.videoReader
-        : undefined;
+    // Push path for real `FramedReader` sessions: parses packets directly inside
+    // `sock.on("data")` with no per-frame Promise or microtask overhead.
+    const reader = context.scrcpy.videoReader;
     if (reader) {
       let finishPump!: () => void;
       const pump = new Promise<void>((resolve) => {
@@ -402,6 +420,8 @@ export function createVideoPipeline(deps: {
       return;
     }
 
+    // Fallback async pull loop for sessions without a `FramedReader` (e.g.
+    // test fakes supplying only `readFrame`).
     const pump = (async () => {
       try {
         while (!isStopping() && sessions.isCurrent(context)) {

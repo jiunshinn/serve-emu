@@ -337,30 +337,37 @@ const renderFromQueue = (generation: number, vsyncAt?: number) => {
   }
 
   const timing = resources.takeTiming(frame.timestamp);
+  const renderedAt = epochNowMs();
   if (timing) {
     if (timing.serverTsMs !== null) {
       const elapsed = clockSync.elapsedSinceServer(
         timing.serverTsMs,
-        epochNowMs(),
+        renderedAt,
       );
       if (elapsed !== null) {
         e2eSumMs += elapsed;
         e2eCount++;
       }
     }
+    if (timing.decodedAt !== null) {
+      streamPerformance.presented(timing.decodedAt, renderedAt);
+    }
   }
-  if (timing?.decodedAt !== null && timing?.decodedAt !== undefined)
-    streamPerformance.presented(timing.decodedAt, epochNowMs());
   frame.close();
   const firstRenderedFrame = !lifecycle.rendered;
-  const renderedAt = epochNowMs();
-  applyLifecycle({ type: "frame-rendered", generation, at: renderedAt });
-  if (firstRenderedFrame && lifecycle.rendered) {
-    postLifecycle();
-    postDerivedStatus(renderedAt, true);
-    // Tell the main thread right away, before the next stats tick — the first
-    // health poll races against it and would otherwise latch "waiting for video".
-    postEvent({ type: "rendered", generation, at: renderedAt });
+  if (!firstRenderedFrame && lifecycle.generation === generation) {
+    const at = Math.max(lifecycle.generationStartedAt, renderedAt);
+    lifecycle.lastRenderedAt =
+      lifecycle.lastRenderedAt === null ? at : Math.max(lifecycle.lastRenderedAt, at);
+  } else {
+    applyLifecycle({ type: "frame-rendered", generation, at: renderedAt });
+    if (firstRenderedFrame && lifecycle.rendered) {
+      postLifecycle();
+      postDerivedStatus(renderedAt, true);
+      // Tell the main thread right away, before the next stats tick — the first
+      // health poll races against it and would otherwise latch "waiting for video".
+      postEvent({ type: "rendered", generation, at: renderedAt });
+    }
   }
   renderedSinceTick++;
 };
@@ -439,7 +446,11 @@ const feedFrame = (raw: ArrayBuffer, generation: number) => {
     beginDecoderRecovery();
     return;
   }
-  applyLifecycle({ type: "packet-received", generation, at: recvMs });
+  if (lifecycle.generation === generation) {
+    const at = Math.max(lifecycle.generationStartedAt, recvMs);
+    lifecycle.lastPacketAt =
+      lifecycle.lastPacketAt === null ? at : Math.max(lifecycle.lastPacketAt, at);
+  }
   if (packet.serverTsMs !== null) {
     const elapsed = clockSync.elapsedSinceServer(packet.serverTsMs, recvMs);
     if (elapsed !== null) {

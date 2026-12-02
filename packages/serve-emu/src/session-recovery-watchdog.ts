@@ -293,8 +293,12 @@ export class SessionRecoveryWatchdog<TClient extends RecoveryClientState> {
       this.#lastFpsSampleMs = now;
     }
 
-    const clients = Array.from(this.#clients());
-    if (clients.length === 0) return;
+    let hasClient = false;
+    for (const _ of this.#clients()) {
+      hasClient = true;
+      break;
+    }
+    if (!hasClient) return;
 
     if (
       this.#frameCount === 0 &&
@@ -323,20 +327,27 @@ export class SessionRecoveryWatchdog<TClient extends RecoveryClientState> {
       }
     }
 
-    const sourceQuiet = this.#lastFrameMs === null ||
+    const sourceQuiet =
+      this.#lastFrameMs === null ||
       now - this.#lastFrameMs >= this.#sourceStallResetMs;
-    const awaitingRetry = clients.some((client) => {
+    let awaitingRetry = false;
+    for (const client of this.#clients()) {
       if (
         !client.awaitingKeyFrame ||
         client.awaitingKeyFrameSinceMs === null
       ) {
-        return false;
+        continue;
       }
       const retryFrom =
         client.lastKeyFrameRequestMs ?? client.awaitingKeyFrameSinceMs;
-      return now - retryFrom >= this.#awaitingKeyFrameResetMs &&
-        (this.#shouldRetryAwaiting?.(client, sourceQuiet) ?? true);
-    });
+      if (
+        now - retryFrom >= this.#awaitingKeyFrameResetMs &&
+        (this.#shouldRetryAwaiting?.(client, sourceQuiet) ?? true)
+      ) {
+        awaitingRetry = true;
+        break;
+      }
+    }
     if (awaitingRetry) {
       this.requestVideoReset("client awaiting keyframe");
     }

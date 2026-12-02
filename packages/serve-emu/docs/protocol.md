@@ -31,8 +31,8 @@ two TCP connections through that forward:
 
 The device waits for every enabled socket before streaming. With
 `send_dummy_byte=true`, current upstream scrcpy writes one `0x00` dummy byte to
-the first enabled socket immediately upon accepting it (before accepting a
-second socket), rather than one byte to every socket. The host uses this
+the first enabled socket immediately upon accepting it (before accepting the
+control socket), rather than one byte to every socket. The host uses this
 directly to detect when `@scrcpy_<scid>` is listening without polling
 `/proc/net/unix`: early TCP connects that hit immediate EOF or reset are retried
 with short adaptive backoff until the dummy byte arrives. The host must not
@@ -183,8 +183,12 @@ PTS bits are zero in the upstream v4 stream).
 
 Codec-configuration packets contain SPS/PPS data. `serve-emu` caches the latest
 configuration and prepends it to key frames so that a browser joining or
-refreshing mid-stream can initialize its decoder. Slow clients drop frames until
-the next key frame and may request a video reset.
+refreshing mid-stream can initialize its decoder. It also keeps a small bounded
+GOP cache (latest key frame plus up to 32 frames / 1 MiB of subsequent deltas)
+so newly connected clients can start decoding immediately without forcing an
+encoder restart; if no complete cached GOP is available, the server falls back
+to requesting a key frame via `reset-video`. Slow clients drop frames until the
+next key frame and may request a video reset.
 
 A session packet starts a new encoder session, and the session's first packets
 are a codec configuration and a key frame. `serve-emu` and the browser wait for

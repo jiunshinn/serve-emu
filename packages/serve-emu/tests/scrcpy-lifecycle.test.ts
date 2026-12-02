@@ -535,7 +535,6 @@ describe("scrcpy async lifecycle", () => {
     await session.close();
     expect(harness.state.sockets[0]!.destroyed).toBe(true);
   });
-
   test("preserves the two-socket protocol, reuses the cached jar, skips forward --list on normal close, and closes once", async () => {
     const harness = createHarness({ deferFirstRemove: true });
     const first = await startWith(harness);

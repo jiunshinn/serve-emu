@@ -754,13 +754,17 @@ export async function startServer(
     srv: Bun.Server<WsData>,
   ): Promise<Response> => {
     if (path === "/api" || path.startsWith("/api/")) {
-      const apiResponse = await apiRouter.handle(withPathname(req, url, path), {
-        ...slot.apiServices,
-        requestContext,
-        srv,
-        errorResponse: (err: unknown, fallback?: ApiErrorFallback) =>
-          errorResponse(err, req, fallback),
-      });
+      const apiResponse = await apiRouter.handle(
+        withPathname(req, url, path),
+        {
+          ...slot.apiServices,
+          requestContext,
+          srv,
+          errorResponse: (err: unknown, fallback?: ApiErrorFallback) =>
+            errorResponse(err, req, fallback),
+        },
+        path === url.pathname ? url : undefined,
+      );
       if (apiResponse) return apiResponse;
     }
 

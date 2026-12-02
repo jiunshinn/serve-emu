@@ -164,8 +164,8 @@ export const SCRCPY_DEFAULTS = {
   // (c2.android.avc.encoder) only sustains 60fps below roughly a megapixel,
   // so cap the longest edge at 1280 unless the caller overrides it.
   maxSize: 1280,
-  // Late joiners get keyframes on demand via reset-video, so a long interval
-  // avoids periodic keyframe bursts.
+  // Late joiners get keyframes on demand via reset-video (or the server's
+  // bounded GOP cache), so a long interval avoids periodic keyframe bursts.
   keyFrameInterval: 10,
   repeatFrameMs: 0,
 } as const;
@@ -702,18 +702,18 @@ async function waitForBootCompleted(
 }
 
 /**
- * Connects the first scrcpy socket directly through the local `adb forward`
- * listener, matching upstream scrcpy's `tunnel_forward=true` handshake instead
- * of polling `adb shell cat /proc/net/unix`.
+ * Connects the video socket directly through the local `adb forward` listener,
+ * matching upstream scrcpy's `tunnel_forward=true` handshake instead of polling
+ * `adb shell cat /proc/net/unix`.
  *
  * When `@scrcpy_<scid>` is not listening yet, `adb forward` accepts the local
  * TCP connection and immediately closes or resets it with 0 bytes. Once scrcpy
- * binds and accepts the socket, `send_dummy_byte=true` causes it to write one
- * byte (`0x00`) immediately — before accepting a second socket. That first byte
- * is prepended back into the `FramedReader` so both video (`parseVideoPreamble`)
- * and control-only (`video=false`) handshakes consume the exact stream.
+ * binds and accepts the video socket, `send_dummy_byte=true` causes it to write
+ * one byte (`0x00`) immediately — before accepting the control socket. That
+ * first byte is prepended back into the `FramedReader` so `parseVideoPreamble`
+ * still handles offset 0 or 1 identically.
  */
-async function connectPrimarySocketWithRetry(
+async function connectVideoSocketWithRetry(
   runtime: ScrcpyRuntime,
   timeouts: ScrcpyTimeouts,
   serial: string,
@@ -877,7 +877,7 @@ export class FramedReader {
 
   constructor(public readonly sock: Socket) {
     sock.on("data", (d: Buffer) => {
-      if (this.discarding || this.err) return;
+      if (this.err || this.discarding) return;
       if (this.total + d.length > MAX_READER_BUFFER_BYTES) {
         this.fail(
           new ScrcpyStreamError(
@@ -1054,15 +1054,6 @@ export class FramedReader {
     }
   }
 
-  /** Drain device-to-host control messages after a control-only handshake. */
-  discard(): void {
-    this.discarding = true;
-    this.chunks.length = 0;
-    this.chunkHead = 0;
-    this.firstChunkOffset = 0;
-    this.total = 0;
-  }
-
   private advanceChunk(): void {
     this.chunks[this.chunkHead] = undefined as unknown as Buffer;
     this.chunkHead++;
@@ -1070,13 +1061,19 @@ export class FramedReader {
     if (this.chunkHead === this.chunks.length) {
       this.chunks.length = 0;
       this.chunkHead = 0;
-    } else if (
-      this.chunkHead >= 64 &&
-      this.chunkHead * 2 >= this.chunks.length
-    ) {
+    } else if (this.chunkHead >= 64 && this.chunkHead * 2 >= this.chunks.length) {
       this.chunks = this.chunks.slice(this.chunkHead);
       this.chunkHead = 0;
     }
+  }
+
+  /** Drain device-to-host control messages after a control-only handshake. */
+  discard(): void {
+    this.discarding = true;
+    this.chunks.length = 0;
+    this.chunkHead = 0;
+    this.firstChunkOffset = 0;
+    this.total = 0;
   }
 
   private consume(n: number): Buffer {
@@ -1707,13 +1704,13 @@ export async function startScrcpy(
       process.stderr.write(`[scrcpy] ${b}`);
     });
 
-    const connectedPrimary = await withDeadline(
+    const connectedVideo = await withDeadline(
       runtime,
       startupController.signal,
       timeouts.socketReadyMs,
       `waiting for scrcpy abstract socket @scrcpy_${scid}`,
       (signal) =>
-        connectPrimarySocketWithRetry(
+        connectVideoSocketWithRetry(
           runtime,
           timeouts,
           serial,
@@ -1723,11 +1720,13 @@ export async function startScrcpy(
           signal,
         ),
     );
-    videoSock = connectedPrimary.sock;
-    const reader = connectedPrimary.reader;
+    videoSock = connectedVideo.sock;
+    const reader = connectedVideo.reader;
     throwIfAborted(startupController.signal, "scrcpy startup aborted");
-
-    controlSock = opts.video === false ? videoSock : await withDeadline(
+    controlSock =
+      opts.video === false
+        ? videoSock
+        : await withDeadline(
       runtime,
       startupController.signal,
       timeouts.connectMs,
