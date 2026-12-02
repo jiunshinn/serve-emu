@@ -1,6 +1,6 @@
 import type { DeviceSessionManager } from "../device-session-context.ts";
 import { resetVideoPacket } from "../input.ts";
-import { ScrcpyStreamError } from "../scrcpy.ts";
+import { ScrcpyStreamError, type VideoPacket } from "../scrcpy.ts";
 import {
   SessionRecoveryWatchdog,
   type RecoveryWatchdogClock,
@@ -37,7 +37,22 @@ function withFrameMeta(
   frameData: Buffer,
   frame: { pts: bigint; isKey: boolean },
   config: Buffer | null,
+  frameBuffer?: Buffer,
 ): Buffer {
+  // Zero-extra-copy fast path: multi-chunk delta frames arrive with private
+  // headroom bytes already reserved ahead of the payload.
+  if (
+    !config &&
+    frameBuffer &&
+    frameBuffer.length === FRAME_META_HEADER_BYTES + frameData.length
+  ) {
+    writeFrameMetaHeader(frameBuffer, {
+      isKey: frame.isKey,
+      pts: frame.pts,
+      serverTsMs: epochNowMs(),
+    });
+    return frameBuffer;
+  }
   const configBytes = config?.length ?? 0;
   const out = Buffer.allocUnsafe(
     FRAME_META_HEADER_BYTES + configBytes + frameData.length,
@@ -259,77 +274,139 @@ export function createVideoPipeline(deps: {
 
   const startFramePump = (context: DeviceContext) => {
     context.cachedConfig = null;
+    const recovery = recoveries.get(context);
     const cache = new JoinFrames();
     joinFrames.set(context, cache);
     context.registerCleanup(() => cache.clear());
+
+    const handlePacket = (f: VideoPacket) => {
+      if (!sessions.isCurrent(context)) return;
+      if (f.type === "session") {
+        if (f.width > 0 && f.height > 0) {
+          context.screen.width = f.width;
+          context.screen.height = f.height;
+          context.cachedConfig = null;
+          cache.clear();
+          // A new encoder session always opens with codec config and a
+          // key frame. Requesting a reset here would restart the encoder
+          // before it can send that key frame.
+          for (const c of context.clients) {
+            recovery?.markAwaiting(c);
+            sendJson(c.ws, {
+              type: "video-session",
+              size: { width: f.width, height: f.height },
+            });
+          }
+        }
+        return;
+      }
+      if (f.isConfig) {
+        context.cachedConfig = f.data;
+        cache.clear();
+        context.configPacketCount++;
+        return;
+      }
+      context.frameCount++;
+      recovery?.recordFrame(f.isKey);
+      context.frameStats.record(f.data.length, f.isKey);
+      const config = f.isKey ? context.cachedConfig : null;
+      cache.append(f, config);
+      if (context.clients.size === 0) return;
+      let rawOut: Buffer | null = null;
+      let framedOut: Buffer | null = null;
+      for (const c of context.clients) {
+        sendFrame(
+          c,
+          () =>
+            c.frameMeta
+              ? (framedOut ??= withFrameMeta(f.data, f, config, f.frameBuffer))
+              : (rawOut ??= withConfig(f.data, config)),
+          f.isKey,
+        );
+      }
+    };
+
+    const handleEnd = () => {
+      if (!isStopping() && sessions.isCurrent(context)) {
+        markTerminal(context, "stopped", "scrcpy video stream ended");
+      }
+    };
+
+    const handleError = (err: unknown) => {
+      if (
+        isStopping() ||
+        (context.signal.aborted && !context.terminalTransitionStarted)
+      ) {
+        return;
+      }
+      if (err instanceof ScrcpyStreamError) {
+        markTerminal(context, "error", err.message, {
+          code: err.code,
+          meta: err.meta ?? null,
+        });
+      } else {
+        markTerminal(context, "error", String(err));
+      }
+    };
+
+    // Push path for scrcpy `FramedReader` sessions: parses packets directly
+    // inside `sock.on("data")` with no per-frame Promise or microtask overhead.
+    // Host-capture sessions read from the host encoder via `readFrame()`.
+    const reader =
+      context.scrcpy.transport === "scrcpy"
+        ? context.scrcpy.videoReader
+        : undefined;
+    if (reader) {
+      let finishPump!: () => void;
+      const pump = new Promise<void>((resolve) => {
+        finishPump = resolve;
+      });
+      let stopped = false;
+      const finish = () => {
+        if (stopped) return;
+        stopped = true;
+        stopPump();
+        finishPump();
+      };
+      const stopPump = reader.startPacketPump(context.scrcpy.protocol, {
+        headroomBytes: FRAME_META_HEADER_BYTES,
+        onPacket: (f) => {
+          if (stopped) return;
+          if (isStopping() || !sessions.isCurrent(context)) {
+            finish();
+            return;
+          }
+          handlePacket(f);
+        },
+        onEnd: () => {
+          if (stopped) return;
+          finish();
+          handleEnd();
+        },
+        onError: (err) => {
+          if (stopped) return;
+          finish();
+          handleError(err);
+        },
+      });
+      context.registerCleanup(finish);
+      void context.trackDrain(pump).catch(() => {});
+      return;
+    }
+
     const pump = (async () => {
       try {
         while (!isStopping() && sessions.isCurrent(context)) {
           const f = await context.scrcpy.readFrame();
           if (!sessions.isCurrent(context)) break;
           if (!f) {
-            if (!isStopping())
-              markTerminal(context, "stopped", "scrcpy video stream ended");
+            handleEnd();
             break;
           }
-          if (f.type === "session") {
-            if (f.width > 0 && f.height > 0) {
-              context.screen.width = f.width;
-              context.screen.height = f.height;
-              context.cachedConfig = null;
-              cache.clear();
-              // A new encoder session always opens with codec config and a
-              // key frame. Requesting a reset here would restart the encoder
-              // before it can send that key frame.
-              for (const c of context.clients) {
-                recoveries.get(context)?.markAwaiting(c);
-                sendJson(c.ws, {
-                  type: "video-session",
-                  size: { width: f.width, height: f.height },
-                });
-              }
-            }
-            continue;
-          }
-          if (f.isConfig) {
-            context.cachedConfig = f.data;
-            cache.clear();
-            context.configPacketCount++;
-            continue;
-          }
-          context.frameCount++;
-          recoveries.get(context)?.recordFrame(f.isKey);
-          context.frameStats.record(f.data.length, f.isKey);
-          const config = f.isKey ? context.cachedConfig : null;
-          cache.append(f, config);
-          let rawOut: Buffer | null = null;
-          let framedOut: Buffer | null = null;
-          for (const c of context.clients) {
-            sendFrame(
-              c,
-              () =>
-                c.frameMeta
-                  ? (framedOut ??= withFrameMeta(f.data, f, config))
-                  : (rawOut ??= withConfig(f.data, config)),
-              f.isKey,
-            );
-          }
+          handlePacket(f);
         }
       } catch (err) {
-        if (
-          isStopping() ||
-          (context.signal.aborted && !context.terminalTransitionStarted)
-        ) {
-          return;
-        }
-        if (err instanceof ScrcpyStreamError) {
-          markTerminal(context, "error", err.message, {
-            code: err.code,
-            meta: err.meta ?? null,
-          });
-        } else {
-          markTerminal(context, "error", String(err));
-        }
+        handleError(err);
       }
     })();
     void context.trackDrain(pump).catch(() => {});

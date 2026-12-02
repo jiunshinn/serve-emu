@@ -1,4 +1,8 @@
 import { describe, expect, test } from "bun:test";
+import { EventEmitter } from "node:events";
+import type { Socket } from "node:net";
+import { FramedReader, readFrame, type ScrcpySession } from "../src/scrcpy.ts";
+import { parseFramePacket } from "../src/shared/frame-meta.ts";
 import {
   createHarness,
   fakeScrcpy,
@@ -186,6 +190,105 @@ describe("scrcpy stream termination", () => {
     expect((await health(harness)).body).toMatchObject({
       status: "stopped",
       lastError: "server stopping",
+    });
+  });
+
+  test("push-based FramedReader pipeline delivers headroom-framed packets and terminates cleanly on EOF", async () => {
+    class MockVideoSock extends EventEmitter {
+      destroyed = false;
+      destroy() {
+        this.destroyed = true;
+        this.emit("close");
+      }
+    }
+    const videoSock = new MockVideoSock();
+    const reader = new FramedReader(videoSock as unknown as Socket);
+    const base = fakeScrcpy("push-device");
+    const pushSession = {
+      ...base,
+      videoReader: reader,
+      readFrame: () => readFrame(reader, 4),
+    } as unknown as ScrcpySession;
+
+    const frameHdr = (size: number, pts: bigint, opts: { config?: boolean; key?: boolean } = {}) => {
+      const h = Buffer.alloc(12);
+      let flags = 0n;
+      if (opts.config) flags |= 1n << 62n;
+      if (opts.key) flags |= 1n << 61n;
+      h.writeBigUInt64BE(pts | flags, 0);
+      h.writeUInt32BE(size, 8);
+      return h;
+    };
+
+    const harness = await createHarness({ sessions: [pushSession as never] });
+    await Promise.resolve();
+
+    const sps = Buffer.from([0, 0, 0, 1, 0x67, 0x42, 0x00, 0x1f]);
+    const idr = Buffer.from([0, 0, 0, 1, 0x65, 0x88]);
+    const delta = Buffer.from([0, 0, 0, 1, 0x41, 0x9a, 0xbc, 0xde]);
+
+    // Emit config + keyframe + multi-chunk delta before viewers join.
+    videoSock.emit(
+      "data",
+      Buffer.concat([
+        frameHdr(sps.length, 0n, { config: true }),
+        sps,
+        frameHdr(idr.length, 100n, { key: true }),
+        idr,
+        frameHdr(delta.length, 200n),
+        delta.subarray(0, 3),
+      ]),
+    );
+    videoSock.emit("data", delta.subarray(3));
+    await waitFor(async () => (await health(harness)).body.frames === 2);
+
+    const lateMeta = await harness.openWebSocket({ query: "?frame-meta=1" });
+    const lateRaw = await harness.openWebSocket();
+    expect(lateMeta.sent).toHaveLength(2);
+    expect(lateRaw.sent).toHaveLength(2);
+
+    // Live multi-chunk delta hits the zero-extra-copy headroom fast path.
+    const liveDelta = Buffer.from([0, 0, 0, 1, 0x41, 0x11, 0x22, 0x33]);
+    videoSock.emit("data", Buffer.concat([frameHdr(liveDelta.length, 300n), liveDelta.subarray(0, 2)]));
+    videoSock.emit("data", liveDelta.subarray(2));
+    expect(lateMeta.sent).toHaveLength(3);
+    expect(lateRaw.sent).toHaveLength(3);
+    const liveParsed = parseFramePacket(lateMeta.sent[2] as Buffer);
+    expect(liveParsed.timestamp).toBe(300);
+    expect(Buffer.from(liveParsed.data)).toEqual(liveDelta);
+    expect(lateRaw.sent[2]).toEqual(liveDelta);
+
+    // Clean EOF transitions session to "stopped".
+    videoSock.emit("end");
+    await waitForStatus(harness, "stopped");
+  });
+
+  test("push-based FramedReader stream error marks session as errored", async () => {
+    class MockVideoSock extends EventEmitter {
+      destroyed = false;
+      destroy() {
+        this.destroyed = true;
+        this.emit("close");
+      }
+    }
+    const videoSock = new MockVideoSock();
+    const reader = new FramedReader(videoSock as unknown as Socket);
+    const base = fakeScrcpy("push-err-device");
+    const pushSession = {
+      ...base,
+      videoReader: reader,
+      readFrame: () => readFrame(reader, 4),
+    } as unknown as ScrcpySession;
+
+    const harness = await createHarness({ sessions: [pushSession as never] });
+    await Promise.resolve();
+
+    videoSock.emit("data", Buffer.alloc(6));
+    videoSock.emit("end");
+    await waitForStatus(harness, "error");
+    expect((await health(harness)).body).toMatchObject({
+      status: "error",
+      lastErrorCode: "truncated-header",
     });
   });
 });

@@ -13,6 +13,7 @@ import {
 import { deferred, type Deferred } from "./helpers/deferred.ts";
 
 const SERIAL = "device-test-serial";
+const JAR_CACHE_HIT_MARKER = "__SERVE_EMU_JAR_CACHE_HIT__";
 
 function ok(stdout = ""): AdbCommandResult {
   return { status: 0, stdout, stderr: "", timedOut: false, error: null };
@@ -76,12 +77,18 @@ class FakeSocket extends EventEmitter {
   destroyCalls = 0;
   destroyed = false;
   #queuedData: Buffer[] = [];
+  #queuedAction: "end" | Error | null = null;
   #flushScheduled = false;
 
-  constructor(label: string, initialData?: Buffer) {
+  constructor(
+    label: string,
+    initialData?: Buffer,
+    initialAction: "end" | Error | null = null,
+  ) {
     super();
     this.label = label;
     if (initialData) this.#queuedData.push(initialData);
+    this.#queuedAction = initialAction;
   }
 
   override on(event: string | symbol, listener: (...args: any[]) => void): this {
@@ -112,7 +119,7 @@ class FakeSocket extends EventEmitter {
   #scheduleFlush(): void {
     if (
       this.#flushScheduled ||
-      this.#queuedData.length === 0 ||
+      (this.#queuedData.length === 0 && this.#queuedAction === null) ||
       this.listenerCount("data") === 0
     ) {
       return;
@@ -122,6 +129,12 @@ class FakeSocket extends EventEmitter {
       this.#flushScheduled = false;
       while (this.#queuedData.length > 0 && !this.destroyed) {
         this.emit("data", this.#queuedData.shift()!);
+      }
+      if (!this.destroyed && this.#queuedAction !== null) {
+        const action = this.#queuedAction;
+        this.#queuedAction = null;
+        if (action === "end") this.emit("end");
+        else this.emit("error", action);
       }
     });
   }
@@ -164,6 +177,13 @@ const JAR_FINGERPRINT = "a".repeat(64);
 const EMPTY_SHA256 =
   "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
+type VideoConnectBehavior =
+  | "eof"
+  | "reset"
+  | "refused"
+  | "silent"
+  | "ready";
+
 type HarnessOptions = {
   controlOnly?: boolean;
   /**
@@ -174,7 +194,8 @@ type HarnessOptions = {
   /** `getprop sys.boot_completed` never settles until aborted. */
   bootHangs?: boolean;
   /**
-   * The video bytes arrive while the control socket connects, on a socket
+   * Real scrcpy writes the dummy byte (`0x00`) on video accept, and the rest
+   * of the preamble arrives while the control socket connects, on a socket
    * that drops data without a listener (as Bun's node:net does).
    */
   videoDataDuringControlConnect?: boolean;
@@ -184,9 +205,9 @@ type HarnessOptions = {
   /** The device has no sha256sum binary. */
   sha256Missing?: boolean;
   deferProbe?: boolean;
-  deferSocketPoll?: boolean;
-  /** Socket-poll results returned, in order, before the listing has the socket. */
-  socketPollResults?: AdbCommandResult[];
+  deferForward?: boolean;
+  /** Scripted outcomes for early video connect attempts before scrcpy listens. */
+  videoConnectSequence?: VideoConnectBehavior[];
   blockConnectIndex?: number;
   deferFirstRemove?: boolean;
   dynamicResult?: AdbCommandResult;
@@ -197,14 +218,15 @@ type HarnessOptions = {
   childIgnoresKill?: boolean;
   /** Result of `adb push`; "hang" never settles until aborted. */
   pushResult?: AdbCommandResult | "hang";
-  syncResult?: AdbCommandResult;
+  publishResult?: AdbCommandResult;
 };
 
 function createHarness(options: HarnessOptions = {}) {
   const probeDeferred = deferred<AdbCommandResult>();
   const probeReached = deferred<AdbCall>();
-  const socketPollDeferred = deferred<AdbCommandResult>();
-  const socketPollReached = deferred<AdbCall>();
+  const forwardDeferred = deferred<AdbCommandResult>();
+  const forwardReached = deferred<AdbCall>();
+  const videoSilentReached = deferred<FakeSocket>();
   const connectBlocked = deferred<ConnectCall>();
   const connectDeferred = deferred<Socket>();
   const removeDeferred = deferred<AdbCommandResult>();
@@ -227,10 +249,13 @@ function createHarness(options: HarnessOptions = {}) {
           ? JAR_FINGERPRINT
           : null,
     pushCount: 0,
+    probeCount: 0,
+    publishCount: 0,
     fixedAttempt: 0,
     removeWasDeferred: false,
     rmAttempt: 0,
-    socketPollAttempt: 0,
+    videoConnectAttempt: 0,
+    videoConnected: false,
     bootAttempt: 0,
     scidIndex: 0,
   };
@@ -259,19 +284,27 @@ function createHarness(options: HarnessOptions = {}) {
       }
       return next;
     }
-    if (args[0] === "shell" && args[1] === "sha256sum") {
+    // Combined warm cache probe + copy script
+    if (args[0] === "shell" && args[1]?.includes("sha256sum")) {
+      state.probeCount++;
       if (options.deferProbe) {
         probeReached.resolve(call);
         return waitForDeferred(probeDeferred, commandOptions.signal);
       }
       if (options.sha256Missing) {
-        return { ...failed("/system/bin/sh: sha256sum: inaccessible or not found"), status: 127 };
+        return ok("");
       }
-      return state.cacheDigest === null
-        ? failed(`sha256sum: ${args[2]}: No such file or directory`)
-        : ok(`${state.cacheDigest}  ${args[2]}\n`);
+      return state.cacheDigest?.toLowerCase() === JAR_FINGERPRINT.toLowerCase()
+        ? ok(`${JAR_CACHE_HIT_MARKER}\n`)
+        : ok("");
     }
-    if (args[0] === "shell" && args[1] === "sync") return options.syncResult ?? ok();
+    // Combined cold publish (fsync/sync + mv + cp) script
+    if (args[0] === "shell" && args[1]?.includes("mv -f")) {
+      state.publishCount++;
+      if (options.publishResult) return options.publishResult;
+      state.cacheDigest = JAR_FINGERPRINT;
+      return ok();
+    }
     if (args[0] === "push") {
       state.pushCount++;
       if (options.pushResult === "hang") {
@@ -279,17 +312,20 @@ function createHarness(options: HarnessOptions = {}) {
       }
       return options.pushResult ?? ok("pushed");
     }
-    if (args[0] === "shell" && args[1] === "mv") {
-      state.cacheDigest = JAR_FINGERPRINT;
-      return ok();
-    }
-    if (args[0] === "shell" && args[1] === "cp") return ok();
     if (args[0] === "shell" && args[1] === "rm") {
       return options.rmResults?.[state.rmAttempt++] ?? ok();
     }
 
     if (args[0] === "forward" && args[1] === "tcp:0") {
       const target = args[2];
+      if (options.deferForward) {
+        forwardReached.resolve(call);
+        const result = await waitForDeferred(forwardDeferred, commandOptions.signal);
+        if (result.status === 0 && Number(result.stdout.trim()) > 0) {
+          state.activeForwards.set(Number(result.stdout.trim()), target);
+        }
+        return result;
+      }
       if (options.ambiguousForwardPort !== undefined) {
         state.activeForwards.set(options.ambiguousForwardPort, target);
       }
@@ -325,21 +361,6 @@ function createHarness(options: HarnessOptions = {}) {
       if (result.status === 0) state.activeForwards.delete(port);
       return result;
     }
-    if (
-      args[0] === "shell" &&
-      args[1] === "cat" &&
-      args[2] === "/proc/net/unix"
-    ) {
-      if (options.deferSocketPoll) {
-        socketPollReached.resolve(call);
-        return waitForDeferred(socketPollDeferred, commandOptions.signal);
-      }
-      const scripted = options.socketPollResults?.[state.socketPollAttempt++];
-      if (scripted) return scripted;
-      const spawn = state.spawnCalls.at(-1);
-      const scid = spawn?.args.find((arg) => arg.startsWith("scid="))?.slice(5);
-      return ok(`00000000: @scrcpy_${scid}\n`);
-    }
 
     throw new Error(`Unexpected fake adb command: adb -s ${serial} ${args.join(" ")}`);
   };
@@ -354,6 +375,7 @@ function createHarness(options: HarnessOptions = {}) {
       state.children.push(child);
       state.spawnCalls.push({ serial, args: [...args], child });
       state.events.push("spawn");
+      state.videoConnected = false;
       return child as unknown as ChildProcess;
     },
     connect: async (port, timeoutMs, signal) => {
@@ -370,15 +392,53 @@ function createHarness(options: HarnessOptions = {}) {
         connectBlocked.resolve(call);
         return waitForDeferred(connectDeferred, signal);
       }
-      if (options.videoDataDuringControlConnect && index % 2 === 1) {
-        state.sockets[index - 1]!.arrive(v4Stream());
+
+      if (!state.videoConnected) {
+        const behavior =
+          options.videoConnectSequence?.[state.videoConnectAttempt++] ?? "ready";
+        if (behavior === "refused") {
+          throw new Error("connect ECONNREFUSED 127.0.0.1");
+        }
+        if (behavior === "eof") {
+          const socket = new FakeSocket(`video-eof-${index}`, undefined, "end");
+          state.sockets.push(socket);
+          return socket as unknown as Socket;
+        }
+        if (behavior === "reset") {
+          const socket = new FakeSocket(
+            `video-reset-${index}`,
+            undefined,
+            new Error("read ECONNRESET"),
+          );
+          state.sockets.push(socket);
+          return socket as unknown as Socket;
+        }
+        if (behavior === "silent") {
+          const socket = new FakeSocket(`video-silent-${index}`);
+          state.sockets.push(socket);
+          videoSilentReached.resolve(socket);
+          return socket as unknown as Socket;
+        }
+        state.videoConnected = true;
+        const fullStream = options.controlOnly
+          ? v4Stream().subarray(0, 65)
+          : v4Stream();
+        const socket = new FakeSocket(
+          `video-${state.spawnCalls.length - 1}`,
+          options.videoDataDuringControlConnect
+            ? fullStream.subarray(0, 1) // dummy byte arrives on accept
+            : fullStream,
+        );
+        state.sockets.push(socket);
+        return socket as unknown as Socket;
       }
-      const socket = new FakeSocket(
-        index % 2 === 0 ? `video-${index / 2}` : `control-${(index - 1) / 2}`,
-        index % 2 === 0 && !options.videoDataDuringControlConnect
-          ? options.controlOnly ? v4Stream().subarray(0, 65) : v4Stream()
-          : undefined,
-      );
+
+      // Control socket connection
+      if (options.videoDataDuringControlConnect) {
+        const fullStream = v4Stream();
+        state.sockets.at(-1)!.arrive(fullStream.subarray(1));
+      }
+      const socket = new FakeSocket(`control-${state.spawnCalls.length - 1}`);
       state.sockets.push(socket);
       return socket as unknown as Socket;
     },
@@ -399,7 +459,6 @@ function createHarness(options: HarnessOptions = {}) {
       pushMs: 500,
       copyMs: 500,
       forwardMs: 500,
-      socketPollMs: 500,
       socketReadyMs: 500,
       connectMs: 500,
       preambleMs: 500,
@@ -413,8 +472,9 @@ function createHarness(options: HarnessOptions = {}) {
     state,
     probeDeferred,
     probeReached,
-    socketPollDeferred,
-    socketPollReached,
+    forwardDeferred,
+    forwardReached,
+    videoSilentReached,
     connectBlocked,
     connectDeferred,
     removeDeferred,
@@ -443,7 +503,8 @@ describe("scrcpy async lifecycle", () => {
     await session.close();
     expect(harness.state.sockets[0]!.destroyed).toBe(true);
   });
-  test("preserves the two-socket protocol, reuses the cached jar, and closes once", async () => {
+
+  test("preserves the two-socket protocol, reuses the cached jar, skips forward --list on normal close, and closes once", async () => {
     const harness = createHarness({ deferFirstRemove: true });
     const first = await startWith(harness);
 
@@ -460,6 +521,10 @@ describe("scrcpy async lifecycle", () => {
     ]);
     expect(first.videoReader.sock as unknown).toBe(harness.state.sockets[0]);
     expect(first.controlSocket as unknown).toBe(harness.state.sockets[1]);
+    // Never polls /proc/net/unix via adb shell.
+    expect(
+      harness.state.adbCalls.some((call) => call.args.includes("/proc/net/unix")),
+    ).toBe(false);
 
     const frame = await first.readFrame();
     expect(frame).toEqual({
@@ -511,16 +576,38 @@ describe("scrcpy async lifecycle", () => {
       1,
     ]);
     expect(harness.state.children[0].killSignals).toEqual(["SIGTERM"]);
+    // Normal close removes the known port directly without `adb forward --list`.
+    expect(
+      harness.state.adbCalls.some(
+        (call) => call.args[0] === "forward" && call.args[1] === "--list",
+      ),
+    ).toBe(false);
 
     const second = await startWith(harness);
     expect(harness.state.pushCount).toBe(1);
-    expect(
-      harness.state.adbCalls.filter(
-        (call) =>
-          call.args[0] === "shell" && call.args[1] === "sha256sum",
-      ),
-    ).toHaveLength(2);
+    expect(harness.state.probeCount).toBe(2);
+    expect(harness.state.publishCount).toBe(1);
     await second.close();
+  });
+
+  test("runs device jar preparation and adb forward concurrently", async () => {
+    const harness = createHarness({ deferProbe: true, deferForward: true });
+    const startup = startWith(harness);
+
+    // Both reach runAdb before either resolves.
+    const [probeCall, forwardCall] = await Promise.all([
+      harness.probeReached.promise,
+      harness.forwardReached.promise,
+    ]);
+    expect(probeCall.args[0]).toBe("shell");
+    expect(forwardCall.args[0]).toBe("forward");
+
+    harness.probeDeferred.resolve(ok(`${JAR_CACHE_HIT_MARKER}\n`));
+    harness.forwardDeferred.resolve(ok("27123\n"));
+    const session = await startup;
+    expect(harness.state.pushCount).toBe(0);
+    expect(session.localPort).toBe(27123);
+    await session.close();
   });
 
   test("keeps video bytes that arrive while the control socket connects (#162)", async () => {
@@ -551,19 +638,40 @@ describe("scrcpy async lifecycle", () => {
     expect(timerRan).toBe(true);
     expect(startupSettled).toBe(false);
 
-    harness.probeDeferred.resolve(failed("cache miss"));
+    harness.probeDeferred.resolve(ok(""));
     const session = await startup;
     await session.close();
   });
 
-  test("a child exit aborts socket discovery immediately and cleans its forward", async () => {
-    const harness = createHarness({ deferSocketPoll: true });
+  test("direct TCP handshake retries EOF, reset, and refused connections with bounded backoff", async () => {
+    const harness = createHarness({
+      cacheInitially: true,
+      videoConnectSequence: ["refused", "eof", "reset", "eof", "ready"],
+    });
+    const session = await startWith(harness);
+
+    // 5 video attempts + 1 control socket = 6 total connects.
+    expect(harness.state.connectCalls).toHaveLength(6);
+    expect(harness.state.sleepCalls.map((s) => s.ms)).toEqual([10, 15, 23, 35]);
+    // Every failed probe socket was destroyed before retrying.
+    expect(harness.state.sockets[0]!.destroyCalls).toBe(1);
+    expect(harness.state.sockets[1]!.destroyCalls).toBe(1);
+    expect(harness.state.sockets[2]!.destroyCalls).toBe(1);
+    expect(session.meta.deviceName).toBe("Lifecycle Device");
+    await session.close();
+  });
+
+  test("a child exit aborts video socket handshake immediately and cleans its forward", async () => {
+    const harness = createHarness({
+      cacheInitially: true,
+      videoConnectSequence: ["silent"],
+    });
     const startup = startWith(harness);
     const outcome = startup.then(
       () => ({ error: null as Error | null }),
       (error) => ({ error: error as Error }),
     );
-    const pollCall = await harness.socketPollReached.promise;
+    const silentSocket = await harness.videoSilentReached.promise;
 
     const stderrWrite = spyOn(process.stderr, "write").mockImplementation(
       () => true,
@@ -586,7 +694,7 @@ describe("scrcpy async lifecycle", () => {
     });
     expect(error?.message).toContain("/home/me/SECRET-PATH");
 
-    expect(pollCall.signal.aborted).toBe(true);
+    expect(silentSocket.destroyed).toBe(true);
     expect(harness.state.activeForwards.size).toBe(0);
     expect(
       harness.state.adbCalls.some(
@@ -594,50 +702,6 @@ describe("scrcpy async lifecycle", () => {
           call.args[0] === "forward" && call.args[1] === "--remove",
       ),
     ).toBe(true);
-  });
-
-  test("socket discovery retries a single transiently closed poll", async () => {
-    const harness = createHarness({
-      socketPollResults: [failed("error: closed")],
-    });
-    const session = await startWith(harness);
-
-    expect(harness.state.socketPollAttempt).toBe(2);
-    await session.close();
-  });
-
-  test("socket discovery keeps polling while a successful listing lacks the socket", async () => {
-    const harness = createHarness({
-      socketPollResults: [
-        ok("00000000: 00000002 00000000 00010000 0001 01 1 @android.net.wifi.closed\n"),
-        ok("00000000: 00000002 00000000 00010000 0001 01 2 @device.not found offline\n"),
-      ],
-    });
-    const session = await startWith(harness);
-
-    expect(harness.state.socketPollAttempt).toBe(3);
-    await session.close();
-  });
-
-  test.each([
-    ["the device goes offline", [failed("adb: device offline")]],
-    ["adb closes the device connection twice", [failed("error: closed"), failed("error: closed")]],
-  ])("socket discovery fails fast when %s", async (_, socketPollResults) => {
-    const harness = createHarness({ socketPollResults });
-
-    const error = await startWith(harness).then(
-      () => null,
-      (reason: unknown) => reason,
-    );
-    expect(error).toMatchObject({
-      code: "adb-device-unavailable",
-      publicMessage: "adb shell cat failed: the device is unavailable",
-    });
-    expect((error as Error).message).toMatch(
-      /^adb shell cat failed: the device is unavailable: adb -s device-test-serial shell cat \/proc\/net\/unix: (?:adb: device offline|error: closed)$/,
-    );
-    expect(harness.state.socketPollAttempt).toBe(socketPollResults.length);
-    expect(harness.state.activeForwards.size).toBe(0);
   });
 
   test("external cancellation during the control connection tears down acquired resources", async () => {
@@ -902,61 +966,48 @@ describe("scrcpy async lifecycle", () => {
 describe("device server jar cache", () => {
   const CACHE = `/data/local/tmp/serve-emu-scrcpy-server-v${SCRCPY_VERSION}.jar-${JAR_FINGERPRINT.slice(0, 24)}`;
 
-  /** The jar-related adb commands, in order. */
-  function jarCommands(harness: ReturnType<typeof createHarness>): string[] {
-    return harness.state.adbCalls
-      .map((call) => call.args)
-      .filter(
-        (args) =>
-          args[0] === "push" ||
-          (args[0] === "shell" && ["sha256sum", "sync", "mv", "cp"].includes(args[1]!)),
-      )
-      .map((args) => args.join(" ").replace(/\.0123456\d\.tmp\b/, ".tmp"));
-  }
-
-  test("reuses a cache whose sha256 matches the local jar without pushing", async () => {
+  test("reuses a cache whose sha256 matches the local jar in a single adb shell call", async () => {
     const harness = createHarness({ cacheInitially: true });
     const session = await startWith(harness);
     await session.close();
 
     expect(harness.state.pushCount).toBe(0);
-    expect(jarCommands(harness)).toEqual([
-      `shell sha256sum ${CACHE}`,
-      `shell cp ${CACHE} /data/local/tmp/serve-emu-scrcpy-01234560.jar`,
-    ]);
+    expect(harness.state.probeCount).toBe(1);
+    expect(harness.state.publishCount).toBe(0);
+    const probeCall = harness.state.adbCalls.find(
+      (call) => call.args[0] === "shell" && call.args[1]?.includes("sha256sum"),
+    );
+    expect(probeCall?.args[1]).toContain(`sha256sum '${CACHE}'`);
+    expect(probeCall?.args[1]).toContain(
+      `cp '${CACHE}' '/data/local/tmp/serve-emu-scrcpy-01234560.jar'`,
+    );
   });
 
-  test("replaces an empty or corrupt cache, flushing before the rename", async () => {
+  test("replaces an empty or corrupt cache, flushing with fsync/sync before the rename in one shell call", async () => {
     for (const digest of [EMPTY_SHA256, "b".repeat(64)]) {
       const harness = createHarness({ cacheDigest: digest });
       const session = await startWith(harness);
       await session.close();
 
       expect(harness.state.pushCount).toBe(1);
-      expect(jarCommands(harness)).toEqual([
-        `shell sha256sum ${CACHE}`,
-        `push /fake/scrcpy-server.jar ${CACHE}.tmp`,
-        "shell sync",
-        `shell mv -f ${CACHE}.tmp ${CACHE}`,
-        `shell cp ${CACHE} /data/local/tmp/serve-emu-scrcpy-01234560.jar`,
-      ]);
+      expect(harness.state.probeCount).toBe(1);
+      expect(harness.state.publishCount).toBe(1);
+      const publishCall = harness.state.adbCalls.find(
+        (call) => call.args[0] === "shell" && call.args[1]?.includes("mv -f"),
+      );
+      expect(publishCall?.args[1]).toContain(
+        `fsync '${CACHE}.01234560.tmp' 2>/dev/null || sync 2>/dev/null || true`,
+      );
+      expect(publishCall?.args[1]).toContain(
+        `mv -f '${CACHE}.01234560.tmp' '${CACHE}' && cp '${CACHE}' '/data/local/tmp/serve-emu-scrcpy-01234560.jar'`,
+      );
       expect(harness.state.cacheDigest).toBe(JAR_FINGERPRINT);
 
-      // The repaired cache is reused by the next start.
+      // The repaired cache is reused by the next start without pushing.
       await (await startWith(harness)).close();
       expect(harness.state.pushCount).toBe(1);
+      expect(harness.state.publishCount).toBe(1);
     }
-  });
-
-  test("a failed sync does not fail a start whose push succeeded", async () => {
-    const harness = createHarness({
-      cacheDigest: EMPTY_SHA256,
-      syncResult: failed("sync: I/O error"),
-    });
-    await (await startWith(harness)).close();
-    expect(harness.state.pushCount).toBe(1);
-    expect(jarCommands(harness)).toContain(`shell mv -f ${CACHE}.tmp ${CACHE}`);
-    expect(harness.state.cacheDigest).toBe(JAR_FINGERPRINT);
   });
 
   test("re-pushes on every start when the device has no sha256sum", async () => {
@@ -966,15 +1017,40 @@ describe("device server jar cache", () => {
     expect(harness.state.pushCount).toBe(2);
   });
 
+  test("a cache probe failure fails fast with a clean public operation name", async () => {
+    const harness = createHarness({ deferProbe: true });
+    const startup = startWith(harness);
+    await harness.probeReached.promise;
+    harness.probeDeferred.resolve(failed("adb: device offline"));
+
+    const error = await startup.then(
+      () => null,
+      (reason: unknown) => reason,
+    );
+    expect(error).toBeInstanceOf(CommandFailureError);
+    expect(error).toMatchObject({
+      code: "adb-device-unavailable",
+      publicMessage: "adb shell sha256sum failed: the device is unavailable",
+    });
+    expect(harness.state.pushCount).toBe(0);
+    expect(harness.state.spawnCalls).toHaveLength(0);
+  });
+
   test("a cache probe that times out fails startup without pushing", async () => {
     const harness = createHarness({ deferProbe: true });
     harness.deps.timeouts!.copyMs = 20;
     const startup = startWith(harness);
     const probe = await harness.probeReached.promise;
 
-    await expect(startup).rejects.toThrow(
-      `shell sha256sum ${CACHE} timed out after 20ms`,
+    const error = await startup.then(
+      () => null,
+      (reason: unknown) => reason,
     );
+    expect(error).toBeInstanceOf(CommandFailureError);
+    expect(error).toMatchObject({
+      code: "adb-timeout",
+      publicMessage: "adb shell sha256sum timed out",
+    });
     expect(probe.signal.aborted).toBe(true);
     expect(harness.state.pushCount).toBe(0);
     expect(harness.state.spawnCalls).toHaveLength(0);

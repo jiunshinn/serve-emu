@@ -534,8 +534,10 @@ const connect = (reason: "connect" | "reconnect") => {
   }
   sock.binaryType = "arraybuffer";
   ws = sock;
+  let openedOnce = false;
   sock.onopen = () => {
     if (stopped || ws !== sock) return;
+    openedOnce = true;
     reconnectDelay = 500;
     requestClockSync();
     controlDropNotifiedGeneration = null;
@@ -552,9 +554,21 @@ const connect = (reason: "connect" | "reconnect") => {
     if (stopped || ws !== sock) return;
     postStatus("connection error");
   };
-  sock.onclose = () => {
+  sock.onclose = (event) => {
     if (stopped || ws !== sock) return;
     ws = null;
+    // Code 1012 (Service Restart) means the server already published the next
+    // device session: reconnect immediately instead of sleeping 500ms, while
+    // guarding with `openedOnce` so repeated 1012s fall back to normal backoff.
+    if (event.code === 1012 && openedOnce) {
+      reconnectDelay = 500;
+      beginWorkerGeneration("connecting", "reconnect");
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        connect("reconnect");
+      }, 0);
+      return;
+    }
     const retryIn = reconnectDelay;
     beginWorkerGeneration("disconnected", "disconnect");
     postStatus(
@@ -663,9 +677,14 @@ workerPort.addEventListener("message", (e: MessageEvent) => {
         return;
       }
       canvas = msg.canvas;
-      ctx = canvas.getContext("2d", {
-        alpha: false,
-      }) as OffscreenCanvasRenderingContext2D | null;
+      ctx =
+        (canvas.getContext("2d", {
+          alpha: false,
+          desynchronized: true,
+        }) as OffscreenCanvasRenderingContext2D | null) ??
+        (canvas.getContext("2d", {
+          alpha: false,
+        }) as OffscreenCanvasRenderingContext2D | null);
       if (!ctx) {
         publishInitFailure("canvas unavailable");
         return;
