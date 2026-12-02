@@ -58,11 +58,18 @@ export function createWebSocketEndpoint(deps: {
     context: DeviceContext,
     reason: string,
   ) => ControlPacketHandle;
+  replayCachedGop?: (context: DeviceContext, client: Client) => boolean;
   /** The body of the 503 an upgrade gets while the session is not streaming. */
   health: (context: DeviceContext) => unknown;
 }) {
-  const { sessions, recovery, enqueueGesture, enqueueVideoReset, health } =
-    deps;
+  const {
+    sessions,
+    recovery,
+    enqueueGesture,
+    enqueueVideoReset,
+    replayCachedGop,
+    health,
+  } = deps;
   let nextId = 1;
   let nextTouchId = 1;
 
@@ -147,9 +154,11 @@ export function createWebSocketEndpoint(deps: {
       };
       context.clients.add(handle);
       ws.data.handle = handle;
-      const watchdog = recovery(context);
-      watchdog?.markAwaiting(handle);
-      watchdog?.requestVideoReset("client opened");
+      if (!replayCachedGop?.(context, handle)) {
+        const watchdog = recovery(context);
+        watchdog?.markAwaiting(handle);
+        watchdog?.requestVideoReset("client opened");
+      }
     },
     message(ws, raw) {
       const context = ws.data.context;

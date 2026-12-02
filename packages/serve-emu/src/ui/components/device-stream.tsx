@@ -29,7 +29,7 @@ type PointerSample = { point: Point; pointerId: number };
 
 const clamp01 = (n: number) => Math.min(1, Math.max(0, n));
 
-export function DeviceStream({
+export const DeviceStream = memo(function DeviceStream({
   canvasRef,
   send,
   accessibilityNodes = [],
@@ -42,6 +42,7 @@ export function DeviceStream({
 }: Props) {
   const deviceSession = useDeviceSessionSnapshot();
   const activeRef = useRef<{ id: number; x: number; y: number } | null>(null);
+  const canvasRectRef = useRef<DOMRect | null>(null);
   const hoverContextRef = useRef({
     enabled: accessibilityEnabled,
     nodes: accessibilityNodes,
@@ -63,6 +64,29 @@ export function DeviceStream({
     onHover: onAccessibilityHover,
     send,
   };
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const invalidateRect = () => {
+      canvasRectRef.current = null;
+    };
+    const observer =
+      typeof ResizeObserver === "function"
+        ? new ResizeObserver(invalidateRect)
+        : null;
+    observer?.observe(canvas);
+    window.addEventListener("resize", invalidateRect, { passive: true });
+    window.addEventListener("scroll", invalidateRect, {
+      passive: true,
+      capture: true,
+    });
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener("resize", invalidateRect);
+      window.removeEventListener("scroll", invalidateRect, true);
+    };
+  }, [canvasRef]);
 
   const reportAccessibilityHover = (id: string | null) => {
     if (id === lastReportedHoverRef.current) return;
@@ -95,6 +119,7 @@ export function DeviceStream({
 
   useEffect(() => {
     activeRef.current = null;
+    canvasRectRef.current = null;
     pointerMoveSchedulerRef.current?.cancel();
     return () => pointerMoveSchedulerRef.current?.cancel();
   }, [deviceSession.revision]);
@@ -105,18 +130,26 @@ export function DeviceStream({
     reportAccessibilityHover(null);
   }, [accessibilityEnabled]);
 
-  const pointFromClient = (clientX: number, clientY: number): Point | null => {
+  const pointFromClient = (
+    clientX: number,
+    clientY: number,
+    refreshRect = false,
+  ): Point | null => {
     const canvas = canvasRef.current;
     if (!canvas) return null;
-    const r = canvas.getBoundingClientRect();
+    let r = refreshRect ? null : canvasRectRef.current;
+    if (!r || r.width === 0 || r.height === 0) {
+      r = canvas.getBoundingClientRect();
+      canvasRectRef.current = r;
+    }
     return {
       x: clamp01((clientX - r.left) / r.width),
       y: clamp01((clientY - r.top) / r.height),
     };
   };
 
-  const norm = (e: PointerEvent<HTMLCanvasElement>): Point | null =>
-    pointFromClient(e.clientX, e.clientY);
+  const norm = (e: PointerEvent<HTMLCanvasElement>, refreshRect = false): Point | null =>
+    pointFromClient(e.clientX, e.clientY, refreshRect);
 
   const sendTouch = (action: "down" | "move" | "up", p: Point, pointerId: number) => {
     send({ type: "touch", action, x: p.x, y: p.y, pointerId }, action !== "move");
@@ -127,7 +160,7 @@ export function DeviceStream({
     if (activeRef.current) return;
     e.preventDefault();
     keyboardProxyRef?.current?.focus({ preventScroll: true });
-    const p = norm(e);
+    const p = norm(e, true);
     if (!p) return;
     pointerMoveSchedulerRef.current?.cancel();
     reportAccessibilityHover(null);
@@ -195,7 +228,7 @@ export function DeviceStream({
       )}
     </div>
   );
-}
+});
 
 const AccessibilityOverlay = memo(function AccessibilityOverlay({
   nodes,

@@ -401,6 +401,7 @@ export async function startServer(
     recovery: video.recovery,
     enqueueGesture: services.enqueueGesture,
     enqueueVideoReset: video.enqueueVideoReset,
+    replayCachedGop: video.replayCachedGop,
     health,
   });
 
@@ -416,13 +417,17 @@ export async function startServer(
       if (rejected) return rejected;
 
       if (url.pathname === "/api" || url.pathname.startsWith("/api/")) {
-        const apiResponse = await apiRouter.handle(req, {
-          ...apiServices,
-          requestContext,
-          srv,
-          errorResponse: (err: unknown, fallback?: ApiErrorFallback) =>
-            errorResponse(err, req, fallback),
-        });
+        const apiResponse = await apiRouter.handle(
+          req,
+          {
+            ...apiServices,
+            requestContext,
+            srv,
+            errorResponse: (err: unknown, fallback?: ApiErrorFallback) =>
+              errorResponse(err, req, fallback),
+          },
+          url,
+        );
         if (apiResponse) return apiResponse;
       }
 

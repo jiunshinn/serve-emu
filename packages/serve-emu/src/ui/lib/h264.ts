@@ -14,22 +14,19 @@ export function scanAU(buf: Uint8Array): ScanResult {
   let isKey = false;
   let spsBytes: Uint8Array | null = null;
   const len = buf.length;
-  let i = 0;
-  while (i + 2 < len) {
-    if (buf[i] === 0 && buf[i + 1] === 0) {
-      let codeLen = 0;
-      if (buf[i + 2] === 1) codeLen = 3;
-      else if (i + 3 < len && buf[i + 2] === 0 && buf[i + 3] === 1) codeLen = 4;
-      if (codeLen) {
-        const headerByte = buf[i + codeLen];
-        const nalType = headerByte & 0x1f;
-        if (nalType === 7 && !spsBytes) spsBytes = buf.subarray(i + codeLen);
-        if (nalType === 5) isKey = true;
-        i += codeLen + 1;
-        continue;
-      }
+  let searchFrom = 2;
+  while (searchFrom < len) {
+    const pos = buf.indexOf(1, searchFrom);
+    if (pos === -1 || pos + 1 >= len) break;
+    if (buf[pos - 1] === 0 && buf[pos - 2] === 0) {
+      const nalType = buf[pos + 1] & 0x1f;
+      if (nalType === 7 && !spsBytes) spsBytes = buf.subarray(pos + 1);
+      else if (nalType === 5) isKey = true;
+      if (isKey && spsBytes) break;
+      searchFrom = pos + 4;
+      continue;
     }
-    i++;
+    searchFrom = pos + 1;
   }
   return { isKey, spsBytes };
 }

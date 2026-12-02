@@ -260,7 +260,9 @@ export class ControlInputQueue {
   readonly #maxBytes: number;
   readonly #controller = new AbortController();
   #pending: QueueEntry[] = [];
+  #pendingHead = 0;
   #priority: QueueEntry[] = [];
+  #priorityHead = 0;
   #active: QueueEntry | null = null;
   #depth = 0;
   #bytes = 0;
@@ -288,15 +290,16 @@ export class ControlInputQueue {
 
   enqueue(gesture: Gesture, screen: Screen): ControlInputHandle {
     this.#assertOpen();
-    const compiled = compileGesture(gesture, { ...screen });
-    const moveKey =
-      compiled.gesture.type === "touch" &&
-      compiled.gesture.action === "move"
-        ? `touch:${compiled.gesture.pointerId ?? 0}`
-        : null;
+    const compiled = compileGesture(gesture, screen);
     const pointerKey =
       compiled.gesture.type === "touch"
         ? `touch:${compiled.gesture.pointerId ?? 0}`
+        : null;
+    const moveKey =
+      pointerKey !== null &&
+      compiled.gesture.type === "touch" &&
+      compiled.gesture.action === "move"
+        ? pointerKey
         : null;
     let nextReservedReleases = this.#openPointers.size;
     if (
@@ -315,11 +318,14 @@ export class ControlInputQueue {
       nextReservedReleases--;
     }
     const waiter = this.#createWaiter();
-    const tail = this.#pending.at(-1);
+    const tail =
+      this.#pendingHead < this.#pending.length
+        ? this.#pending[this.#pending.length - 1]
+        : undefined;
 
     if (moveKey && tail?.moveKey === moveKey) {
       this.#reserveCoalesced(tail, compiled.bytes);
-      const previous = tail.waiters.at(-1);
+      const previous = tail.waiters[tail.waiters.length - 1];
       if (previous) previous.status = "coalesced";
       tail.steps = compiled.steps;
       tail.bytes = compiled.bytes;
@@ -367,22 +373,29 @@ export class ControlInputQueue {
     const coalesceKey = options.coalesceKey ?? null;
     const waiter = this.#createWaiter();
     if (options.priority) {
-      const queued = coalesceKey
-        ? this.#priority.find((entry) => entry.coalesceKey === coalesceKey)
-        : undefined;
+      let queued: QueueEntry | undefined;
+      if (coalesceKey) {
+        for (let i = this.#priorityHead; i < this.#priority.length; i++) {
+          if (this.#priority[i]!.coalesceKey === coalesceKey) {
+            queued = this.#priority[i];
+            break;
+          }
+        }
+      }
       if (queued) {
-        const previous = queued.waiters.at(-1);
+        const previous = queued.waiters[queued.waiters.length - 1];
         if (previous) previous.status = "coalesced";
         queued.steps = [{ delayMs: 0, packet: Buffer.from(packet) }];
         queued.bytes = bytes;
         queued.waiters.push(waiter.waiter);
         return { completion: waiter.promise };
       }
-      if (this.#priority.length >= MAX_PRIORITY_ENTRIES) {
+      const priorityCount = this.#priority.length - this.#priorityHead;
+      if (priorityCount >= MAX_PRIORITY_ENTRIES) {
         throw new ControlInputError(
           "control-queue-overloaded",
           "scrcpy control priority queue is full",
-          { entries: this.#priority.length },
+          { entries: priorityCount },
         );
       }
       this.#priority.push({
@@ -396,11 +409,14 @@ export class ControlInputQueue {
       this.#schedule();
       return { completion: waiter.promise };
     }
-    const tail = this.#pending.at(-1);
+    const tail =
+      this.#pendingHead < this.#pending.length
+        ? this.#pending[this.#pending.length - 1]
+        : undefined;
 
     if (coalesceKey && tail?.coalesceKey === coalesceKey) {
       this.#reserveCoalesced(tail, bytes);
-      const previous = tail.waiters.at(-1);
+      const previous = tail.waiters[tail.waiters.length - 1];
       if (previous) previous.status = "coalesced";
       tail.steps = [{ delayMs: 0, packet: Buffer.from(packet) }];
       tail.bytes = bytes;
@@ -437,14 +453,21 @@ export class ControlInputQueue {
     this.#openPointers.clear();
 
     const pending = this.#pending;
+    const pendingHead = this.#pendingHead;
     this.#pending = [];
-    for (const entry of pending) {
+    this.#pendingHead = 0;
+    for (let i = pendingHead; i < pending.length; i++) {
+      const entry = pending[i]!;
       this.#rejectEntry(entry, this.#closedError);
       this.#release(entry);
     }
     const priority = this.#priority;
+    const priorityHead = this.#priorityHead;
     this.#priority = [];
-    for (const entry of priority) this.#rejectEntry(entry, this.#closedError);
+    this.#priorityHead = 0;
+    for (let i = priorityHead; i < priority.length; i++) {
+      this.#rejectEntry(priority[i]!, this.#closedError);
+    }
   }
 
   snapshot(): ControlInputQueueSnapshot {
@@ -453,7 +476,10 @@ export class ControlInputQueue {
       depth: this.#depth,
       bytes: this.#bytes,
       entries:
-        this.#pending.length + this.#priority.length + (this.#active ? 1 : 0),
+        this.#pending.length -
+        this.#pendingHead +
+        (this.#priority.length - this.#priorityHead) +
+        (this.#active ? 1 : 0),
       active: this.#active !== null,
       reservedReleases: this.#openPointers.size,
       maxDepth: this.#maxDepth,
@@ -547,15 +573,31 @@ export class ControlInputQueue {
     try {
       while (
         !this.#closedError &&
-        (this.#pending.length > 0 || this.#priority.length > 0)
+        (this.#pendingHead < this.#pending.length ||
+          this.#priorityHead < this.#priority.length)
       ) {
-        try {
-          await this.#writePriority();
-        } catch {
-          return; // #writePriority already closed the queue with the failure.
+        if (this.#priorityHead < this.#priority.length) {
+          try {
+            await this.#writePriority();
+          } catch {
+            return; // #writePriority already closed the queue with the failure.
+          }
         }
-        if (this.#closedError || this.#pending.length === 0) continue;
-        const entry = this.#pending.shift()!;
+        if (this.#closedError || this.#pendingHead >= this.#pending.length)
+          continue;
+        const entry = this.#pending[this.#pendingHead]!;
+        this.#pending[this.#pendingHead] = undefined as unknown as QueueEntry;
+        this.#pendingHead++;
+        if (this.#pendingHead === this.#pending.length) {
+          this.#pending.length = 0;
+          this.#pendingHead = 0;
+        } else if (
+          this.#pendingHead >= 64 &&
+          this.#pendingHead * 2 >= this.#pending.length
+        ) {
+          this.#pending = this.#pending.slice(this.#pendingHead);
+          this.#pendingHead = 0;
+        }
         this.#active = entry;
         try {
           await this.#dispatch(entry.steps);
@@ -596,7 +638,8 @@ export class ControlInputQueue {
       this.#running = false;
       if (
         !this.#closedError &&
-        (this.#pending.length > 0 || this.#priority.length > 0)
+        (this.#pendingHead < this.#pending.length ||
+          this.#priorityHead < this.#priority.length)
       ) {
         this.#schedule();
       }
@@ -605,8 +648,14 @@ export class ControlInputQueue {
 
   /** Writes queued priority packets; a failure closes the queue. */
   async #writePriority(): Promise<void> {
-    while (!this.#closedError && this.#priority.length > 0) {
-      const entry = this.#priority.shift()!;
+    while (!this.#closedError && this.#priorityHead < this.#priority.length) {
+      const entry = this.#priority[this.#priorityHead]!;
+      this.#priority[this.#priorityHead] = undefined as unknown as QueueEntry;
+      this.#priorityHead++;
+      if (this.#priorityHead === this.#priority.length) {
+        this.#priority.length = 0;
+        this.#priorityHead = 0;
+      }
       try {
         for (const step of entry.steps) {
           await this.#writer.write(step.packet, this.#controller.signal);
@@ -656,7 +705,9 @@ export class ControlInputQueue {
       // (a video reset) go out ahead of the next step instead of holding it
       // for the whole gesture. Checking after the step's sleep also sends a
       // reset that arrived during that sleep before the step, not after it.
-      await this.#writePriority();
+      if (this.#priorityHead < this.#priority.length) {
+        await this.#writePriority();
+      }
       await this.#writer.write(step.packet, this.#controller.signal);
       if (this.#controller.signal.aborted) {
         throw signalError(

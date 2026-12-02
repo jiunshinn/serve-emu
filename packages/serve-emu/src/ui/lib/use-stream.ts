@@ -237,7 +237,12 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
           const status = serverTerminalStatus ?? workerFatalStatus ?? workerStatus;
           if (next.status !== status) next = { ...next, status };
         } else if (msg.type === "session") {
-          next = { ...next, deviceSize: msg.size };
+          if (
+            next.deviceSize?.width !== msg.size.width ||
+            next.deviceSize?.height !== msg.size.height
+          ) {
+            next = { ...next, deviceSize: msg.size };
+          }
         } else if (msg.type === "stats") {
           next = { ...next, fps: msg.stats.fps, stats: msg.stats };
         }
@@ -277,14 +282,30 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
     }, 1_000);
 
     const applyServerStatus = (d: ApiInfo) => {
-      serverTerminalStatus =
+      const nextTerminalStatus =
         d.status && d.status !== "streaming" ? d.lastError || d.status : null;
-      setState((prev) => ({
-        ...prev,
-        deviceSize: d.size,
-        otherScrcpySessions: d.otherScrcpySessions ?? 0,
-        ...(serverTerminalStatus ? { status: serverTerminalStatus } : {}),
-      }));
+      serverTerminalStatus = nextTerminalStatus;
+      const nextOther = d.otherScrcpySessions ?? 0;
+      setState((prev) => {
+        const sizeChanged =
+          prev.deviceSize?.width !== d.size.width ||
+          prev.deviceSize?.height !== d.size.height;
+        const statusChanged =
+          nextTerminalStatus !== null && prev.status !== nextTerminalStatus;
+        if (
+          !sizeChanged &&
+          !statusChanged &&
+          prev.otherScrcpySessions === nextOther
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          deviceSize: sizeChanged ? d.size : prev.deviceSize,
+          otherScrcpySessions: nextOther,
+          ...(statusChanged ? { status: nextTerminalStatus } : {}),
+        };
+      });
     };
 
     type HealthPollResult = {

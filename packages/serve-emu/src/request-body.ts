@@ -75,25 +75,34 @@ export function yieldToMacrotask(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
+const UTF8_FATAL_DECODER = new TextDecoder("utf-8", { fatal: true });
+
 function parseContentLength(request: Request, maxBytes: number): number | null {
   const header = request.headers.get("content-length");
   if (header === null) return null;
 
   const value = header.trim();
-  if (!/^\d+$/.test(value)) {
+  if (value.length === 0) {
     throw new HttpBodyError(
       "invalid-content-length",
       "content-length must be a non-negative integer",
     );
   }
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i);
+    if (c < 48 || c > 57) {
+      throw new HttpBodyError(
+        "invalid-content-length",
+        "content-length must be a non-negative integer",
+      );
+    }
+  }
 
-  const declared = BigInt(value);
-  if (declared > BigInt(maxBytes)) {
+  const declared = value.length <= 15 ? Number(value) : BigInt(value);
+  if (declared > maxBytes) {
     throw bodyTooLargeError(
       maxBytes,
-      declared <= BigInt(Number.MAX_SAFE_INTEGER)
-        ? Number(declared)
-        : undefined,
+      declared <= Number.MAX_SAFE_INTEGER ? Number(declared) : undefined,
     );
   }
   return Number(declared);
@@ -128,14 +137,16 @@ export async function readBodyLimited(
     throw error;
   }
 
-  const signals = Array.from(
-    new Set(
-      [request.signal, externalSignal].filter(
-        (signal): signal is AbortSignal => signal !== undefined,
-      ),
-    ),
-  );
-  const alreadyAborted = signals.find((signal) => signal.aborted);
+  const reqSignal = request.signal;
+  const secondSignal =
+    externalSignal !== undefined && externalSignal !== reqSignal
+      ? externalSignal
+      : undefined;
+  const alreadyAborted = reqSignal?.aborted
+    ? reqSignal
+    : secondSignal?.aborted
+      ? secondSignal
+      : undefined;
   if (alreadyAborted) {
     const error = abortedError(alreadyAborted);
     await cancelUnlockedBody(request.body, error);
@@ -158,21 +169,21 @@ export async function readBodyLimited(
     return cancelPromise;
   };
 
-  const listeners = signals.map((signal) => {
+  const attachAbort = (signal: AbortSignal | undefined) => {
+    if (!signal) return null;
     const onAbort = () => {
       abortFailure ??= abortedError(signal);
       void cancel(abortFailure);
     };
     signal.addEventListener("abort", onAbort, { once: true });
-    return { signal, onAbort };
-  });
-
-  // Cover an abort that raced with listener registration.
-  for (const { signal, onAbort } of listeners) {
     if (signal.aborted) onAbort();
-  }
+    return onAbort;
+  };
+  const onReqAbort = attachAbort(reqSignal);
+  const onSecondAbort = attachAbort(secondSignal);
 
-  let body = new Uint8Array(Math.min(maxBytes, 16 * 1024));
+  let singleChunk: Uint8Array | null = null;
+  let body: Uint8Array | null = null;
   let received = 0;
   let chunksRead = 0;
 
@@ -189,23 +200,41 @@ export async function readBodyLimited(
         throw error;
       }
 
-      const nextReceived = received + next.value.byteLength;
+      const chunk = next.value;
+      const nextReceived = received + chunk.byteLength;
       if (nextReceived > maxBytes) {
         const error = bodyTooLargeError(maxBytes, nextReceived);
         await cancel(error);
         throw error;
       }
-      if (nextReceived > body.byteLength) {
-        const capacity = Math.min(
-          maxBytes,
-          Math.max(nextReceived, Math.max(1024, body.byteLength * 2)),
-        );
-        const grown = new Uint8Array(capacity);
-        grown.set(body.subarray(0, received));
-        body = grown;
+      if (body === null) {
+        if (singleChunk === null) {
+          singleChunk = chunk;
+          received = nextReceived;
+        } else {
+          const capacity = Math.min(
+            maxBytes,
+            Math.max(nextReceived, Math.min(maxBytes, 16 * 1024)),
+          );
+          body = new Uint8Array(capacity);
+          body.set(singleChunk, 0);
+          body.set(chunk, received);
+          singleChunk = null;
+          received = nextReceived;
+        }
+      } else {
+        if (nextReceived > body.byteLength) {
+          const capacity = Math.min(
+            maxBytes,
+            Math.max(nextReceived, Math.max(1024, body.byteLength * 2)),
+          );
+          const grown = new Uint8Array(capacity);
+          grown.set(body.subarray(0, received));
+          body = grown;
+        }
+        body.set(chunk, received);
+        received = nextReceived;
       }
-      body.set(next.value, received);
-      received = nextReceived;
 
       if (chunksRead % REQUEST_BODY_YIELD_INTERVAL === 0) {
         await yieldToMacrotask();
@@ -214,6 +243,7 @@ export async function readBodyLimited(
     }
 
     if (abortFailure) throw abortFailure;
+    if (body === null) return singleChunk ?? new Uint8Array();
     return received === body.byteLength ? body : body.slice(0, received);
   } catch (cause) {
     const error =
@@ -228,9 +258,8 @@ export async function readBodyLimited(
     await cancel(error);
     throw error;
   } finally {
-    for (const { signal, onAbort } of listeners) {
-      signal.removeEventListener("abort", onAbort);
-    }
+    if (reqSignal && onReqAbort) reqSignal.removeEventListener("abort", onReqAbort);
+    if (secondSignal && onSecondAbort) secondSignal.removeEventListener("abort", onSecondAbort);
     reader.releaseLock();
   }
 }
@@ -242,7 +271,7 @@ export async function readJsonLimited(
 ): Promise<unknown> {
   const body = await readBodyLimited(request, maxBytes, externalSignal);
   try {
-    const text = new TextDecoder("utf-8", { fatal: true }).decode(body);
+    const text = UTF8_FATAL_DECODER.decode(body);
     return JSON.parse(text) as unknown;
   } catch (cause) {
     throw new HttpBodyError("invalid-json", "request body is not valid JSON", {

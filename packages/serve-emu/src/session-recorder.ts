@@ -142,6 +142,8 @@ function validateMultiplier(multiplier: number): void {
 
 export class SessionRecorder {
   #events: RecordedEvent[] = [];
+  #eventBytes: number[] = [];
+  #head = 0;
   #retainedBytes = EMPTY_ARRAY_BYTES;
   #droppedEvents = 0;
   #maxEvents: number;
@@ -222,6 +224,8 @@ export class SessionRecorder {
     }
     this.#admissionEpoch++;
     this.#events = [];
+    this.#eventBytes = [];
+    this.#head = 0;
     this.#retainedBytes = EMPTY_ARRAY_BYTES;
     this.#droppedEvents = 0;
     this.#lastEventMs = null;
@@ -255,9 +259,18 @@ export class SessionRecorder {
     return this.snapshot();
   }
 
+  #cloneActiveEvents(): RecordedEvent[] {
+    const count = this.#events.length - this.#head;
+    const out = new Array<RecordedEvent>(count);
+    for (let i = 0; i < count; i++) {
+      out[i] = cloneEvent(this.#events[this.#head + i]!);
+    }
+    return out;
+  }
+
   snapshot(): SessionSnapshot {
     return {
-      events: this.#events.map(cloneEvent),
+      events: this.#cloneActiveEvents(),
       recording: this.#recording,
       replaying: this.#replaying,
       replayStatus: this.#replayStatus,
@@ -269,11 +282,11 @@ export class SessionRecorder {
   }
 
   summary(): SessionSummary {
-    const events = this.#events;
-    const oldest = events[0] ?? null;
-    const newest = events.at(-1) ?? null;
+    const count = this.#events.length - this.#head;
+    const oldest = count > 0 ? this.#events[this.#head]! : null;
+    const newest = count > 0 ? this.#events[this.#events.length - 1]! : null;
     return {
-      eventCount: events.length,
+      eventCount: count,
       retainedBytes: this.#retainedBytes,
       limits: { maxEvents: this.#maxEvents, maxBytes: this.#maxBytes },
       droppedEvents: this.#droppedEvents,
@@ -296,11 +309,23 @@ export class SessionRecorder {
     if (before !== undefined && (!Number.isSafeInteger(before) || before <= 0)) {
       throw new Error("before must be a positive safe integer");
     }
-    const eligible = before === undefined
-      ? this.#events
-      : this.#events.filter((event) => event.id < before);
-    const events = eligible.slice(-limit).map(cloneEvent);
-    const hasMore = eligible.length > events.length;
+    let end = this.#events.length;
+    if (before !== undefined) {
+      let lo = this.#head;
+      let hi = end;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        if (this.#events[mid]!.id < before) lo = mid + 1;
+        else hi = mid;
+      }
+      end = lo;
+    }
+    const start = Math.max(this.#head, end - limit);
+    const events = new Array<RecordedEvent>(end - start);
+    for (let i = start; i < end; i++) {
+      events[i - start] = cloneEvent(this.#events[i]!);
+    }
+    const hasMore = start > this.#head;
     return {
       session: this.summary(),
       events,
@@ -310,7 +335,7 @@ export class SessionRecorder {
   }
 
   export(): SessionExport {
-    return { session: this.summary(), events: this.#events.map(cloneEvent) };
+    return { session: this.summary(), events: this.#cloneActiveEvents() };
   }
 
   startReplay(handlers: ReplayHandlers, multiplier = 1): SessionReplayRun {
@@ -322,22 +347,23 @@ export class SessionRecorder {
         "session replay is already running",
       );
     }
-    if (this.#events.length === 0) {
+    if (this.#events.length - this.#head === 0) {
       throw new SessionReplayValidationError(
         "session has no recorded events",
       );
     }
     validateMultiplier(multiplier);
-    if (
-      !handlers.setPosture &&
-      this.#events.some((event) => event.kind === "posture")
-    ) {
-      throw new SessionReplayValidationError(
-        "posture replay is not supported for this device",
-      );
+    if (!handlers.setPosture) {
+      for (let i = this.#head; i < this.#events.length; i++) {
+        if (this.#events[i]!.kind === "posture") {
+          throw new SessionReplayValidationError(
+            "posture replay is not supported for this device",
+          );
+        }
+      }
     }
 
-    const events = this.#events.map(cloneEvent);
+    const events = this.#cloneActiveEvents();
     const replay: ActiveReplay = {
       id: this.#nextReplayId++,
       controller: new AbortController(),
@@ -486,16 +512,24 @@ export class SessionRecorder {
       return;
     }
     this.#events.push(recorded);
-    this.#retainedBytes += bytes + (this.#events.length > 1 ? 1 : 0);
+    this.#eventBytes.push(bytes);
+    const activeCount = this.#events.length - this.#head;
+    this.#retainedBytes += bytes + (activeCount > 1 ? 1 : 0);
     while (
-      this.#events.length > this.#maxEvents ||
+      this.#events.length - this.#head > this.#maxEvents ||
       this.#retainedBytes > this.#maxBytes
     ) {
-      const removed = this.#events.shift()!;
+      const removedBytes = this.#eventBytes[this.#head]!;
+      this.#events[this.#head] = undefined as unknown as RecordedEvent;
+      this.#head++;
       this.#retainedBytes -=
-        Buffer.byteLength(JSON.stringify(removed), "utf8") +
-        (this.#events.length > 0 ? 1 : 0);
+        removedBytes + (this.#events.length - this.#head > 0 ? 1 : 0);
       this.#droppedEvents++;
+    }
+    if (this.#head >= 64 && this.#head * 2 >= this.#events.length) {
+      this.#events = this.#events.slice(this.#head);
+      this.#eventBytes = this.#eventBytes.slice(this.#head);
+      this.#head = 0;
     }
   }
 }

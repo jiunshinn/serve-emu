@@ -41,6 +41,7 @@ const openScrcpy = async (serial: string): Promise<ScrcpySession> => {
     serial,
     protocol: 4,
     meta: { deviceName: serial, codecId: "h264", width: 64, height: 64 },
+    videoReader: reader,
     proc: new EventEmitter(),
     controlSocket: new EventEmitter(),
     readFrame: () => readFrame(reader, 4),
