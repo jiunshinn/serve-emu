@@ -10,6 +10,7 @@ import {
 import type { LocationPoint } from "../lib/route-map";
 import { useRouteFileLoader } from "../lib/use-route-file-loader";
 import { usePoll } from "../lib/use-poll";
+import { Field } from "./field";
 
 function formatDistance(meters: number): string {
   return meters >= 1000 ? `${(meters / 1000).toFixed(1)} km` : `${Math.round(meters)} m`;
@@ -230,22 +231,8 @@ export function RoutePlaybackPanel({
         </div>
       ) : null}
       <div className="coordinate-grid">
-        <label>
-          km/h
-          <input
-            inputMode="decimal"
-            onChange={(e) => setSpeedKph(e.currentTarget.value)}
-            value={speedKph}
-          />
-        </label>
-        <label>
-          Rate
-          <input
-            inputMode="decimal"
-            onChange={(e) => setMultiplier(e.currentTarget.value)}
-            value={multiplier}
-          />
-        </label>
+        <Field inputMode="decimal" label="km/h" onChange={setSpeedKph} value={speedKph} />
+        <Field inputMode="decimal" label="Rate" onChange={setMultiplier} value={multiplier} />
       </div>
       <label className="toggle-row">
         <input

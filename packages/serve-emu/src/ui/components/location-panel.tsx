@@ -8,6 +8,7 @@ import { apiErrorMessage, apiRequest } from "../lib/api-client";
 import { settledSessionKey, useDeviceSessionSnapshot } from "../lib/device-session-store";
 import { LocationMap } from "./location-map";
 import { RoutePlaybackPanel } from "./route-playback-panel";
+import { Field } from "./field";
 
 const MIN_ZOOM = 2;
 const MAX_ZOOM = 18;
@@ -138,22 +139,8 @@ export function LocationPanel() {
         <button onClick={() => setCenter(draft)}>Center</button>
       </div>
       <div className="coordinate-grid">
-        <label>
-          Lat
-          <input
-            inputMode="decimal"
-            onChange={(e) => setLatText(e.currentTarget.value)}
-            value={latText}
-          />
-        </label>
-        <label>
-          Lng
-          <input
-            inputMode="decimal"
-            onChange={(e) => setLngText(e.currentTarget.value)}
-            value={lngText}
-          />
-        </label>
+        <Field inputMode="decimal" label="Lat" onChange={setLatText} value={latText} />
+        <Field inputMode="decimal" label="Lng" onChange={setLngText} value={lngText} />
       </div>
       <div className="preset-row">
         {PRESETS.map((preset) => (

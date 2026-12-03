@@ -134,6 +134,13 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
     clientEpochRef.current = clientEpoch;
     workerRef.current = worker;
 
+    const displayStatus = () =>
+      serverTerminalStatus ??
+      workerFatalStatus ??
+      (currentLifecycle
+        ? deriveStreamDisplayStatus(currentLifecycle, Date.now())
+        : "connecting");
+
     const onMessage = (e: MessageEvent) => {
       if (cancelled) return;
       const msg = e.data as StreamWorkerEvent;
@@ -196,12 +203,7 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
         let next: StreamState = isNewGeneration
           ? {
               ...prev,
-              status:
-                serverTerminalStatus ??
-                workerFatalStatus ??
-                (currentLifecycle
-                  ? deriveStreamDisplayStatus(currentLifecycle, Date.now())
-                  : "connecting"),
+              status: displayStatus(),
               generation: currentGeneration,
               lastRenderedAt,
               fps: 0,
@@ -222,18 +224,13 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
           next = { ...next, controlError: "Connection unavailable. Input was not sent." };
         } else if (msg.type === "lifecycle" || msg.type === "rendered") {
           if (currentLifecycle) {
-            const status =
-              serverTerminalStatus ??
-              workerFatalStatus ??
-              deriveStreamDisplayStatus(currentLifecycle, Date.now());
+            const status = displayStatus();
             if (next.status !== status) next = { ...next, status };
           }
         } else if (msg.type === "status") {
           const workerStatus =
             msg.status === "streaming" && lastRenderedAt === null
-              ? currentLifecycle
-                ? deriveStreamDisplayStatus(currentLifecycle, Date.now())
-                : "connecting"
+              ? displayStatus()
               : msg.status;
           const status = serverTerminalStatus ?? workerFatalStatus ?? workerStatus;
           if (next.status !== status) next = { ...next, status };
@@ -275,10 +272,7 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
 
     lifecycleTimer = setInterval(() => {
       if (cancelled || !currentLifecycle) return;
-      const status =
-        serverTerminalStatus ??
-        workerFatalStatus ??
-        deriveStreamDisplayStatus(currentLifecycle, Date.now());
+      const status = displayStatus();
       setState((prev) => (prev.status === status ? prev : { ...prev, status }));
     }, 1_000);
 

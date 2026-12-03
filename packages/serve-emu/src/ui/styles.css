@@ -131,7 +131,8 @@ canvas {
 .stream-surface {
   position: relative;
 }
-.ax-overlay {
+.ax-overlay,
+.route-overlay {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -234,7 +235,8 @@ input[type="checkbox"] {
   background: #141419;
   overflow: clip;
 }
-.tool-section-heading {
+.tool-section-heading,
+.panel-error p {
   margin: 0;
 }
 .tool-section-toggle {
@@ -291,20 +293,18 @@ input[type="checkbox"] {
 .tool-section-body > .location-panel > .panel-heading {
   justify-content: flex-end;
 }
-.device-panel {
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.device-sidebar .device-panel {
-  flex: 1;
-}
+.device-panel,
 .location-panel,
 .tool-panel {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+.device-panel {
+  min-height: 0;
+}
+.device-sidebar .device-panel {
+  flex: 1;
 }
 .panel-heading {
   display: flex;
@@ -408,7 +408,8 @@ input[type="checkbox"] {
   pointer-events: none;
 }
 .map-controls,
-.preset-row {
+.preset-row,
+.route-actions {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
@@ -459,11 +460,6 @@ input[type="checkbox"] {
   color: #d8d8de;
   font-size: 13px;
 }
-.route-actions {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-}
 .panel-actions {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -472,7 +468,8 @@ input[type="checkbox"] {
 .app-actions {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
-.ax-actions {
+.ax-actions,
+.network-row {
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .ax-list {
@@ -646,10 +643,6 @@ input[type="checkbox"] {
   overflow-wrap: anywhere;
 }
 
-.panel-error p {
-  margin: 0;
-}
-
 .segmented-row {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -664,9 +657,6 @@ input[type="checkbox"] {
   border-color: #3f7d5c;
   background: #173522;
   color: #f2f2f7;
-}
-.network-row {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .font-scale-row {
   display: grid;
@@ -717,7 +707,8 @@ input[type="checkbox"] {
   grid-template-columns: 72px minmax(0, 1fr);
   gap: 8px;
 }
-.foreground-card dt {
+.foreground-card dt,
+.file-drop small {
   color: #8a8a93;
   font-size: 11px;
 }
@@ -753,10 +744,6 @@ input[type="checkbox"] {
 .file-drop span {
   font-size: 13px;
   font-weight: 600;
-}
-.file-drop small {
-  color: #8a8a93;
-  font-size: 11px;
 }
 .logcat-output {
   box-sizing: border-box;

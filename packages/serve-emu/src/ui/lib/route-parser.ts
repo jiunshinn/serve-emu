@@ -122,28 +122,21 @@ class ParseBudget {
     });
   }
 
-  visit(amount = 1): void | Promise<void> {
+  async checkpoint(): Promise<void> {
     this.throwIfCancelled();
-    if (!Number.isSafeInteger(amount) || amount < 1) return;
-    if (this.complexity > this.limits.maxComplexity - amount) {
+    if (this.complexity >= this.limits.maxComplexity) {
       throw new RouteParseError(
         "complexity-limit",
         `route exceeds the ${this.limits.maxComplexity} item complexity limit`,
       );
     }
-    this.complexity += amount;
-    this.#sinceYield += amount;
+    this.complexity += 1;
+    this.#sinceYield += 1;
     if (this.#sinceYield < this.yieldEvery) return;
     this.#sinceYield = 0;
     this.report();
-    return this.yieldControl().then(() => {
-      this.throwIfCancelled();
-    });
-  }
-
-  async checkpoint(): Promise<void> {
-    const pending = this.visit();
-    if (pending) await pending;
+    await this.yieldControl();
+    this.throwIfCancelled();
   }
 
   checkDepth(depth: number): void {
@@ -191,18 +184,17 @@ function finiteNumber(value: unknown): number | undefined {
 }
 
 function pointFromValues(latitudeValue: unknown, longitudeValue: unknown, altitudeValue?: unknown): RoutePoint {
+  const hasAltitude = altitudeValue !== undefined && altitudeValue !== null && altitudeValue !== "";
   const latitude = finiteNumber(latitudeValue);
   const longitude = finiteNumber(longitudeValue);
-  const altitude = altitudeValue === undefined || altitudeValue === null || altitudeValue === ""
-    ? undefined
-    : finiteNumber(altitudeValue);
+  const altitude = hasAltitude ? finiteNumber(altitudeValue) : undefined;
   if (latitude === undefined || latitude < -90 || latitude > 90) {
     throw new RouteParseError("invalid-route", "waypoint latitude must be between -90 and 90");
   }
   if (longitude === undefined || longitude < -180 || longitude > 180) {
     throw new RouteParseError("invalid-route", "waypoint longitude must be between -180 and 180");
   }
-  if (altitudeValue !== undefined && altitudeValue !== null && altitudeValue !== "" && altitude === undefined) {
+  if (hasAltitude && altitude === undefined) {
     throw new RouteParseError("invalid-route", "waypoint altitude must be finite");
   }
   if (altitude !== undefined && (altitude < -1_000 || altitude > 100_000)) {
@@ -238,6 +230,12 @@ type JsonTask = { kind: "geo" | "coordinates"; value: unknown; depth: number };
 
 async function parseGeoJson(value: unknown, budget: ParseBudget, points: RoutePoint[]): Promise<void> {
   const stack: JsonTask[] = [{ kind: "geo", value, depth: 1 }];
+  const pushReversed = (kind: JsonTask["kind"], items: unknown[], depth: number) => {
+    budget.ensurePending(stack.length, items.length);
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+      stack.push({ kind, value: items[index], depth });
+    }
+  };
   while (stack.length > 0) {
     const task = stack.pop()!;
     budget.checkDepth(task.depth);
@@ -274,10 +272,7 @@ async function parseGeoJson(value: unknown, budget: ParseBudget, points: RoutePo
         if (!Array.isArray(task.value.features)) {
           throw new RouteParseError("invalid-route", "GeoJSON FeatureCollection requires features");
         }
-        budget.ensurePending(stack.length, task.value.features.length);
-        for (let index = task.value.features.length - 1; index >= 0; index -= 1) {
-          stack.push({ kind: "geo", value: task.value.features[index], depth: task.depth + 1 });
-        }
+        pushReversed("geo", task.value.features, task.depth + 1);
         break;
       }
       case "Feature":
@@ -288,10 +283,7 @@ async function parseGeoJson(value: unknown, budget: ParseBudget, points: RoutePo
         if (!Array.isArray(task.value.geometries)) {
           throw new RouteParseError("invalid-route", "GeoJSON GeometryCollection requires geometries");
         }
-        budget.ensurePending(stack.length, task.value.geometries.length);
-        for (let index = task.value.geometries.length - 1; index >= 0; index -= 1) {
-          stack.push({ kind: "geo", value: task.value.geometries[index], depth: task.depth + 1 });
-        }
+        pushReversed("geo", task.value.geometries, task.depth + 1);
         break;
       }
       case "Point":
@@ -369,6 +361,10 @@ function hasNonWhitespace(text: string, start: number, end: number): boolean {
     if (!isWsCode(text.charCodeAt(i))) return true;
   }
   return false;
+}
+
+function concatText(current: string, chunk: string): string {
+  return current.length === 0 ? chunk : current + chunk;
 }
 
 function findTagEnd(text: string, start: number): number {
@@ -535,7 +531,7 @@ async function parseXml(text: string, format: "gpx" | "kml", budget: ParseBudget
     }
     if (open > index) {
       if (captureTag !== null) {
-        captureText = captureText.length === 0 ? text.slice(index, open) : captureText + text.slice(index, open);
+        captureText = concatText(captureText, text.slice(index, open));
       } else if (stack.length === 0 && hasNonWhitespace(text, index, open)) {
         throw new RouteParseError("invalid-xml", "XML text appears outside the root element");
       }
@@ -555,7 +551,7 @@ async function parseXml(text: string, format: "gpx" | "kml", budget: ParseBudget
         if (end < 0) throw new RouteParseError("invalid-xml", "XML CDATA is not closed");
         await budget.checkpoint();
         if (captureTag !== null) {
-          captureText = captureText.length === 0 ? text.slice(open + 9, end) : captureText + text.slice(open + 9, end);
+          captureText = concatText(captureText, text.slice(open + 9, end));
         } else if (stack.length === 0 && hasNonWhitespace(text, open + 9, end)) {
           throw new RouteParseError("invalid-xml", "XML text appears outside the root element");
         }
@@ -597,10 +593,7 @@ async function parseXml(text: string, format: "gpx" | "kml", budget: ParseBudget
       }
       if (format === "gpx" && captureTag === "ele" && closeLocal === "ele") {
         if (!activeGpxPoint) throw new RouteParseError("invalid-xml", "GPX elevation has no waypoint");
-        activeGpxPoint.elevation =
-          activeGpxPoint.elevation.length === 0
-            ? captureText
-            : activeGpxPoint.elevation + captureText;
+        activeGpxPoint.elevation = concatText(activeGpxPoint.elevation, captureText);
         captureTag = null;
         captureText = "";
       } else if (

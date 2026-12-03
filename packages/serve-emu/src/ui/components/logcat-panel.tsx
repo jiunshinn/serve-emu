@@ -6,6 +6,7 @@ import {
   LogcatRingBuffer,
   type LogcatEntry,
 } from "../lib/logcat-buffer";
+import { Field } from "./field";
 
 type LogcatBatch = {
   lines?: unknown;
@@ -185,22 +186,8 @@ export function LogcatPanel() {
         </div>
       </div>
       <div className="coordinate-grid">
-        <label>
-          Package
-          <input
-            onChange={(e) => setPackageName(e.currentTarget.value)}
-            placeholder="com.example.app"
-            value={packageName}
-          />
-        </label>
-        <label>
-          Search
-          <input
-            onChange={(e) => setSearch(e.currentTarget.value)}
-            placeholder="error"
-            value={search}
-          />
-        </label>
+        <Field label="Package" onChange={setPackageName} placeholder="com.example.app" value={packageName} />
+        <Field label="Search" onChange={setSearch} placeholder="error" value={search} />
       </div>
       <div className="panel-actions">
         <button onClick={connect}>{enabled ? "Apply" : "Start"}</button>

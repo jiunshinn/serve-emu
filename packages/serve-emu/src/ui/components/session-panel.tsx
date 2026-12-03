@@ -7,6 +7,7 @@ import type {
 import { apiErrorMessage, apiRequest } from "../lib/api-client";
 import { useDeviceSessionSnapshot } from "../lib/device-session-store";
 import { usePoll } from "../lib/use-poll";
+import { Field } from "./field";
 
 const RECENT_EVENT_LIMIT = 6;
 const POLL_INTERVAL_MS = 1_000;
@@ -19,10 +20,6 @@ function labelForEvent(event: SessionEvent): string {
   const lat = event.location.latitude.toFixed(5);
   const lng = event.location.longitude.toFixed(5);
   return `location ${lat}, ${lng}`;
-}
-
-function errorMessage(error: unknown, fallback: string): string {
-  return apiErrorMessage(error) || fallback;
 }
 
 export function SessionPanel() {
@@ -106,7 +103,7 @@ export function SessionPanel() {
       setStatus(successStatus);
     } catch (error) {
       if (mountedRef.current && generation === actionGenerationRef.current) {
-        setStatus(errorMessage(error, failureStatus));
+        setStatus(apiErrorMessage(error) || failureStatus);
       }
     } finally {
       if (generation === actionGenerationRef.current) {
@@ -160,7 +157,7 @@ export function SessionPanel() {
       );
       if (mountedRef.current) setStatus("Copied");
     } catch (error) {
-      if (mountedRef.current) setStatus(errorMessage(error, "Copy failed"));
+      if (mountedRef.current) setStatus(apiErrorMessage(error) || "Copy failed");
     }
   };
 
@@ -175,14 +172,7 @@ export function SessionPanel() {
         </div>
       </div>
       <div className="coordinate-grid">
-        <label>
-          Rate
-          <input
-            inputMode="decimal"
-            onChange={(event) => setMultiplier(event.currentTarget.value)}
-            value={multiplier}
-          />
-        </label>
+        <Field inputMode="decimal" label="Rate" onChange={setMultiplier} value={multiplier} />
         <label>
           Mode
           <input readOnly value={session?.recording ? "Recording" : "Paused"} />

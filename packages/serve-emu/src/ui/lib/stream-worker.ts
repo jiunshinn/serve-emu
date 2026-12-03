@@ -140,11 +140,7 @@ const postStats = (includeLifecycleSnapshot = true) => {
     recoveries: recoveryCount,
     clockUncertaintyMs: clockSync.estimate(epochNowMs())?.uncertaintyMs ?? null,
   };
-  renderedSinceTick = 0;
-  transitSumMs = 0;
-  transitCount = 0;
-  e2eSumMs = 0;
-  e2eCount = 0;
+  resetTickCounters();
   postDerivedStatus();
   if (includeLifecycleSnapshot) postLifecycle();
   postEvent({ type: "stats", generation, stats });
@@ -155,6 +151,14 @@ const cancelRender = () => {
     cancelFrame(renderHandle);
     renderHandle = 0;
   }
+};
+
+const resetTickCounters = () => {
+  renderedSinceTick = 0;
+  transitSumMs = 0;
+  transitCount = 0;
+  e2eSumMs = 0;
+  e2eCount = 0;
 };
 
 const closeDecoderInstance = () => {
@@ -177,11 +181,7 @@ const resetSessionResources = () => {
   lastDecoderRecoveryAt = Number.NEGATIVE_INFINITY;
   lastKeyframeRequestAt = Number.NEGATIVE_INFINITY;
   droppingUntilKeyframe = false;
-  renderedSinceTick = 0;
-  transitSumMs = 0;
-  transitCount = 0;
-  e2eSumMs = 0;
-  e2eCount = 0;
+  resetTickCounters();
   controlDropNotifiedGeneration = null;
 };
 

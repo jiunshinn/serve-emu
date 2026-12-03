@@ -3,6 +3,7 @@ import type { AppActionResponse, ForegroundApp } from "../../shared/api-contract
 import { apiErrorMessage, apiRequest } from "../lib/api-client";
 import { useDeviceSessionSnapshot } from "../lib/device-session-store";
 import { usePoll } from "../lib/use-poll";
+import { Field } from "./field";
 
 function isApk(file: File): boolean {
   return file.name.toLowerCase().endsWith(".apk") || file.type === "application/vnd.android.package-archive";
@@ -159,22 +160,8 @@ export function AppManagementPanel() {
       <button className="primary-action" onClick={() => void install()}>
         Upload Selected File
       </button>
-      <label className="stacked-field">
-        Package
-        <input
-          onChange={(e) => setPackageName(e.currentTarget.value)}
-          placeholder="com.example.app"
-          value={packageName}
-        />
-      </label>
-      <label className="stacked-field">
-        Activity
-        <input
-          onChange={(e) => setActivity(e.currentTarget.value)}
-          placeholder=".MainActivity"
-          value={activity}
-        />
-      </label>
+      <Field className="stacked-field" label="Package" onChange={setPackageName} placeholder="com.example.app" value={packageName} />
+      <Field className="stacked-field" label="Activity" onChange={setActivity} placeholder=".MainActivity" value={activity} />
       <div className="panel-actions app-actions">
         <button
           onClick={() =>
@@ -207,14 +194,7 @@ export function AppManagementPanel() {
           Stop
         </button>
       </div>
-      <label className="stacked-field">
-        Permission
-        <input
-          onChange={(e) => setPermission(e.currentTarget.value)}
-          placeholder="android.permission.POST_NOTIFICATIONS"
-          value={permission}
-        />
-      </label>
+      <Field className="stacked-field" label="Permission" onChange={setPermission} placeholder="android.permission.POST_NOTIFICATIONS" value={permission} />
       <button
         onClick={() =>
           void run("Granting", () =>
