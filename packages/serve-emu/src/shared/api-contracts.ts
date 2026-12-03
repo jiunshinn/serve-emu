@@ -1,4 +1,4 @@
-import type { AvdCatalog, AvdProfile, AvdSystemImage } from "./avd-contracts";
+import type { AvdCatalog } from "./avd-contracts";
 import { FOLD_POSTURES, type FoldPosture, type FoldableState } from "./foldable-contracts";
 import { parseGesture, type Gesture } from "./control-contracts";
 
@@ -356,6 +356,19 @@ function array<T>(parse: Parser<T>): Parser<T[]> {
   };
 }
 
+/** Parses a value under a fixed name; the hand-written baseline parsers each had their own root. */
+function named<T>(parse: Parser<T>, name: string): (value: unknown) => T {
+  return (value) => parse(value, name);
+}
+
+/** Parses an array whose entries are named `entry[i]`; `message` overrides the array error. */
+function entries<T>(entry: string, parse: Parser<T>, message?: string): Parser<T[]> {
+  return (value, name) => {
+    if (!Array.isArray(value)) fail(message ?? `${name} must be an array`);
+    return value.map((item, index) => parse(item, `${entry}[${index}]`));
+  };
+}
+
 function enumOf<const Values extends readonly string[]>(
   values: Values,
 ): Parser<Values[number]> {
@@ -363,9 +376,13 @@ function enumOf<const Values extends readonly string[]>(
 }
 
 /** Builds an object field by field, omitting fields whose parser returned undefined. */
-function obj<const Spec extends Schema>(spec: Spec): Parser<InferSchema<Spec>> {
+function obj<const Spec extends Schema>(
+  spec: Spec,
+  pre?: (item: Record<string, unknown>, name: string) => void,
+): Parser<InferSchema<Spec>> {
   return (value, name) => {
     const item = record(value, name);
+    pre?.(item, name);
     const result: Record<string, unknown> = {};
     for (const key of Object.keys(spec)) {
       const parsed = spec[key]!(item[key], `${name}.${key}`);
@@ -379,10 +396,12 @@ function obj<const Spec extends Schema>(spec: Spec): Parser<InferSchema<Spec>> {
 function okObj<const Spec extends Schema>(
   name: string,
   spec: Spec,
+  pre?: (root: Record<string, unknown>) => void,
 ): (value: unknown) => ApiSuccess<InferSchema<Spec>> {
   return (value) => {
     const root = record(value, name);
     if (root.ok !== true) fail(`${name}.ok must be true`);
+    pre?.(root);
     const result: Record<string, unknown> = { ok: true };
     for (const key of Object.keys(spec)) {
       const parsed = spec[key]!(root[key], `${name}.${key}`);
@@ -452,14 +471,14 @@ const gridDeviceSchema = obj({
 export type GridDevice = ReturnType<typeof gridDeviceSchema>;
 
 const deviceGridSchema = okObj("device grid response", {
-  devices: array(gridDeviceSchema),
+  devices: entries("devices", gridDeviceSchema),
   currentSerial: string,
   sessionStatus,
 });
 export type DeviceGridResponse = ReturnType<typeof deviceGridSchema>;
 
 const deviceListSchema = okObj("device list response", {
-  devices: array(obj({ serial: string, state: string, current: boolean })),
+  devices: entries("devices", obj({ serial: string, state: string, current: boolean })),
   currentSerial: string,
 });
 export type DeviceListResponse = ReturnType<typeof deviceListSchema>;
@@ -492,8 +511,13 @@ export type AvdStartResponse = ReturnType<typeof avdStartSchema>;
 const avdStopSchema = okObj("AVD stop response", { serial: string });
 export type AvdStopResponse = ReturnType<typeof avdStopSchema>;
 
+const webcamSchema = obj({ name: string, device: string });
+
 const webcamsSchema = okObj("webcams response", {
-  webcams: array(obj({ name: string, device: string })),
+  webcams: (value) => {
+    if (!Array.isArray(value)) fail("webcams must be an array");
+    return value.map((webcam) => webcamSchema(webcam, "webcam"));
+  },
 });
 export type WebcamsResponse = ReturnType<typeof webcamsSchema>;
 
@@ -510,8 +534,8 @@ const cameraMode: Parser<string | null> = (value, name) => {
 };
 
 const cameraSchema = okObj("camera response", {
-  back: cameraMode,
-  front: cameraMode,
+  back: named(cameraMode, "camera.back"),
+  front: named(cameraMode, "camera.front"),
 });
 export type CameraResponse = ReturnType<typeof cameraSchema>;
 
@@ -532,23 +556,28 @@ const backOrFront: Parser<"back" | "front"> = (value) => {
 
 const cameraImageSchema = okObj("camera image response", {
   camera: backOrFront,
-  width: positive(4096),
-  height: positive(4096),
-  bytes: positive(8 * 1024 * 1024),
+  width: named(positive(4096), "width"),
+  height: named(positive(4096), "height"),
+  bytes: named(positive(8 * 1024 * 1024), "bytes"),
   restartedApp: opt(string),
 });
 export type CameraImageResponse = ReturnType<typeof cameraImageSchema>;
 
-const orientationStatusSchema = obj({
-  mode: enumOf(["free", "lock", "unknown"]),
-  rotation: nullableNumber,
-  orientation: enumOf(["auto", "portrait", "landscape", "unknown"]),
-  raw: string,
-});
+const orientationStatusSchema = obj(
+  {
+    mode: enumOf(["free", "lock", "unknown"]),
+    rotation: nullableNumber,
+    orientation: enumOf(["auto", "portrait", "landscape", "unknown"]),
+    raw: string,
+  },
+  (item, name) => {
+    nullableNumber(item.rotation, `${name}.rotation`);
+  },
+);
 export type OrientationStatus = ReturnType<typeof orientationStatusSchema>;
 
 const orientationSchema = okObj("orientation response", {
-  orientation: orientationStatusSchema,
+  orientation: named(orientationStatusSchema, "orientation"),
 });
 export type OrientationResponse = ReturnType<typeof orientationSchema>;
 
@@ -559,7 +588,7 @@ const nightModeStatusSchema = obj({
 export type NightModeStatus = ReturnType<typeof nightModeStatusSchema>;
 
 const nightModeSchema = okObj("night mode response", {
-  nightMode: nightModeStatusSchema,
+  nightMode: named(nightModeStatusSchema, "nightMode"),
 });
 export type NightModeResponse = ReturnType<typeof nightModeSchema>;
 
@@ -567,20 +596,25 @@ const fontScaleStatusSchema = obj({ scale: number, raw: string });
 export type FontScaleStatus = ReturnType<typeof fontScaleStatusSchema>;
 
 const fontScaleSchema = okObj("font scale response", {
-  fontScale: fontScaleStatusSchema,
+  fontScale: named(fontScaleStatusSchema, "fontScale"),
 });
 export type FontScaleResponse = ReturnType<typeof fontScaleSchema>;
 
-const networkStatusSchema = obj({
-  enabled: nullableBoolean,
-  wifi: enumOf(["enabled", "disabled", "unknown"]),
-  mobileData: enumOf(["enabled", "disabled", "unknown"]),
-  raw: obj({ wifi: string, mobileData: string }),
-});
+const networkStatusSchema = obj(
+  {
+    enabled: nullableBoolean,
+    wifi: enumOf(["enabled", "disabled", "unknown"]),
+    mobileData: enumOf(["enabled", "disabled", "unknown"]),
+    raw: obj({ wifi: string, mobileData: string }),
+  },
+  (item, name) => {
+    record(item.raw, `${name}.raw`);
+  },
+);
 export type NetworkStatus = ReturnType<typeof networkStatusSchema>;
 
 const networkSchema = okObj("network response", {
-  network: networkStatusSchema,
+  network: named(networkStatusSchema, "network"),
 });
 export type NetworkResponse = ReturnType<typeof networkSchema>;
 
@@ -596,32 +630,37 @@ const foregroundAppSchema = obj({
 export type ForegroundApp = ReturnType<typeof foregroundAppSchema>;
 
 const foregroundSchema = okObj("foreground response", {
-  app: foregroundAppSchema,
+  app: named(foregroundAppSchema, "foreground app"),
 });
 export type ForegroundResponse = ReturnType<typeof foregroundSchema>;
 
-const accessibilityNodeSchema = obj({
-  id: string,
-  text: string,
-  contentDescription: string,
-  resourceId: string,
-  className: string,
-  packageName: string,
-  clickable: boolean,
-  enabled: boolean,
-  bounds: obj({ left: number, top: number, right: number, bottom: number }),
-});
+const accessibilityNodeSchema = obj(
+  {
+    id: string,
+    text: string,
+    contentDescription: string,
+    resourceId: string,
+    className: string,
+    packageName: string,
+    clickable: boolean,
+    enabled: boolean,
+    bounds: obj({ left: number, top: number, right: number, bottom: number }),
+  },
+  (item, name) => {
+    record(item.bounds, `${name}.bounds`);
+  },
+);
 export type AccessibilityNode = ReturnType<typeof accessibilityNodeSchema>;
 export type AccessibilityBounds = AccessibilityNode["bounds"];
 
 const accessibilitySnapshotSchema = okObj("accessibility snapshot", {
-  nodes: array(accessibilityNodeSchema),
+  nodes: entries("nodes", accessibilityNodeSchema),
   capturedAt: string,
 });
 export type AccessibilitySnapshot = ReturnType<typeof accessibilitySnapshotSchema>;
 
 const accessibilityTapSchema = okObj("accessibility tap response", {
-  node: accessibilityNodeSchema,
+  node: named(accessibilityNodeSchema, "accessibility node"),
   capturedAt: string,
 });
 export type AccessibilityTapResponse = ReturnType<typeof accessibilityTapSchema>;
@@ -647,12 +686,12 @@ function parseAppliedGeoFix(value: unknown, name = "location"): AppliedGeoFix {
 const locationSchema = obj({
   serial: string,
   emulator: boolean,
-  location: nullable(parseAppliedGeoFix),
+  location: nullable(named(parseAppliedGeoFix, "location")),
 });
 export type LocationResponse = ReturnType<typeof locationSchema>;
 
 const locationUpdateSchema = okObj("location update response", {
-  location: parseAppliedGeoFix,
+  location: named(parseAppliedGeoFix, "location"),
 });
 export type LocationUpdateResponse = ReturnType<typeof locationUpdateSchema>;
 
@@ -675,7 +714,7 @@ const routeSnapshotSchema = obj({
 export type RoutePlaybackSnapshot = ReturnType<typeof routeSnapshotSchema>;
 
 const routeMutationSchema = okObj("route mutation response", {
-  route: routeSnapshotSchema,
+  route: named(routeSnapshotSchema, "route snapshot"),
 });
 export type RouteMutationResponse = ReturnType<typeof routeMutationSchema>;
 
@@ -699,10 +738,8 @@ function parseSessionEvent(value: unknown, name: string): SessionEvent {
   return fail(`${name}.kind is invalid`);
 }
 
-const parseSessionEvents: Parser<SessionEvent[]> = array(parseSessionEvent);
-
 const sessionSnapshotSchema = obj({
-  events: parseSessionEvents,
+  events: entries("session.events", parseSessionEvent),
   recording: boolean,
   replaying: boolean,
   replayStatus: enumOf(["idle", "running", "completed", "cancelled", "error"]),
@@ -713,44 +750,49 @@ const sessionSnapshotSchema = obj({
 });
 export type SessionSnapshot = ReturnType<typeof sessionSnapshotSchema>;
 
-const sessionSummarySchema = obj({
-  eventCount: number,
-  retainedBytes: number,
-  limits: obj({ maxEvents: number, maxBytes: number }),
-  droppedEvents: number,
-  oldestEventId: nullableNumber,
-  newestEventId: nullableNumber,
-  oldestEventAt: nullableString,
-  newestEventAt: nullableString,
-  recording: boolean,
-  replaying: boolean,
-  replayStartedAt: nullableString,
-  replayCompletedAt: nullableString,
-  lastError: nullableString,
-});
+const sessionSummarySchema = obj(
+  {
+    eventCount: number,
+    retainedBytes: number,
+    limits: obj({ maxEvents: number, maxBytes: number }),
+    droppedEvents: number,
+    oldestEventId: nullableNumber,
+    newestEventId: nullableNumber,
+    oldestEventAt: nullableString,
+    newestEventAt: nullableString,
+    recording: boolean,
+    replaying: boolean,
+    replayStartedAt: nullableString,
+    replayCompletedAt: nullableString,
+    lastError: nullableString,
+  },
+  (item, name) => {
+    record(item.limits, `${name}.limits`);
+  },
+);
 export type SessionSummary = ReturnType<typeof sessionSummarySchema>;
 
 const sessionPageSchema = obj({
-  session: sessionSummarySchema,
-  events: parseSessionEvents,
+  session: named(sessionSummarySchema, "session page.session"),
+  events: entries("session.events", parseSessionEvent),
   nextBefore: nullableNumber,
   hasMore: boolean,
 });
 export type SessionPage = ReturnType<typeof sessionPageSchema>;
 
 const sessionExportSchema = obj({
-  session: sessionSummarySchema,
-  events: parseSessionEvents,
+  session: named(sessionSummarySchema, "session export.session"),
+  events: entries("session.events", parseSessionEvent),
 });
 export type SessionExport = ReturnType<typeof sessionExportSchema>;
 
 const sessionMutationSchema = okObj("session mutation response", {
-  session: sessionSnapshotSchema,
+  session: named(sessionSnapshotSchema, "session snapshot"),
 });
 export type SessionMutationResponse = ReturnType<typeof sessionMutationSchema>;
 
 const sessionClearSchema = okObj("session clear response", {
-  session: sessionSummarySchema,
+  session: named(sessionSummarySchema, "session clear response.session"),
 });
 export type SessionClearResponse = ReturnType<typeof sessionClearSchema>;
 
@@ -831,13 +873,18 @@ function parseScreenshotResponse(value: unknown): ScreenshotBase64Response | Bin
 
 const frameIntervalSchema = obj({ p50: number, p95: number, max: number });
 
-const frameStatsBodySchema = obj({
-  windowFrames: number,
-  intervalMs: nullable(frameIntervalSchema),
-  avgKeyFrameBytes: nullableNumber,
-  avgDeltaFrameBytes: nullableNumber,
-  keyFramesInWindow: number,
-});
+const frameStatsBodySchema = obj(
+  {
+    windowFrames: number,
+    intervalMs: nullable(frameIntervalSchema),
+    avgKeyFrameBytes: nullableNumber,
+    avgDeltaFrameBytes: nullableNumber,
+    keyFramesInWindow: number,
+  },
+  (item, name) => {
+    if (item.intervalMs !== null) record(item.intervalMs, `${name}.intervalMs`);
+  },
+);
 export type FrameStatsSummary = ReturnType<typeof frameStatsBodySchema>;
 
 function parseFrameStatsSummary(
@@ -899,8 +946,8 @@ const healthSchema = obj({
   videoResetsLastMinute: number,
   contention: nullable(obj({ otherScrcpySessions: number, checkedAt: string })),
   location: nullable(parseAppliedGeoFix),
-  route: routeSnapshotSchema,
-  session: sessionSummarySchema,
+  route: named(routeSnapshotSchema, "route snapshot"),
+  session: named(sessionSummarySchema, "health response.session"),
   clientsDetail: array(healthClientSchema),
   startedAt: string,
   stoppedAt: nullableString,
@@ -912,9 +959,6 @@ const healthSchema = obj({
 });
 export type HealthResponse = ReturnType<typeof healthSchema>;
 
-const named = <T>(parse: (value: unknown, name: string) => T, name: string) =>
-  (value: unknown) => parse(value, name);
-
 export const parseApiInfoResponse = named(apiInfoSchema, "API info response");
 export const parseDeviceGridResponse = deviceGridSchema;
 export const parseDeviceListResponse = deviceListSchema;
@@ -925,20 +969,33 @@ export const parseOrientationResponse = orientationSchema;
 export const parseNightModeResponse = nightModeSchema;
 
 const foldableSchema = okObj("foldable response", {
-  foldable: obj({
-    supported: boolean,
-    posture: enumOf([...FOLD_POSTURES, "unknown"]),
-    reason: opt(string),
-    displayChanged: opt(boolean),
-  }),
+  foldable: named(
+    obj({
+      supported: boolean,
+      posture: enumOf([...FOLD_POSTURES, "unknown"]),
+      reason: opt(string),
+      displayChanged: opt(boolean),
+    }),
+    "foldable",
+  ),
 });
 
-const avdCatalogSchema = okObj("avd catalog response", {
-  profiles: array(obj({ id: string, name: string, manufacturer: string, foldable: boolean })),
-  images: array(obj({ id: string, name: string, abi: string })),
-});
+const avdProfileSchema = obj({ id: string, name: string, manufacturer: string, foldable: boolean });
+const avdImageSchema = obj({ id: string, name: string, abi: string });
 
-const avdCreateSchema = okObj("avd create response", { avd: string });
+const avdCatalogSchema = okObj(
+  "avd catalog response",
+  {
+    profiles: entries("profiles", avdProfileSchema, "profiles must be an array"),
+    images: entries("images", avdImageSchema, "images must be an array"),
+  },
+  (root) => {
+    if (!Array.isArray(root.profiles)) fail("profiles must be an array");
+    if (!Array.isArray(root.images)) fail("images must be an array");
+  },
+);
+
+const avdCreateSchema = okObj("avd create response", { avd: named(string, "avd") });
 
 export const parseFontScaleResponse = fontScaleSchema;
 export const parseNetworkResponse = networkSchema;
