@@ -10,7 +10,7 @@ const log = (line: string, at = ""): LogcatEntry => ({ line, at });
 
 describe("LogcatRingBuffer", () => {
   test("drops the oldest lines when the line limit is reached", () => {
-    const buffer = new LogcatRingBuffer({ maxLines: 3, maxBytes: 1_024 });
+    const buffer = new LogcatRingBuffer(3, 1_024);
 
     expect(buffer.append([log("one"), log("two"), log("three"), log("four")])).toEqual({
       appended: 4,
@@ -26,7 +26,7 @@ describe("LogcatRingBuffer", () => {
   });
 
   test("enforces the UTF-8 byte limit while retaining the newest lines", () => {
-    const buffer = new LogcatRingBuffer({ maxLines: 10, maxBytes: 6 });
+    const buffer = new LogcatRingBuffer(10, 6);
 
     buffer.append([log("éé"), log("a")]);
     expect(buffer.snapshot().text).toBe("éé\na");
@@ -42,7 +42,7 @@ describe("LogcatRingBuffer", () => {
   });
 
   test("drops an oversized line without evicting buffered content", () => {
-    const buffer = new LogcatRingBuffer({ maxLines: 4, maxBytes: 5 });
+    const buffer = new LogcatRingBuffer(4, 5);
     buffer.append([log("ok")]);
 
     expect(buffer.append([log("123456")])).toEqual({ appended: 0, dropped: 1 });
@@ -54,7 +54,7 @@ describe("LogcatRingBuffer", () => {
   });
 
   test("reuses cached snapshots and clear retains the lifetime drop count", () => {
-    const buffer = new LogcatRingBuffer({ maxLines: 1, maxBytes: 10 });
+    const buffer = new LogcatRingBuffer(1, 10);
     buffer.append([log("old"), log("new")]);
     const first = buffer.snapshot();
 
@@ -89,8 +89,8 @@ describe("LogcatRingBuffer", () => {
   });
 
   test("rejects invalid limits", () => {
-    expect(() => new LogcatRingBuffer({ maxLines: 0 })).toThrow(RangeError);
-    expect(() => new LogcatRingBuffer({ maxBytes: 1.5 })).toThrow(RangeError);
+    expect(() => new LogcatRingBuffer(0)).toThrow(RangeError);
+    expect(() => new LogcatRingBuffer(undefined, 1.5)).toThrow(RangeError);
   });
 });
 

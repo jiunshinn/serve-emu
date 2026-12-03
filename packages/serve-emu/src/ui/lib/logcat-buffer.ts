@@ -5,11 +5,6 @@ const NEWLINE_BYTES = 1;
 
 const utf8Encoder = new TextEncoder();
 
-export type LogcatBufferOptions = {
-  maxLines?: number;
-  maxBytes?: number;
-};
-
 export type LogcatEntry = Readonly<{
   line: string;
   at: string;
@@ -51,25 +46,12 @@ export class LogcatRingBuffer {
   #dropped = 0;
   #cachedSnapshot: LogcatBufferSnapshot | null = null;
 
-  constructor();
-  constructor(maxLines: number, maxBytes?: number);
-  constructor(options: LogcatBufferOptions);
   constructor(
-    optionsOrMaxLines: LogcatBufferOptions | number = {},
-    positionalMaxBytes = DEFAULT_LOGCAT_MAX_BYTES,
+    maxLines = DEFAULT_LOGCAT_MAX_LINES,
+    maxBytes = DEFAULT_LOGCAT_MAX_BYTES,
   ) {
-    const options =
-      typeof optionsOrMaxLines === "number"
-        ? { maxLines: optionsOrMaxLines, maxBytes: positionalMaxBytes }
-        : optionsOrMaxLines;
-    this.maxLines = positiveInteger(
-      options.maxLines ?? DEFAULT_LOGCAT_MAX_LINES,
-      "maxLines",
-    );
-    this.maxBytes = positiveInteger(
-      options.maxBytes ?? DEFAULT_LOGCAT_MAX_BYTES,
-      "maxBytes",
-    );
+    this.maxLines = positiveInteger(maxLines, "maxLines");
+    this.maxBytes = positiveInteger(maxBytes, "maxBytes");
     this.#values = new Array(this.maxLines);
     this.#entryBytes = new Uint32Array(this.maxLines);
   }
