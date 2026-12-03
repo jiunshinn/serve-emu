@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { access, readFile } from "node:fs/promises";
 import { AppManagementError } from "../src/app-management.ts";
 import { MAX_CAMERA_IMAGE_BYTES } from "../src/camera-images.ts";
@@ -12,6 +12,7 @@ import {
   type Harness,
   type HarnessOptions,
 } from "./helpers/server-harness.ts";
+import { withConsoleSpy } from "./helpers/console.ts";
 
 /** Fake adb lists both devices; the server starts on device-old. */
 const DEVICES: HarnessOptions = { serials: ["device-old", "device-new"] };
@@ -535,8 +536,7 @@ describe("server request and upload limits", () => {
       },
     });
 
-    const errorLog = spyOn(console, "error").mockImplementation(() => {});
-    try {
+    await withConsoleSpy("error", async (errorLog) => {
       const failed = await install(harness);
       const timedOut = await install(harness);
 
@@ -570,9 +570,7 @@ describe("server request and upload limits", () => {
         "[api] POST /api/apps/install -> 504 adb install timed out:",
       );
       expect((errorLog.mock.calls[0]?.[1] as Error).message).toBe(adbOutput);
-    } finally {
-      errorLog.mockRestore();
-    }
+    });
   });
 
   test("async stop waits for active upload cleanup", async () => {

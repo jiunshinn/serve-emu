@@ -12,6 +12,7 @@ import {
   type ScrcpyTimeouts,
 } from "../src/scrcpy.ts";
 import { deferred, type Deferred } from "./helpers/deferred.ts";
+import { withConsoleSpy } from "./helpers/console.ts";
 
 const SERIAL = "device-test-serial";
 const JAR_CACHE_HIT_MARKER = "__SERVE_EMU_JAR_CACHE_HIT__";
@@ -1037,8 +1038,7 @@ describe("waiting for the device to boot", () => {
   const BOOT_PROBE = "adb:shell getprop sys.boot_completed";
 
   test("starts scrcpy only after the device reports sys.boot_completed=1", async () => {
-    const log = spyOn(console, "log").mockImplementation(() => {});
-    try {
+    await withConsoleSpy("log", async (log) => {
       const harness = createHarness({
         bootResults: [ok(""), failed("error: closed"), ok("0\n")],
       });
@@ -1053,26 +1053,21 @@ describe("waiting for the device to boot", () => {
         [`[scrcpy] ${SERIAL} is still booting; waiting to start scrcpy`],
       ]);
       await session.close();
-    } finally {
-      log.mockRestore();
-    }
+    });
   });
 
   test.each<[string, HarnessOptions, number, number]>([
     ["a booted device starts without waiting or logging", {}, 1, 0],
     ["a probe that hangs past its deadline is tried again", { bootResults: ["hang"] }, 2, 1],
   ])("%s", async (_, options, probes, logs) => {
-    const log = spyOn(console, "log").mockImplementation(() => {});
-    try {
+    await withConsoleSpy("log", async (log) => {
       const harness = createHarness(options);
       if (options.bootResults) harness.deps.timeouts!.bootPollMs = 1;
       await (await startWith(harness)).close();
       expect(harness.state.events.filter((event) => event === BOOT_PROBE)).toHaveLength(probes);
       expect(harness.state.spawnCalls).toHaveLength(1);
       expect(log).toHaveBeenCalledTimes(logs);
-    } finally {
-      log.mockRestore();
-    }
+    });
   });
 
   test("a device that never finishes booting times out before the jar is pushed", async () => {

@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { InvalidTokenError, TOKEN_CHARACTERS } from "../src/access-policy.ts";
 // Importing must not parse the test runner's argv or start a server.
 import { parseCliArgs, runCli } from "../src/cli.ts";
+import { withConsoleSpy } from "./helpers/console.ts";
 
 const CLI = join(import.meta.dir, "..", "src", "cli.ts");
 
@@ -35,16 +36,13 @@ describe("cli", () => {
   });
 
   test("documents the allowed token characters in --help", async () => {
-    const log = spyOn(console, "log").mockImplementation(() => {});
-    try {
+    await withConsoleSpy("log", async (log) => {
       await runCli(["--help"]);
       expect(log).toHaveBeenCalledTimes(1);
       const help = String(log.mock.calls[0]![0]);
       expect(help).toContain("--token <secret>");
       expect(help).toContain(`Allowed characters: ${TOKEN_CHARACTERS}.`);
-    } finally {
-      log.mockRestore();
-    }
+    });
   });
 
   test("rejects an unsupported token before touching a device", async () => {

@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +19,7 @@ import {
   waitFor,
   type FakeWebSocket,
 } from "./helpers/server-harness.ts";
+import { withConsoleSpy } from "./helpers/console.ts";
 
 describe("server request gates", () => {
   test("accepts bearer, cookie, and query credentials with explicit precedence", async () => {
@@ -148,8 +149,7 @@ describe("server request gates", () => {
 
   test("rejects DNS-rebound host names before routing when auth is off", async () => {
     const harness = await createHarness();
-    const warn = spyOn(console, "warn").mockImplementation(() => {});
-    try {
+    await withConsoleSpy("warn", async (warn) => {
       // A rebound page is same-origin with itself, so Origin matches Host.
       const rebound = { host: "evil.example:33040", origin: "http://evil.example:33040" };
       const mutation = await json(harness, "/api/tap", {
@@ -168,9 +168,7 @@ describe("server request gates", () => {
       expect(harness.server.upgrades).toHaveLength(0);
       expect(warn).toHaveBeenCalledTimes(1);
       expect(String(warn.mock.calls[0]?.[0])).toContain("evil.example:33040");
-    } finally {
-      warn.mockRestore();
-    }
+    });
 
     // The Vite dev proxy keeps its own Host and Origin (changeOrigin: false).
     const viteProxy = await json(harness, "/api/tap", {
@@ -189,12 +187,9 @@ describe("server request gates", () => {
   test("serves configured host names and leaves rebinding to the token when set", async () => {
     const configured = await createHarness({ host: "0.0.0.0", allowedHosts: ["DevBox.lan"] });
     expect((await call(configured, "/api", { headers: { host: "devbox.lan:33040" } })).status).toBe(200);
-    const warn = spyOn(console, "warn").mockImplementation(() => {});
-    try {
+    await withConsoleSpy("warn", async (warn) => {
       expect((await call(configured, "/api", { headers: { host: "other.lan:33040" } })).status).toBe(403);
-    } finally {
-      warn.mockRestore();
-    }
+    });
 
     const authenticated = await createHarness({ token: "test-secret" });
     const authed = {
