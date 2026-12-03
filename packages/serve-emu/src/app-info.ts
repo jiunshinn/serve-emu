@@ -2,8 +2,6 @@ import { adbText, type AdbDeps } from "./adb-command.ts";
 import { packagePids } from "./package-pids.ts";
 import type { ForegroundApp } from "./shared/api-contracts.ts";
 
-export type { ForegroundApp } from "./shared/api-contracts.ts";
-
 function adbShell(
   serial: string,
   args: string[],

@@ -2,7 +2,8 @@ import type { ChildProcessByStdio } from "node:child_process";
 import type { Readable } from "node:stream";
 import { StringDecoder } from "node:string_decoder";
 import { spawnAdb, terminateChild } from "./adb-command.ts";
-import { ApiError, apiErrorResponse } from "./api/api-error.ts";
+import { API_ERROR_STATUS, ApiError, apiErrorResponse } from "./api/api-error.ts";
+import type { ApiErrorCode } from "./api/api-error.ts";
 import { packagePids } from "./package-pids.ts";
 
 const DEFAULT_MAX_LOGCAT_SUBSCRIBERS = 8;
@@ -13,7 +14,6 @@ const DEFAULT_LOGCAT_MAX_LINE_BYTES = 16 * 1024;
 const DEFAULT_LOGCAT_PID_REFRESH_MS = 5_000;
 const DEFAULT_LOGCAT_TERMINATION_GRACE_MS = 1_000;
 
-export type { LogcatLine } from "./shared/api-contracts.ts";
 import type { LogcatEventMap, LogcatLine } from "./shared/api-contracts.ts";
 
 export type LogcatSubscriptionOptions = {
@@ -119,6 +119,17 @@ function spawnLogcat(serial: string): LogcatChild {
   return spawnAdb(serial, ["logcat", "-T", "1", "-v", "threadtime"]);
 }
 
+function subscribeError(
+  code: ApiErrorCode,
+  message: string,
+  reason: string,
+  cause?: unknown,
+): Response {
+  return apiErrorResponse(
+    new ApiError(API_ERROR_STATUS[code], code, message, { reason, cause }),
+  );
+}
+
 const TEXT_ENCODER = new TextEncoder();
 
 // Payloads are typed by the shared contract so the UI parser cannot drift.
@@ -131,27 +142,13 @@ function encodeEvent<Event extends keyof LogcatEventMap>(
   );
 }
 
-function isAsciiWs(code: number): boolean {
-  return code === 32 || (code >= 9 && code <= 13);
-}
-
+/** Threadtime's third field is the PID: date, time, then pid. */
 function extractThreadtimePid(line: string): string | undefined {
-  const len = line.length;
-  let i = 0;
-  // Skip leading whitespace and first 2 tokens (date, time), then return token 2 (pid).
-  for (let token = 0; token < 3; token++) {
-    while (i < len && isAsciiWs(line.charCodeAt(i))) i++;
-    if (i >= len) return undefined;
-    const start = i;
-    while (i < len && !isAsciiWs(line.charCodeAt(i))) i++;
-    if (token === 2) return line.slice(start, i);
-  }
-  return undefined;
+  return line.trimStart().split(/\s+/, 3)[2];
 }
 
 class BoundedLineQueue {
   #entries: Array<{ value: LogcatLine; bytes: number }> = [];
-  #head = 0;
   #bytes = 0;
   #droppedSinceFlush = 0;
 
@@ -161,7 +158,7 @@ class BoundedLineQueue {
   ) {}
 
   get lineCount(): number {
-    return this.#entries.length - this.#head;
+    return this.#entries.length;
   }
 
   get byteCount(): number {
@@ -173,23 +170,19 @@ class BoundedLineQueue {
       precomputedBytes ??
       Buffer.byteLength(value.line, "utf8") +
         Buffer.byteLength(value.at, "utf8");
-    let dropped = 0;
     if (bytes > this.maxBytes) {
       this.#droppedSinceFlush++;
       return 1;
     }
+    let dropped = 0;
     while (
-      this.lineCount >= this.maxLines ||
+      this.#entries.length >= this.maxLines ||
       this.#bytes + bytes > this.maxBytes
     ) {
-      const entry = this.#entries[this.#head++];
+      const entry = this.#entries.shift();
       if (!entry) break;
       this.#bytes -= entry.bytes;
       dropped++;
-    }
-    if (this.#head >= 64) {
-      this.#entries = this.#entries.slice(this.#head);
-      this.#head = 0;
     }
     this.#entries.push({ value, bytes });
     this.#bytes += bytes;
@@ -198,14 +191,9 @@ class BoundedLineQueue {
   }
 
   drain(): { lines: LogcatLine[]; dropped: number } {
-    const count = this.#entries.length - this.#head;
-    const lines = new Array<LogcatLine>(count);
-    for (let i = 0; i < count; i++) {
-      lines[i] = this.#entries[this.#head + i]!.value;
-    }
+    const lines = this.#entries.map((entry) => entry.value);
     const dropped = this.#droppedSinceFlush;
     this.#entries = [];
-    this.#head = 0;
     this.#bytes = 0;
     this.#droppedSinceFlush = 0;
     return { lines, dropped };
@@ -276,33 +264,20 @@ export class LogcatHub {
     if (!serial) throw new TypeError("serial must not be empty");
     this.serial = serial;
     this.#maxSubscribers = positiveInteger(
-      options.maxSubscribers ?? DEFAULT_MAX_LOGCAT_SUBSCRIBERS,
-      "maxSubscribers",
-    );
+      options.maxSubscribers ?? DEFAULT_MAX_LOGCAT_SUBSCRIBERS, "maxSubscribers");
     this.#batchIntervalMs = positiveInteger(
-      options.batchIntervalMs ?? DEFAULT_LOGCAT_BATCH_INTERVAL_MS,
-      "batchIntervalMs",
-    );
+      options.batchIntervalMs ?? DEFAULT_LOGCAT_BATCH_INTERVAL_MS, "batchIntervalMs");
     this.#maxQueueLines = positiveInteger(
-      options.maxQueueLines ?? DEFAULT_LOGCAT_QUEUE_LINES,
-      "maxQueueLines",
-    );
+      options.maxQueueLines ?? DEFAULT_LOGCAT_QUEUE_LINES, "maxQueueLines");
     this.#maxQueueBytes = positiveInteger(
-      options.maxQueueBytes ?? DEFAULT_LOGCAT_QUEUE_BYTES,
-      "maxQueueBytes",
-    );
+      options.maxQueueBytes ?? DEFAULT_LOGCAT_QUEUE_BYTES, "maxQueueBytes");
     this.#maxSourceLineBytes = positiveInteger(
-      options.maxSourceLineBytes ?? DEFAULT_LOGCAT_MAX_LINE_BYTES,
-      "maxSourceLineBytes",
-    );
+      options.maxSourceLineBytes ?? DEFAULT_LOGCAT_MAX_LINE_BYTES, "maxSourceLineBytes");
     this.#pidRefreshMs = positiveInteger(
-      options.pidRefreshMs ?? DEFAULT_LOGCAT_PID_REFRESH_MS,
-      "pidRefreshMs",
-    );
+      options.pidRefreshMs ?? DEFAULT_LOGCAT_PID_REFRESH_MS, "pidRefreshMs");
     this.#terminationGraceMs = positiveInteger(
       options.terminationGraceMs ?? DEFAULT_LOGCAT_TERMINATION_GRACE_MS,
-      "terminationGraceMs",
-    );
+      "terminationGraceMs");
     this.#spawn = options.dependencies?.spawn ?? spawnLogcat;
     this.#resolvePackagePids =
       options.dependencies?.resolvePackagePids ?? resolvePackagePids;
@@ -315,35 +290,29 @@ export class LogcatHub {
     signal?: AbortSignal,
   ): Response {
     if (this.#closed) {
-      return apiErrorResponse(
-        new ApiError(409, "conflict", "logcat session is closed", {
-          reason: "logcat-session-closed",
-        }),
-      );
+      return subscribeError(
+        "conflict", "logcat session is closed", "logcat-session-closed");
     }
     if (signal?.aborted) {
-      return apiErrorResponse(
-        new ApiError(400, "invalid_request", "request was aborted", {
-          reason: "logcat-request-aborted",
-        }),
-      );
+      return subscribeError(
+        "invalid_request", "request was aborted", "logcat-request-aborted");
     }
     if (this.#subscribers.size >= this.#maxSubscribers) {
-      return apiErrorResponse(
-        new ApiError(429, "rate_limited", `logcat subscriber limit is ${this.#maxSubscribers}`, {
-          reason: "logcat-subscriber-limit",
-        }),
+      return subscribeError(
+        "rate_limited",
+        `logcat subscriber limit is ${this.#maxSubscribers}`,
+        "logcat-subscriber-limit",
       );
     }
     try {
       this.#ensureChild();
     } catch (error) {
       console.error(`[logcat] could not start logcat for ${this.serial}:`, error);
-      return apiErrorResponse(
-        new ApiError(502, "downstream_failure", "logcat could not start", {
-          cause: error,
-          reason: "logcat-start-failed",
-        }),
+      return subscribeError(
+        "downstream_failure",
+        "logcat could not start",
+        "logcat-start-failed",
+        error,
       );
     }
 
@@ -496,16 +465,20 @@ export class LogcatHub {
       }
       if (this.#child !== child) return;
       this.#child = null;
-      this.#decoder.end();
-      this.#decoder = new StringDecoder("utf8");
-      this.#lineBuffer = "";
-      this.#discardingLongLine = false;
+      this.#resetDecoder();
       for (const subscriber of [...this.#subscribers.values()]) {
         this.#flush(subscriber, true);
         this.#sendControl(subscriber, "close", { code, signal });
         this.#removeSubscriber(subscriber, true);
       }
     });
+  }
+
+  #resetDecoder(): void {
+    this.#decoder.end();
+    this.#decoder = new StringDecoder("utf8");
+    this.#lineBuffer = "";
+    this.#discardingLongLine = false;
   }
 
   #consumeSource(value: Buffer | string): void {
@@ -518,28 +491,19 @@ export class LogcatHub {
       text = text.slice(newline + 1);
       this.#discardingLongLine = false;
     }
-    let start = 0;
-    let nl = text.indexOf("\n");
-    if (nl === -1) {
-      this.#lineBuffer += text;
+    const lines = text.split("\n");
+    const tail = lines.pop()!;
+    if (lines.length === 0) {
+      this.#lineBuffer += tail;
     } else {
-      const firstEnd = nl > 0 && text.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
-      const firstLine =
-        this.#lineBuffer.length > 0
-          ? `${this.#lineBuffer}${text.slice(0, firstEnd)}`
-          : text.slice(0, firstEnd);
+      lines[0] = this.#lineBuffer + lines[0]!;
       this.#lineBuffer = "";
-      this.#acceptSourceLine(firstLine);
-      start = nl + 1;
-      while ((nl = text.indexOf("\n", start)) !== -1) {
-        const lineEnd =
-          nl > start && text.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
-        if (lineEnd > start) {
-          this.#acceptSourceLine(text.slice(start, lineEnd));
-        }
-        start = nl + 1;
+      for (const line of lines) {
+        this.#acceptSourceLine(
+          line.endsWith("\r") ? line.slice(0, -1) : line,
+        );
       }
-      this.#lineBuffer = start < text.length ? text.slice(start) : "";
+      this.#lineBuffer = tail;
     }
     if (
       this.#lineBuffer.length > 0 &&
@@ -768,10 +732,7 @@ export class LogcatHub {
     if (!child) return;
     this.#child = null;
     this.#terminatingChild = child;
-    this.#lineBuffer = "";
-    this.#discardingLongLine = false;
-    this.#decoder.end();
-    this.#decoder = new StringDecoder("utf8");
+    this.#resetDecoder();
     const closed = new Promise<void>((resolve) => child.once("close", () => resolve()));
     void terminateChild(child, {
       exited: closed,
