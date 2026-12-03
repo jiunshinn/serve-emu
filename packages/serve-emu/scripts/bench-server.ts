@@ -51,17 +51,25 @@ const summary = (values: number[]) => {
   return { p50: round(pct(sorted, 0.5)), p95: round(pct(sorted, 0.95)), max: round(sorted.at(-1) ?? null) };
 };
 
+/** `/proc/<pid>/stat` fields after the command name: state, ppid, ... utime, stime. */
+function procStat(pid: number): string[] | null {
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+  } catch {
+    return null;
+  }
+}
+
 function procTree(root: number): number[] {
   const parents = new Map<number, number>();
-  if (macProcesses) {
-    for (const [pid, process] of macProcesses) parents.set(pid, process.ppid);
-  } else for (const name of readdirSync("/proc")) {
-    if (!/^\d+$/.test(name)) continue;
-    try {
-      const stat = readFileSync(`/proc/${name}/stat`, "utf8");
-      parents.set(Number(name), Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]));
-    } catch {}
-  }
+  if (macProcesses) for (const [pid, process] of macProcesses) parents.set(pid, process.ppid);
+  else
+    for (const name of readdirSync("/proc")) {
+      if (!/^\d+$/.test(name)) continue;
+      const fields = procStat(Number(name));
+      if (fields) parents.set(Number(name), Number(fields[1]));
+    }
   const tree = [root];
   for (let i = 0; i < tree.length; i++)
     for (const [pid, ppid] of parents) if (ppid === tree[i]) tree.push(pid);
@@ -70,13 +78,8 @@ function procTree(root: number): number[] {
 
 function cpuTicks(pid: number): number {
   if (macProcesses) return macProcesses.get(pid)?.cpuTicks ?? 0;
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-    return Number(fields[11]) + Number(fields[12]);
-  } catch {
-    return 0;
-  }
+  const fields = procStat(pid);
+  return fields ? Number(fields[11]) + Number(fields[12]) : 0;
 }
 
 function rssMb(pid: number): number {
@@ -163,9 +166,7 @@ function openClients(server: Server, count: number) {
       stat.bytes += (event.data as ArrayBuffer).byteLength;
       if (packet.serverTsMs !== null) stat.transit.push(epochNowMs() - packet.serverTsMs);
     };
-    ws.onclose = (event) => {
-      stat.closed = `${event.code} ${event.reason}`;
-    };
+    ws.onclose = (event) => { stat.closed = `${event.code} ${event.reason}`; };
     stats.push(stat);
     sockets.push(ws);
   }
@@ -204,7 +205,8 @@ async function probeHealth(server: Server, until: number) {
   return latencies;
 }
 
-const health = async (server: Server) => (await (await fetch(`${server.base}/health`)).json()) as Record<string, any>;
+const health = async (server: Server) =>
+  (await (await fetch(`${server.base}/health`)).json()) as Record<string, any>;
 
 async function runStep(servers: Server[], clientsPerServer: number) {
   const groups = servers.map((s) => ({ server: s, ...openClients(s, clientsPerServer) }));
