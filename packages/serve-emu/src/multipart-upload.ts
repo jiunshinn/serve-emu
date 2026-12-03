@@ -9,6 +9,11 @@ import {
   HttpBodyError,
   MAX_REQUEST_BODY_CHUNKS,
   REQUEST_BODY_YIELD_INTERVAL,
+  abortedError,
+  bodyTooLargeError,
+  cancelUnlockedBody,
+  parseContentLength,
+  tooManyBodyChunksError,
   yieldToMacrotask,
 } from "./request-body.ts";
 
@@ -202,59 +207,6 @@ function assertPositiveSafeInteger(value: number, name: string): void {
   }
 }
 
-function bodyTooLarge(
-  limit: number,
-  received?: number,
-  message = `request body exceeds ${limit} bytes`,
-): HttpBodyError {
-  return new HttpBodyError("payload-too-large", message, { limit, received });
-}
-
-function tooManyBodyChunks(received: number): HttpBodyError {
-  return new HttpBodyError(
-    "too-many-body-chunks",
-    `request body exceeds ${MAX_REQUEST_BODY_CHUNKS} chunks`,
-    { limit: MAX_REQUEST_BODY_CHUNKS, received },
-  );
-}
-
-function aborted(signal: AbortSignal): HttpBodyError {
-  return new HttpBodyError("request-aborted", "multipart upload aborted", {
-    cause: signal.reason,
-  });
-}
-
-function parseDeclaredLength(request: Request, maxBodyBytes: number): void {
-  const header = request.headers.get("content-length");
-  if (header === null) return;
-  const value = header.trim();
-  if (!/^\d+$/.test(value)) {
-    throw new HttpBodyError(
-      "invalid-content-length",
-      "content-length must be a non-negative integer",
-    );
-  }
-  const declared = BigInt(value);
-  if (declared > BigInt(maxBodyBytes)) {
-    throw bodyTooLarge(
-      maxBodyBytes,
-      declared <= BigInt(Number.MAX_SAFE_INTEGER)
-        ? Number(declared)
-        : undefined,
-    );
-  }
-}
-
-async function cancelUnlockedBody(
-  body: ReadableStream<Uint8Array> | null,
-  reason: unknown,
-): Promise<void> {
-  if (!body || body.locked) return;
-  try {
-    await body.cancel(reason);
-  } catch {}
-}
-
 function normalizeFailure(error: unknown): Error {
   if (error instanceof Error) return error;
   return new MultipartUploadError(
@@ -357,12 +309,12 @@ export async function stageMultipartUpload(
   );
   const alreadyAborted = signals.find((signal) => signal.aborted);
   if (alreadyAborted) {
-    const error = aborted(alreadyAborted);
+    const error = abortedError(alreadyAborted, "multipart upload aborted");
     await cancelUnlockedBody(request.body, error);
     throw error;
   }
   try {
-    parseDeclaredLength(request, options.maxBodyBytes);
+    parseContentLength(request, options.maxBodyBytes);
   } catch (error) {
     await cancelUnlockedBody(request.body, error);
     throw error;
@@ -409,7 +361,7 @@ export async function stageMultipartUpload(
   };
 
   const abortListeners = signals.map((signal) => {
-    const onAbort = () => stop(aborted(signal));
+    const onAbort = () => stop(abortedError(signal, "multipart upload aborted"));
     signal.addEventListener("abort", onAbort, { once: true });
     return { signal, onAbort };
   });
@@ -427,7 +379,7 @@ export async function stageMultipartUpload(
       );
     }
     const racedAbort = signals.find((signal) => signal.aborted);
-    if (racedAbort) throw aborted(racedAbort);
+    if (racedAbort) throw abortedError(racedAbort, "multipart upload aborted");
 
     const contentType = request.headers.get("content-type");
     if (!contentType) {
@@ -566,7 +518,7 @@ export async function stageMultipartUpload(
         stream.once("limit", () => {
           fileDone.reject(
             recordFailure(
-              bodyTooLarge(
+              bodyTooLargeError(
                 options.maxFileBytes,
                 options.maxFileBytes + 1,
                 `multipart file exceeds ${options.maxFileBytes} bytes`,
@@ -586,7 +538,7 @@ export async function stageMultipartUpload(
               if (stream.truncated) {
                 fileDone.reject(
                   recordFailure(
-                    bodyTooLarge(
+                    bodyTooLargeError(
                       options.maxFileBytes,
                       stream.bytesRead + 1,
                       `multipart file exceeds ${options.maxFileBytes} bytes`,
@@ -642,10 +594,10 @@ export async function stageMultipartUpload(
         if (next.done) break;
         chunksRead++;
         if (chunksRead > MAX_REQUEST_BODY_CHUNKS) {
-          throw tooManyBodyChunks(chunksRead);
+          throw tooManyBodyChunksError(chunksRead);
         }
         if (next.value.byteLength > options.maxBodyBytes - received) {
-          throw bodyTooLarge(
+          throw bodyTooLargeError(
             options.maxBodyBytes,
             received + next.value.byteLength,
           );
