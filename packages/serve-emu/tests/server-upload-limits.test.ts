@@ -9,6 +9,7 @@ import {
   createHarness,
   fakeScrcpy,
   response,
+  type Harness,
   type HarnessOptions,
 } from "./helpers/server-harness.ts";
 
@@ -63,6 +64,11 @@ function stagedFile(
     cleanup,
   };
 }
+
+const install = (h: Harness, signal?: AbortSignal) =>
+  response(h.request("/api/apps/install", fakeUploadRequest(signal)));
+const importFile = (h: Harness, signal?: AbortSignal) =>
+  response(h.request("/api/files/import", fakeUploadRequest(signal)));
 
 async function flushUntil(predicate: () => boolean): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -253,15 +259,9 @@ describe("server request and upload limits", () => {
       },
     );
 
-    const first = response(
-      harness.request("/api/apps/install", fakeUploadRequest()),
-    );
-    const second = response(
-      harness.request("/api/apps/install", fakeUploadRequest()),
-    );
-    const overflow = await response(
-      harness.request("/api/apps/install", fakeUploadRequest()),
-    );
+    const first = install(harness);
+    const second = install(harness);
+    const overflow = await install(harness);
 
     expect(overflow.status).toBe(429);
     expect(await overflow.json()).toMatchObject({
@@ -307,9 +307,7 @@ describe("server request and upload limits", () => {
     const old = harness.sessions.get("device-old")!;
     const next = harness.sessions.get("device-new")!;
 
-    const upload = response(
-      harness.request("/api/apps/install", fakeUploadRequest()),
-    );
+    const upload = install(harness);
     await flushUntil(() => stageStarted);
     const switching = response(
       harness.request(
@@ -368,9 +366,7 @@ describe("server request and upload limits", () => {
       },
     });
 
-    const upload = response(
-      harness.request("/api/apps/install", fakeUploadRequest()),
-    );
+    const upload = install(harness);
     await flushUntil(() => adbStarted);
     let switchSettled = false;
     const switching = response(
@@ -417,9 +413,7 @@ describe("server request and upload limits", () => {
       },
     });
 
-    const before = await response(
-      harness.request("/api/apps/install", fakeUploadRequest()),
-    );
+    const before = await install(harness);
     expect(before.status).toBe(200);
 
     const failedSwitch = await response(
@@ -430,9 +424,7 @@ describe("server request and upload limits", () => {
     );
     expect(failedSwitch.status).toBe(400);
 
-    const after = await response(
-      harness.request("/api/apps/install", fakeUploadRequest()),
-    );
+    const after = await install(harness);
     expect(after.status).toBe(200);
     expect(installs).toEqual(["device-old", "device-old"]);
   });
@@ -474,12 +466,7 @@ describe("server request and upload limits", () => {
       },
     });
 
-    const upload = response(
-      harness.request(
-        "/api/apps/install",
-        fakeUploadRequest(controller.signal),
-      ),
-    );
+    const upload = install(harness, controller.signal);
     await flushUntil(() => actionStarted);
     controller.abort(new Error("client disconnected"));
     const res = await upload;
@@ -513,12 +500,7 @@ describe("server request and upload limits", () => {
       },
     });
 
-    const upload = response(
-      harness.request(
-        "/api/files/import",
-        fakeUploadRequest(controller.signal),
-      ),
-    );
+    const upload = importFile(harness, controller.signal);
     await flushUntil(() => actionStarted);
     controller.abort(new Error("client disconnected"));
     const res = await upload;
@@ -555,12 +537,8 @@ describe("server request and upload limits", () => {
 
     const errorLog = spyOn(console, "error").mockImplementation(() => {});
     try {
-      const failed = await response(
-        harness.request("/api/apps/install", fakeUploadRequest()),
-      );
-      const timedOut = await response(
-        harness.request("/api/apps/install", fakeUploadRequest()),
-      );
+      const failed = await install(harness);
+      const timedOut = await install(harness);
 
       expect(failed.status).toBe(502);
       const failedBody = await failed.text();
@@ -617,9 +595,7 @@ describe("server request and upload limits", () => {
       },
     });
 
-    const upload = response(
-      harness.request("/api/apps/install", fakeUploadRequest()),
-    );
+    const upload = install(harness);
     await flushUntil(() => actionStarted);
     let stopSettled = false;
     const stopping = harness.started.stop().finally(() => {
