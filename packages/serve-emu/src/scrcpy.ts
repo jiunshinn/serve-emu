@@ -25,6 +25,18 @@ const DEVICE_JAR_CACHE_PATH =
 const JAR_CACHE_HIT_MARKER = "__SERVE_EMU_JAR_CACHE_HIT__";
 const CONNECT_RETRY_INITIAL_MS = 10;
 const CONNECT_RETRY_MAX_MS = 50;
+const MAX_FRAME_BYTES = 16 * 1024 * 1024;
+
+function nextRetryDelay(ms: number): number {
+  return Math.min(Math.round(ms * 1.5), CONNECT_RETRY_MAX_MS);
+}
+
+/** Destroy a socket and swallow the errors an already-closed socket throws. */
+function destroyQuietly(socket: Socket | null | undefined): void {
+  try {
+    if (!socket?.destroyed) socket?.destroy();
+  } catch {}
+}
 
 type ScrcpyMeta = {
   deviceName: string;
@@ -709,27 +721,18 @@ async function connectVideoSocketWithRetry(
         throw abortError(signal, `waiting for @scrcpy_${scid} aborted`);
       }
       await runtime.sleep(retryDelayMs, signal);
-      retryDelayMs = Math.min(
-        Math.round(retryDelayMs * 1.5),
-        CONNECT_RETRY_MAX_MS,
-      );
+      retryDelayMs = nextRetryDelay(retryDelayMs);
       continue;
     }
     if (signal.aborted) {
-      try {
-        if (!sock.destroyed) sock.destroy();
-      } catch {}
+      destroyQuietly(sock);
       throw abortError(signal, `waiting for @scrcpy_${scid} aborted`);
     }
     // Listen before any await. Bun drops socket data that arrives while no
     // `data` listener is attached (#162), and scrcpy writes the dummy byte on
     // accept and the preamble as soon as it accepts the control socket.
     const reader = new FramedReader(sock);
-    const destroyOnAbort = () => {
-      try {
-        if (!sock.destroyed) sock.destroy();
-      } catch {}
-    };
+    const destroyOnAbort = () => destroyQuietly(sock);
     signal.addEventListener("abort", destroyOnAbort, { once: true });
     try {
       const firstByte = await reader.read(1, "header");
@@ -739,9 +742,7 @@ async function connectVideoSocketWithRetry(
       return { sock, reader };
     } catch (err) {
       signal.removeEventListener("abort", destroyOnAbort);
-      try {
-        if (!sock.destroyed) sock.destroy();
-      } catch {}
+      destroyQuietly(sock);
       if (signal.aborted) {
         throw abortError(signal, `waiting for @scrcpy_${scid} aborted`);
       }
@@ -750,10 +751,7 @@ async function connectVideoSocketWithRetry(
         (err.code === "clean-eof" || err.code === "socket-error")
       ) {
         await runtime.sleep(retryDelayMs, signal);
-        retryDelayMs = Math.min(
-          Math.round(retryDelayMs * 1.5),
-          CONNECT_RETRY_MAX_MS,
-        );
+        retryDelayMs = nextRetryDelay(retryDelayMs);
         continue;
       }
       throw err;
@@ -777,19 +775,43 @@ export class ScrcpyStreamError extends Error {
   }
 }
 
+type FrameHeaderFields = {
+  size: number;
+  pts: bigint;
+  isConfig: boolean;
+  isKey: boolean;
+};
+
 type PacketPumpState = {
   protocol: ScrcpyProtocol;
   headroomBytes: number;
   onPacket: (packet: VideoPacket) => void;
   onEnd: () => void;
   onError: (err: ScrcpyStreamError) => void;
-  pendingHeader: {
-    size: number;
-    pts: bigint;
-    isConfig: boolean;
-    isKey: boolean;
-  } | null;
+  pendingHeader: FrameHeaderFields | null;
 };
+
+/** Decode the three frame-header words shared by the pump and readFrame. */
+function frameHeaderFields(
+  hi: number,
+  lo: number,
+  size: number,
+  protocol: ScrcpyProtocol,
+): FrameHeaderFields {
+  if (size === 0 || size > MAX_FRAME_BYTES) {
+    throw new ScrcpyStreamError(
+      "invalid-frame-size",
+      `invalid scrcpy frame size: ${size}`,
+      { size },
+    );
+  }
+  const v4 = protocol === 4;
+  const isConfig = (hi & (v4 ? 0x40000000 : 0x80000000)) !== 0;
+  const isKey = (hi & (v4 ? 0x20000000 : 0x40000000)) !== 0;
+  const ptsHi = hi & (v4 ? 0x1fffffff : 0x3fffffff);
+  const pts = ptsHi === 0 ? BigInt(lo) : (BigInt(ptsHi) << 32n) | BigInt(lo);
+  return { size, pts, isConfig, isKey };
+}
 
 export class FramedReader {
   private chunks: Buffer[] = [];
@@ -889,10 +911,7 @@ export class FramedReader {
   private fail(e: ScrcpyStreamError) {
     if (this.err) return;
     this.err = e;
-    this.chunks.length = 0;
-    this.chunkHead = 0;
-    this.firstChunkOffset = 0;
-    this.total = 0;
+    this.clearBuffer();
     while (this.waiterHead < this.waiters.length) {
       const w = this.waiters[this.waiterHead++]!;
       w.reject(e);
@@ -902,9 +921,14 @@ export class FramedReader {
     const pump = this.pump;
     this.pump = null;
     if (pump) pump.onError(e);
-    try {
-      this.sock.destroy();
-    } catch {}
+    destroyQuietly(this.sock);
+  }
+
+  private clearBuffer(): void {
+    this.chunks.length = 0;
+    this.chunkHead = 0;
+    this.firstChunkOffset = 0;
+    this.total = 0;
   }
 
   // Socket end/close. A pending header read with an empty buffer is a clean
@@ -914,23 +938,23 @@ export class FramedReader {
     this.ended = true;
     while (this.waiterHead < this.waiters.length) {
       const w = this.waiters[this.waiterHead++]!;
-      const clean = w.kind === "header" && this.total === 0;
-      w.reject(
-        clean
-          ? new ScrcpyStreamError(
-              "clean-eof",
-              "scrcpy video stream ended cleanly",
-            )
-          : new ScrcpyStreamError(
-              w.kind === "header" ? "truncated-header" : "truncated-payload",
-              `scrcpy stream ended mid-${w.kind} (needed ${w.n}, had ${this.total})`,
-              { needed: w.n, had: this.total },
-            ),
-      );
+      w.reject(this.streamEndError(w.kind, w.n));
     }
     this.waiters.length = 0;
     this.waiterHead = 0;
     if (this.pump) this.drainPump();
+  }
+
+  /** A clean frame-boundary EOF, or a truncation mid-header/payload. */
+  private streamEndError(kind: ReadKind, n: number): ScrcpyStreamError {
+    if (kind === "header" && this.total === 0) {
+      return new ScrcpyStreamError("clean-eof", "scrcpy video stream ended cleanly");
+    }
+    return new ScrcpyStreamError(
+      kind === "header" ? "truncated-header" : "truncated-payload",
+      `scrcpy stream ended mid-${kind} (needed ${n}, had ${this.total})`,
+      { needed: n, had: this.total },
+    );
   }
 
   read(n: number, kind: ReadKind): Promise<Buffer> {
@@ -939,19 +963,7 @@ export class FramedReader {
       return Promise.resolve(this.consume(n));
     }
     if (this.ended && this.total < n) {
-      const clean = kind === "header" && this.total === 0;
-      return Promise.reject(
-        clean
-          ? new ScrcpyStreamError(
-              "clean-eof",
-              "scrcpy video stream ended cleanly",
-            )
-          : new ScrcpyStreamError(
-              kind === "header" ? "truncated-header" : "truncated-payload",
-              `scrcpy stream ended mid-${kind} (needed ${n}, had ${this.total})`,
-              { needed: n, had: this.total },
-            ),
-      );
+      return Promise.reject(this.streamEndError(kind, n));
     }
     return new Promise((resolve, reject) => {
       this.waiters.push({ n, kind, resolve, reject });
@@ -1003,10 +1015,7 @@ export class FramedReader {
   /** Drain device-to-host control messages after a control-only handshake. */
   discard(): void {
     this.discarding = true;
-    this.chunks.length = 0;
-    this.chunkHead = 0;
-    this.firstChunkOffset = 0;
-    this.total = 0;
+    this.clearBuffer();
   }
 
   private consume(n: number): Buffer {
@@ -1024,8 +1033,12 @@ export class FramedReader {
       }
       return out;
     }
+    return this.copyOut(n, 0);
+  }
 
-    const out = Buffer.allocUnsafe(n);
+  /** Copy `n` buffered bytes across chunks, leaving `offset` leading bytes. */
+  private copyOut(n: number, offset: number): Buffer {
+    const out = Buffer.allocUnsafe(offset + n);
     let written = 0;
     while (written < n) {
       const chunk = this.chunks[this.chunkHead];
@@ -1033,7 +1046,7 @@ export class FramedReader {
       const take = Math.min(n - written, available);
       chunk.copy(
         out,
-        written,
+        offset + written,
         this.firstChunkOffset,
         this.firstChunkOffset + take,
       );
@@ -1051,6 +1064,9 @@ export class FramedReader {
     n: number,
     headroom: number,
   ): { data: Buffer; frameBuffer?: Buffer } {
+    // No headroom: same copy as `consume`, only the multi-chunk delta path
+    // below needs the leading bytes for an in-place SEMU header.
+    if (headroom === 0) return { data: this.consume(n) };
     const first = this.chunks[this.chunkHead];
     const firstAvailable = first.length - this.firstChunkOffset;
     if (firstAvailable >= n) {
@@ -1065,29 +1081,8 @@ export class FramedReader {
       }
       return { data: out };
     }
-
-    const out = Buffer.allocUnsafe(headroom + n);
-    let written = 0;
-    while (written < n) {
-      const chunk = this.chunks[this.chunkHead];
-      const available = chunk.length - this.firstChunkOffset;
-      const take = Math.min(n - written, available);
-      chunk.copy(
-        out,
-        headroom + written,
-        this.firstChunkOffset,
-        this.firstChunkOffset + take,
-      );
-      written += take;
-      this.firstChunkOffset += take;
-      this.total -= take;
-      if (this.firstChunkOffset === chunk.length) {
-        this.advanceChunk();
-      }
-    }
-    return headroom > 0
-      ? { data: out.subarray(headroom), frameBuffer: out }
-      : { data: out };
+    const out = this.copyOut(n, headroom);
+    return { data: out.subarray(headroom), frameBuffer: out };
   }
 
   private drainPump(): void {
@@ -1127,31 +1122,12 @@ export class FramedReader {
           });
           continue;
         }
-        if (size === 0 || size > 16 * 1024 * 1024) {
-          this.fail(
-            new ScrcpyStreamError(
-              "invalid-frame-size",
-              `invalid scrcpy frame size: ${size}`,
-              { size },
-            ),
-          );
+        try {
+          pump.pendingHeader = frameHeaderFields(hi, lo, size, pump.protocol);
+        } catch (err) {
+          this.fail(err as ScrcpyStreamError);
           return;
         }
-        let isConfig: boolean;
-        let isKey: boolean;
-        let ptsHi: number;
-        if (pump.protocol === 4) {
-          isConfig = (hi & 0x40000000) !== 0;
-          isKey = (hi & 0x20000000) !== 0;
-          ptsHi = hi & 0x1fffffff;
-        } else {
-          isConfig = (hi & 0x80000000) !== 0;
-          isKey = (hi & 0x40000000) !== 0;
-          ptsHi = hi & 0x3fffffff;
-        }
-        const pts =
-          ptsHi === 0 ? BigInt(lo) : (BigInt(ptsHi) << 32n) | BigInt(lo);
-        pump.pendingHeader = { size, pts, isConfig, isKey };
       }
 
       const pending = pump.pendingHeader;
@@ -1220,13 +1196,7 @@ export function parseFrameHeader(
   protocol: ScrcpyProtocol,
 ):
   | { kind: "session"; width: number; height: number; clientResized: boolean }
-  | {
-      kind: "frame";
-      size: number;
-      pts: bigint;
-      isConfig: boolean;
-      isKey: boolean;
-    } {
+  | ({ kind: "frame" } & FrameHeaderFields) {
   const hi = header.readUInt32BE(0);
   const lo = header.readUInt32BE(4);
   const size = header.readUInt32BE(8);
@@ -1238,27 +1208,7 @@ export function parseFrameHeader(
       clientResized: (hi & 1) !== 0,
     };
   }
-  if (size === 0 || size > 16 * 1024 * 1024) {
-    throw new ScrcpyStreamError(
-      "invalid-frame-size",
-      `invalid scrcpy frame size: ${size}`,
-      { size },
-    );
-  }
-  let isConfig: boolean;
-  let isKey: boolean;
-  let ptsHi: number;
-  if (protocol === 4) {
-    isConfig = (hi & 0x40000000) !== 0;
-    isKey = (hi & 0x20000000) !== 0;
-    ptsHi = hi & 0x1fffffff;
-  } else {
-    isConfig = (hi & 0x80000000) !== 0;
-    isKey = (hi & 0x40000000) !== 0;
-    ptsHi = hi & 0x3fffffff;
-  }
-  const pts = ptsHi === 0 ? BigInt(lo) : (BigInt(ptsHi) << 32n) | BigInt(lo);
-  return { kind: "frame", size, pts, isConfig, isKey };
+  return { kind: "frame", ...frameHeaderFields(hi, lo, size, protocol) };
 }
 
 async function connectOnce(
@@ -1431,12 +1381,8 @@ export async function startScrcpy(
     if (closeTask) return closeTask;
     opts.signal?.removeEventListener("abort", externalAbort);
     startupController.abort(reason);
-    try {
-      videoSock?.destroy();
-    } catch {}
-    try {
-      controlSock?.destroy();
-    } catch {}
+    destroyQuietly(videoSock);
+    destroyQuietly(controlSock);
     // SIGTERM goes out now; the cleanup below waits for the exit (escalating
     // to SIGKILL) before removing forwards and jars.
     const stopping =

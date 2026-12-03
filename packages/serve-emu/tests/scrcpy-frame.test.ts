@@ -78,6 +78,22 @@ function makeReader() {
   return { s, r: new FramedReader(s as unknown as Socket) };
 }
 
+/** Runs a protocol-4 pump, feeds it, and reports the emitted error codes. */
+async function pumpErrorCodes(
+  feed: (s: MockSock) => void,
+): Promise<{ codes: string[]; destroyed: boolean }> {
+  const { s, r } = makeReader();
+  const codes: string[] = [];
+  r.startPacketPump(4, {
+    onPacket: () => {},
+    onEnd: () => {},
+    onError: (err) => codes.push(err.code),
+  });
+  await Promise.resolve();
+  feed(s);
+  return { codes, destroyed: s.destroyed };
+}
+
 describe("scrcpy protocol goldens", () => {
   test("fixtures are pinned to the vendored scrcpy 4.0 protocol", () => {
     expect(SCRCPY_VERSION).toBe("4.0");
@@ -135,45 +151,18 @@ describe("scrcpy protocol goldens", () => {
     });
   });
 
-  test("v3 config and key headers match emitted flag layouts", () => {
-    expect(
-      parseFrameHeader(Buffer.from("800000000000000000000004", "hex"), 3),
-    ).toEqual({
+  test.each([
+    [3, "800000000000000000000004", 0n, true, false],
+    [3, "400000000000007b00000004", 123n, false, true],
+    [4, "400000000000000000000004", 0n, true, false],
+    [4, "200000000000007b00000004", 123n, false, true],
+  ] as const)("v$protocol flag header %s", (protocol, hex, pts, isConfig, isKey) => {
+    expect(parseFrameHeader(Buffer.from(hex, "hex"), protocol)).toEqual({
       kind: "frame",
       size: 4,
-      pts: 0n,
-      isConfig: true,
-      isKey: false,
-    });
-    expect(
-      parseFrameHeader(Buffer.from("400000000000007b00000004", "hex"), 3),
-    ).toEqual({
-      kind: "frame",
-      size: 4,
-      pts: 123n,
-      isConfig: false,
-      isKey: true,
-    });
-  });
-
-  test("v4 config and key headers match emitted flag layouts", () => {
-    expect(
-      parseFrameHeader(Buffer.from("400000000000000000000004", "hex"), 4),
-    ).toEqual({
-      kind: "frame",
-      size: 4,
-      pts: 0n,
-      isConfig: true,
-      isKey: false,
-    });
-    expect(
-      parseFrameHeader(Buffer.from("200000000000007b00000004", "hex"), 4),
-    ).toEqual({
-      kind: "frame",
-      size: 4,
-      pts: 123n,
-      isConfig: false,
-      isKey: true,
+      pts,
+      isConfig,
+      isKey,
     });
   });
 
@@ -423,120 +412,98 @@ describe("FramedReader push packet pump", () => {
     expect(delta.frameBuffer!.subarray(24)).toEqual(delta.data);
   });
 
-  test("delivers v3 frames with high-bit PTS and reports truncation, invalid size, and socket errors", async () => {
-    {
-      const { s, r } = makeReader();
-      const packets: unknown[] = [];
-      let ended = false;
-      const highPts = (1n << 33n) | 7n;
-      r.prepend(
-        Buffer.concat([
-          frameHeader(3, { size: 2, pts: highPts, key: true }),
-          Buffer.of(9, 8),
-        ]),
-      );
-      r.startPacketPump(3, {
-        onPacket: (packet) => packets.push(packet),
-        onEnd: () => {
-          ended = true;
-        },
-        onError: () => {},
-      });
-      await Promise.resolve();
-      s.emit("end");
-      expect(ended).toBe(true);
-      expect(packets).toEqual([
-        {
-          type: "frame",
-          data: Buffer.of(9, 8),
-          pts: highPts,
-          isConfig: false,
-          isKey: true,
-        },
-      ]);
-    }
+  test("delivers v3 frames with high-bit PTS", async () => {
+    const { s, r } = makeReader();
+    const packets: unknown[] = [];
+    let ended = false;
+    const highPts = (1n << 33n) | 7n;
+    r.prepend(
+      Buffer.concat([
+        frameHeader(3, { size: 2, pts: highPts, key: true }),
+        Buffer.of(9, 8),
+      ]),
+    );
+    r.startPacketPump(3, {
+      onPacket: (packet) => packets.push(packet),
+      onEnd: () => {
+        ended = true;
+      },
+      onError: () => {},
+    });
+    await Promise.resolve();
+    s.emit("end");
+    expect(ended).toBe(true);
+    expect(packets).toEqual([
+      {
+        type: "frame",
+        data: Buffer.of(9, 8),
+        pts: highPts,
+        isConfig: false,
+        isKey: true,
+      },
+    ]);
+  });
 
-    // Truncated header
+  test.each([
     {
-      const { s, r } = makeReader();
-      const codes: string[] = [];
-      r.startPacketPump(4, {
-        onPacket: () => {},
-        onEnd: () => {},
-        onError: (err) => {
-          codes.push(err.code);
-        },
-      });
-      await Promise.resolve();
-      s.emit("data", Buffer.alloc(5));
-      s.emit("end");
-      expect(codes).toEqual(["truncated-header"]);
-    }
+      name: "truncated-header",
+      feed: (s: MockSock) => {
+        s.emit("data", Buffer.alloc(5));
+        s.emit("end");
+      },
+      code: "truncated-header",
+      destroyed: false,
+    },
+    {
+      name: "truncated-payload",
+      feed: (s: MockSock) => {
+        s.emit("data", frameHeader(4, { size: 10 }));
+        s.emit("data", Buffer.alloc(3));
+        s.emit("end");
+      },
+      code: "truncated-payload",
+      destroyed: false,
+    },
+    {
+      name: "invalid-frame-size",
+      feed: (s: MockSock) => {
+        s.emit("data", frameHeader(4, { size: 0 }));
+      },
+      code: "invalid-frame-size",
+      destroyed: true,
+    },
+  ])("pump reports $name", async ({ feed, code, destroyed }) => {
+    const result = await pumpErrorCodes(feed);
+    expect(result.codes).toEqual([code]);
+    expect(result.destroyed).toBe(destroyed);
+  });
 
-    // Truncated payload
-    {
-      const { s, r } = makeReader();
-      const codes: string[] = [];
-      r.startPacketPump(4, {
-        onPacket: () => {},
-        onEnd: () => {},
-        onError: (err) => {
-          codes.push(err.code);
-        },
-      });
-      await Promise.resolve();
-      s.emit("data", frameHeader(4, { size: 10 }));
-      s.emit("data", Buffer.alloc(3));
-      s.emit("end");
-      expect(codes).toEqual(["truncated-payload"]);
-    }
+  test("delivers a pre-existing socket error before startPacketPump", async () => {
+    const { s, r } = makeReader();
+    const codes: string[] = [];
+    s.emit("error", new Error("ECONNRESET"));
+    r.startPacketPump(4, {
+      onPacket: () => {},
+      onEnd: () => {},
+      onError: (err) => {
+        codes.push(err.code);
+      },
+    });
+    await Promise.resolve();
+    expect(codes).toEqual(["socket-error"]);
+  });
 
-    // Invalid frame size
-    {
-      const { s, r } = makeReader();
-      const codes: string[] = [];
-      r.startPacketPump(4, {
-        onPacket: () => {},
-        onEnd: () => {},
-        onError: (err) => {
-          codes.push(err.code);
-        },
-      });
-      await Promise.resolve();
-      s.emit("data", frameHeader(4, { size: 0 }));
-      expect(codes).toEqual(["invalid-frame-size"]);
-      expect(s.destroyed).toBe(true);
-    }
-
-    // Pre-existing error before startPacketPump
-    {
-      const { s, r } = makeReader();
-      const codes: string[] = [];
-      s.emit("error", new Error("ECONNRESET"));
-      r.startPacketPump(4, {
-        onPacket: () => {},
-        onEnd: () => {},
-        onError: (err) => {
-          codes.push(err.code);
-        },
-      });
-      await Promise.resolve();
-      expect(codes).toEqual(["socket-error"]);
-    }
-
-    // Stop detaches before subsequent data
-    {
-      const { s, r } = makeReader();
-      const packets: unknown[] = [];
-      const stop = r.startPacketPump(4, {
-        onPacket: (packet) => packets.push(packet),
-        onEnd: () => {},
-        onError: () => {},
-      });
-      await Promise.resolve();
-      stop();
-      s.emit("data", Buffer.concat([frameHeader(4, { size: 2 }), Buffer.of(1, 2)]));
-      expect(packets).toHaveLength(0);
-    }
+  test("stop detaches the pump before subsequent data", async () => {
+    const { s, r } = makeReader();
+    const packets: unknown[] = [];
+    const stop = r.startPacketPump(4, {
+      onPacket: (packet) => packets.push(packet),
+      onEnd: () => {},
+      onError: () => {},
+    });
+    await Promise.resolve();
+    stop();
+    s.emit("data", Buffer.concat([frameHeader(4, { size: 2 }), Buffer.of(1, 2)]));
+    expect(packets).toHaveLength(0);
   });
 });

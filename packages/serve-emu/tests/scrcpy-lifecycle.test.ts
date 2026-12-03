@@ -489,6 +489,14 @@ function startWith(
   return startScrcpy({ serial: SERIAL, signal: options.signal }, harness.deps);
 }
 
+/** Resolves to the rejection of `promise`, or null when it fulfills. */
+function errorFrom(promise: Promise<unknown>): Promise<Error | null> {
+  return promise.then(
+    () => null,
+    (reason: unknown) => reason as Error,
+  );
+}
+
 describe("scrcpy async lifecycle", () => {
   test("uses one control socket with dummy byte and device name when video is disabled", async () => {
     const harness = createHarness({ controlOnly: true });
@@ -738,10 +746,7 @@ describe("scrcpy async lifecycle", () => {
       fixedResults: Array.from({ length: 5 }, () => failed("port busy")),
     });
 
-    const error = await startWith(harness).then(
-      () => null,
-      (reason: unknown) => reason,
-    );
+    const error = await errorFrom(startWith(harness));
     expect(error).toBeInstanceOf(CommandFailureError);
     expect(error).toMatchObject({
       code: "adb-failed",

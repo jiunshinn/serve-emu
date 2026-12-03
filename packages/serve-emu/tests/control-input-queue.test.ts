@@ -145,6 +145,14 @@ function makeQueue(
   });
 }
 
+/** A queue whose first write is held open behind `gate` until the test releases it. */
+function gatedQueue(options: { maxDepth?: number; maxBytes?: number } = {}) {
+  const writer = new FakeWriter();
+  const clock = new ManualSleeper();
+  const gate = writer.deferNext();
+  return { writer, clock, gate, queue: makeQueue(writer, clock, options) };
+}
+
 function expectOverloaded(callback: () => unknown): ControlInputError {
   try {
     callback();
@@ -339,10 +347,7 @@ describe("SocketControlWriter", () => {
 
 describe("ControlInputQueue bounds and coalescing", () => {
   test("bounds active and pending input by depth", async () => {
-    const writer = new FakeWriter();
-    const clock = new ManualSleeper();
-    const gate = writer.deferNext();
-    const queue = makeQueue(writer, clock, { maxDepth: 2 });
+    const { writer, clock, gate, queue } = gatedQueue({ maxDepth: 2 });
     const first = queue.enqueue({ type: "text", text: "a" }, SCREEN);
     const second = queue.enqueue({ type: "text", text: "b" }, SCREEN);
 
@@ -372,10 +377,7 @@ describe("ControlInputQueue bounds and coalescing", () => {
   });
 
   test("bounds active and pending input by compiled packet bytes", async () => {
-    const writer = new FakeWriter();
-    const clock = new ManualSleeper();
-    const gate = writer.deferNext();
-    const queue = makeQueue(writer, clock, {
+    const { writer, clock, gate, queue } = gatedQueue({
       maxDepth: 10,
       maxBytes: 11,
     });
@@ -399,10 +401,7 @@ describe("ControlInputQueue bounds and coalescing", () => {
   });
 
   test("coalesces only a same-pointer move at the pending tail", async () => {
-    const writer = new FakeWriter();
-    const clock = new ManualSleeper();
-    const gate = writer.deferNext();
-    const queue = makeQueue(writer, clock);
+    const { writer, clock, gate, queue } = gatedQueue();
     const active = queue.enqueue({ type: "text", text: "hold" }, SCREEN);
     const firstMove = queue.enqueue(
       { type: "touch", action: "move", x: 0.1, y: 0.2, pointerId: 7 },
@@ -438,10 +437,7 @@ describe("ControlInputQueue bounds and coalescing", () => {
   });
 
   test("does not coalesce across a different pointer at the tail", async () => {
-    const writer = new FakeWriter();
-    const clock = new ManualSleeper();
-    const gate = writer.deferNext();
-    const queue = makeQueue(writer, clock);
+    const { writer, clock, gate, queue } = gatedQueue();
     const active = queue.enqueue({ type: "text", text: "hold" }, SCREEN);
     const moves = [
       queue.enqueue(
@@ -481,10 +477,7 @@ describe("ControlInputQueue bounds and coalescing", () => {
   });
 
   test("never removes touch down or up while coalescing moves", async () => {
-    const writer = new FakeWriter();
-    const clock = new ManualSleeper();
-    const gate = writer.deferNext();
-    const queue = makeQueue(writer, clock);
+    const { writer, clock, gate, queue } = gatedQueue();
     const active = queue.enqueue({ type: "text", text: "hold" }, SCREEN);
     const down = queue.enqueue(
       { type: "touch", action: "down", x: 0.1, y: 0.1, pointerId: 5 },
@@ -523,10 +516,7 @@ describe("ControlInputQueue bounds and coalescing", () => {
   });
 
   test("reserves capacity for touch up while move events flood", async () => {
-    const writer = new FakeWriter();
-    const clock = new ManualSleeper();
-    const gate = writer.deferNext();
-    const queue = makeQueue(writer, clock, { maxDepth: 3 });
+    const { writer, clock, gate, queue } = gatedQueue({ maxDepth: 3 });
     const down = queue.enqueue(
       { type: "touch", action: "down", x: 0.1, y: 0.1, pointerId: 9 },
       SCREEN,

@@ -472,6 +472,25 @@ export class ControlInputQueue {
     if (this.#closedError) throw this.#closedError;
   }
 
+  #assertDispatchOpen(): void {
+    if (this.#controller.signal.aborted) {
+      throw signalError(this.#controller.signal, "control input queue closed");
+    }
+  }
+
+  #dispatchFailure(err: unknown): Error {
+    return this.#controller.signal.aborted
+      ? signalError(this.#controller.signal, "control input queue closed")
+      : err instanceof ControlInputError
+        ? err
+        : new ControlInputError(
+            "control-dispatch-failed",
+            `scrcpy control dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
+            undefined,
+            { cause: err },
+          );
+  }
+
   #createWaiter(): {
     waiter: CompletionWaiter;
     promise: Promise<ControlInputCompletion>;
@@ -578,30 +597,12 @@ export class ControlInputQueue {
         this.#active = entry;
         try {
           await this.#dispatch(entry.steps);
-          if (this.#controller.signal.aborted) {
-            throw signalError(
-              this.#controller.signal,
-              "control input queue closed",
-            );
-          }
+          this.#assertDispatchOpen();
           for (const waiter of entry.waiters) {
             waiter.resolve({ status: waiter.status });
           }
         } catch (err) {
-          const failure =
-            this.#controller.signal.aborted
-              ? signalError(
-                  this.#controller.signal,
-                  "control input queue closed",
-                )
-              : err instanceof ControlInputError
-              ? err
-              : new ControlInputError(
-                  "control-dispatch-failed",
-                  `scrcpy control dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
-                  undefined,
-                  { cause: err },
-                );
+          const failure = this.#dispatchFailure(err);
           this.#rejectEntry(entry, failure);
           this.#release(entry);
           this.#active = null;
@@ -637,20 +638,9 @@ export class ControlInputQueue {
         for (const step of entry.steps) {
           await this.#writer.write(step.packet, this.#controller.signal);
         }
-        if (this.#controller.signal.aborted) {
-          throw signalError(this.#controller.signal, "control input queue closed");
-        }
+        this.#assertDispatchOpen();
       } catch (err) {
-        const failure = this.#controller.signal.aborted
-          ? signalError(this.#controller.signal, "control input queue closed")
-          : err instanceof ControlInputError
-            ? err
-            : new ControlInputError(
-                "control-dispatch-failed",
-                `scrcpy control dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
-                undefined,
-                { cause: err },
-              );
+        const failure = this.#dispatchFailure(err);
         this.#rejectEntry(entry, failure);
         this.close(failure);
         throw failure;
@@ -663,21 +653,11 @@ export class ControlInputQueue {
 
   async #dispatch(steps: ControlStep[]): Promise<void> {
     for (const step of steps) {
-      if (this.#controller.signal.aborted) {
-        throw signalError(
-          this.#controller.signal,
-          "control input queue closed",
-        );
-      }
+      this.#assertDispatchOpen();
       if (step.delayMs > 0) {
         await this.#clock.sleep(step.delayMs, this.#controller.signal);
       }
-      if (this.#controller.signal.aborted) {
-        throw signalError(
-          this.#controller.signal,
-          "control input queue closed",
-        );
-      }
+      this.#assertDispatchOpen();
       // Between two steps of a long gesture, let a waiting priority packet
       // (a video reset) go out ahead of the next step instead of holding it
       // for the whole gesture. Checking after the step's sleep also sends a
@@ -686,12 +666,7 @@ export class ControlInputQueue {
         await this.#writePriority();
       }
       await this.#writer.write(step.packet, this.#controller.signal);
-      if (this.#controller.signal.aborted) {
-        throw signalError(
-          this.#controller.signal,
-          "control input queue closed",
-        );
-      }
+      this.#assertDispatchOpen();
     }
   }
 
