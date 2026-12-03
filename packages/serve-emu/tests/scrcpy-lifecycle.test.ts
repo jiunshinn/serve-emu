@@ -1058,27 +1058,18 @@ describe("waiting for the device to boot", () => {
     }
   });
 
-  test("a booted device starts without waiting or logging", async () => {
+  test.each<[string, HarnessOptions, number, number]>([
+    ["a booted device starts without waiting or logging", {}, 1, 0],
+    ["a probe that hangs past its deadline is tried again", { bootResults: ["hang"] }, 2, 1],
+  ])("%s", async (_, options, probes, logs) => {
     const log = spyOn(console, "log").mockImplementation(() => {});
     try {
-      const harness = createHarness();
+      const harness = createHarness(options);
+      if (options.bootResults) harness.deps.timeouts!.bootPollMs = 1;
       await (await startWith(harness)).close();
-      expect(harness.state.events.filter((event) => event === BOOT_PROBE)).toHaveLength(1);
-      expect(log).not.toHaveBeenCalled();
-    } finally {
-      log.mockRestore();
-    }
-  });
-
-  test("a probe that hangs past its deadline is tried again", async () => {
-    const log = spyOn(console, "log").mockImplementation(() => {});
-    try {
-      const harness = createHarness({ bootResults: ["hang"] });
-      harness.deps.timeouts!.bootPollMs = 1;
-      await (await startWith(harness)).close();
-      expect(harness.state.events.filter((event) => event === BOOT_PROBE)).toHaveLength(2);
+      expect(harness.state.events.filter((event) => event === BOOT_PROBE)).toHaveLength(probes);
       expect(harness.state.spawnCalls).toHaveLength(1);
-      expect(log).toHaveBeenCalledTimes(1);
+      expect(log).toHaveBeenCalledTimes(logs);
     } finally {
       log.mockRestore();
     }

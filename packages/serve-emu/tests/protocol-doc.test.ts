@@ -15,15 +15,11 @@ const PROTOCOL_DOC = Bun.file(
 );
 
 describe("canonical protocol documentation", () => {
-  test("the implementation, fixture, and docs marker pin one scrcpy version", async () => {
+  test("the implementation, fixture, and docs pin one version and its server digest", async () => {
     expect(SCRCPY_VERSION).toBe(GOLDEN_SCRCPY_VERSION);
     expect(await PROTOCOL_DOC.exists()).toBe(true);
     const docs = await PROTOCOL_DOC.text();
     expect(docs).toContain(SCRCPY_VERSION_DOC_MARKER);
-  });
-
-  test("the pinned server digest and package entry follow the pinned version", async () => {
-    const docs = await PROTOCOL_DOC.text();
     expect(docs).toMatch(
       new RegExp(`^scrcpy-server-v${SCRCPY_VERSION}\\s+${SCRCPY_SERVER_SHA256}$`, "m"),
     );

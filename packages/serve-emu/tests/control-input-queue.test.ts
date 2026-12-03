@@ -328,29 +328,23 @@ describe("SocketControlWriter", () => {
     });
   });
 
-  test("rejects a blocked write when the socket closes", async () => {
-    const { socket, writer } = writerFor();
-    socket.writeResult = false;
-    const blocked = writer.write(
-      Buffer.from([1]),
-      new AbortController().signal,
-    );
-
-    socket.emit("close");
-    await expect(blocked).rejects.toMatchObject({
-      code: "control-writer-closed",
-    });
-  });
-
-  test("rejects a blocked write when the queue aborts", async () => {
+  test.each([
+    ["the socket closes", false],
+    ["the queue aborts", true],
+  ])("rejects a blocked write when %s", async (_, abort) => {
     const { socket, writer } = writerFor();
     socket.writeResult = false;
     const controller = new AbortController();
     const blocked = writer.write(Buffer.from([1]), controller.signal);
     const reason = new Error("device switched");
 
-    controller.abort(reason);
-    await expect(blocked).rejects.toBe(reason);
+    if (abort) {
+      controller.abort(reason);
+      await expect(blocked).rejects.toBe(reason);
+    } else {
+      socket.emit("close");
+      await expect(blocked).rejects.toMatchObject({ code: "control-writer-closed" });
+    }
   });
 
   test("turns synchronous socket write failures into typed errors", async () => {
