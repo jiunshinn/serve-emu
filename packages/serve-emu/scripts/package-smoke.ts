@@ -66,7 +66,7 @@ async function runCommand(
   return { exitCode, stdout, stderr };
 }
 
-async function runSuccessfully(command: string[], cwd: string): Promise<CommandResult> {
+async function runSuccessfully(command: string[], cwd: string): Promise<string> {
   const result = await runCommand(command, cwd);
   invariant(
     result.exitCode === 0,
@@ -74,7 +74,16 @@ async function runSuccessfully(command: string[], cwd: string): Promise<CommandR
       .filter(Boolean)
       .join("\n"),
   );
-  return result;
+  return result.stdout;
+}
+
+/** Runs `npm pack` with `args`, validates the report, and returns its manifest. */
+async function pack(args: string[], directory: string, label: string): Promise<PackReport> {
+  const output = await runSuccessfully(
+    [npmExecutable, "pack", ...args, "--json", "--pack-destination", directory],
+    packageRoot,
+  );
+  return parsePackReport(output, label);
 }
 
 function parsePackReport(output: string, label: string): PackReport {
@@ -143,9 +152,9 @@ async function expectImportFailure(specifier: string, consumerDirectory: string)
 async function main(): Promise<void> {
   const temporaryRoot = await mkdtemp(join(tmpdir(), "serve-emu-package-smoke-"));
   try {
-    const dryRunDirectory = join(temporaryRoot, "dry-run");
-    const packDirectory = join(temporaryRoot, "packed");
-    const consumerDirectory = join(temporaryRoot, "consumer");
+    const [dryRunDirectory, packDirectory, consumerDirectory] = ["dry-run", "packed", "consumer"].map(
+      (name) => join(temporaryRoot, name),
+    );
     await Promise.all(
       [dryRunDirectory, packDirectory, consumerDirectory].map((directory) =>
         mkdir(directory, { recursive: true }),
@@ -154,19 +163,15 @@ async function main(): Promise<void> {
 
     // The real pack runs `prepack` like `npm publish` does, so it also proves
     // that the scrcpy server is fetched and verified before packing.
-    const packResult = await runSuccessfully(
-      [npmExecutable, "pack", "--json", "--pack-destination", packDirectory],
-      packageRoot,
-    );
     const requiredFiles = await requiredPackageFiles();
-    const packReport = parsePackReport(packResult.stdout, "npm pack");
+    const packReport = await pack([], packDirectory, "npm pack");
     validateManifest(packReport, requiredFiles, "packed tarball manifest");
 
-    const dryRunResult = await runSuccessfully(
-      [npmExecutable, "pack", "--dry-run", "--ignore-scripts", "--json", "--pack-destination", dryRunDirectory],
-      packageRoot,
+    const dryRunReport = await pack(
+      ["--dry-run", "--ignore-scripts"],
+      dryRunDirectory,
+      "npm pack --dry-run",
     );
-    const dryRunReport = parsePackReport(dryRunResult.stdout, "npm pack --dry-run");
     validateManifest(dryRunReport, requiredFiles, "npm pack --dry-run manifest");
     invariant(
       JSON.stringify(dryRunReport.files.map((file) => file.path).sort()) ===

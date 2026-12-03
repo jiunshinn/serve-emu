@@ -52,23 +52,16 @@ const summary = (values: number[]) => {
 };
 
 /** `/proc/<pid>/stat` fields after the command name: state, ppid, ... utime, stime. */
-function procStat(pid: number): string[] | null {
-  try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    return stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-  } catch {
-    return null;
-  }
-}
-
 function procTree(root: number): number[] {
   const parents = new Map<number, number>();
   if (macProcesses) for (const [pid, process] of macProcesses) parents.set(pid, process.ppid);
   else
     for (const name of readdirSync("/proc")) {
       if (!/^\d+$/.test(name)) continue;
-      const fields = procStat(Number(name));
-      if (fields) parents.set(Number(name), Number(fields[1]));
+      try {
+        const stat = readFileSync(`/proc/${name}/stat`, "utf8");
+        parents.set(Number(name), Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]));
+      } catch {}
     }
   const tree = [root];
   for (let i = 0; i < tree.length; i++)
@@ -78,8 +71,13 @@ function procTree(root: number): number[] {
 
 function cpuTicks(pid: number): number {
   if (macProcesses) return macProcesses.get(pid)?.cpuTicks ?? 0;
-  const fields = procStat(pid);
-  return fields ? Number(fields[11]) + Number(fields[12]) : 0;
+  try {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+    return Number(fields[11]) + Number(fields[12]);
+  } catch {
+    return 0;
+  }
 }
 
 function rssMb(pid: number): number {
@@ -145,7 +143,6 @@ async function startServer(devices: string[], port: number): Promise<void> {
     }
   }
 }
-
 type ClientStat = { frames: number; bytes: number; intervals: number[]; transit: number[]; last: number; closed: string | null };
 
 function openClients(server: Server, count: number) {

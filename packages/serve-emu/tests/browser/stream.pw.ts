@@ -27,7 +27,7 @@ async function switchDevice(page: Page, target: string) {
 }
 
 const runtimeErrors: string[] = [];
-test.beforeEach(async ({ context }) => {
+test.beforeEach(async ({ context, request }) => {
   runtimeErrors.length = 0;
   const watch = (page: Page) => {
     page.on("pageerror", error => runtimeErrors.push(error.message));
@@ -37,14 +37,11 @@ test.beforeEach(async ({ context }) => {
   };
   context.pages().forEach(watch);
   context.on("page", watch);
-});
-test.afterEach(() => expect(runtimeErrors).toEqual([]));
-
-test.beforeEach(async ({ request }) => {
   await request.post("/__test/control", { data: { clear: true } });
   const serial = otherSerial(await getSerial(request));
   expect((await request.post("/api/devices/select", { data: { serial } })).ok()).toBe(true);
 });
+test.afterEach(() => expect(runtimeErrors).toEqual([]));
 
 test("opening the grid leaves devices already at the tile preset alone", async ({ page, request }) => {
   const serial = await getSerial(request);
