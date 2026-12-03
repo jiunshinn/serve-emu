@@ -399,10 +399,7 @@ function parseOpenTagRange(text: string, start: number, end: number): OpenTagInf
   index += 1;
   while (index < end && isXmlNameCharCode(text.charCodeAt(index))) index += 1;
   const name = text.slice(nameStart, index);
-  let attrCount = 0;
-  let attrKey0 = "";
-  let attrKey1 = "";
-  let seenAttrs: Set<string> | null = null;
+  const seenAttributes = new Set<string>();
   let lat: string | undefined;
   let lon: string | undefined;
   let selfClosing = false;
@@ -441,24 +438,10 @@ function parseOpenTagRange(text: string, start: number, end: number): OpenTagInf
     if (valueEnd < 0 || valueEnd >= end) {
       throw new RouteParseError("invalid-xml", "XML attribute quote is not closed");
     }
-    if (attrCount === 0) {
-      attrKey0 = attributeName;
-      attrCount = 1;
-    } else if (attrCount === 1) {
-      if (attributeName === attrKey0) {
-        throw new RouteParseError("invalid-xml", `duplicate XML attribute: ${attributeName}`);
-      }
-      attrKey1 = attributeName;
-      attrCount = 2;
-    } else {
-      if (!seenAttrs) {
-        seenAttrs = new Set([attrKey0, attrKey1]);
-      }
-      if (seenAttrs.has(attributeName)) {
-        throw new RouteParseError("invalid-xml", `duplicate XML attribute: ${attributeName}`);
-      }
-      seenAttrs.add(attributeName);
+    if (seenAttributes.has(attributeName)) {
+      throw new RouteParseError("invalid-xml", `duplicate XML attribute: ${attributeName}`);
     }
+    seenAttributes.add(attributeName);
     if (attributeName === "lat") lat = text.slice(valueStart, valueEnd);
     else if (attributeName === "lon") lon = text.slice(valueStart, valueEnd);
     index = valueEnd + 1;

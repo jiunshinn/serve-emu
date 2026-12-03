@@ -4,6 +4,7 @@ import {
   RouteParseError,
   parseRouteText,
   type RouteParseErrorCode,
+  type RouteParseOptions,
 } from "../src/ui/lib/route-parser.ts";
 import { parseRoutePlaybackRequest } from "../src/route-playback.ts";
 import {
@@ -27,6 +28,86 @@ async function expectRouteError(promise: Promise<unknown>, code: RouteParseError
   }
   throw new Error(`expected ${code} route error`);
 }
+
+function textFile(name: string, text: string): RouteFileLike {
+  return { name, size: new TextEncoder().encode(text).byteLength, text: async () => text };
+}
+
+function responseCollector(): {
+  responses: RouteParserWorkerResponse[];
+  controller: RouteParserWorkerController;
+} {
+  const responses: RouteParserWorkerResponse[] = [];
+  return {
+    responses,
+    controller: new RouteParserWorkerController((response) => responses.push(response)),
+  };
+}
+
+const ERROR_CASES: Array<{
+  title: string;
+  text: string;
+  fileName: string;
+  options?: RouteParseOptions;
+  code: RouteParseErrorCode;
+}> = [
+  {
+    title: "rejects excessive complexity before scheduling a wide traversal",
+    text: JSON.stringify({
+      type: "FeatureCollection",
+      features: Array.from({ length: 20 }, () => ({
+        type: "Feature",
+        geometry: { type: "Point", coordinates: [1, 2] },
+      })),
+    }),
+    fileName: "route.geojson",
+    options: { limits: { maxComplexity: 10 } },
+    code: "complexity-limit",
+  },
+  {
+    title: "rejects deeply nested coordinates without recursive traversal",
+    text: (() => {
+      let coordinates: unknown = [1, 2];
+      for (let index = 0; index < 20; index += 1) coordinates = [coordinates];
+      return JSON.stringify({ type: "LineString", coordinates });
+    })(),
+    fileName: "route.geojson",
+    options: { limits: { maxDepth: 8 } },
+    code: "depth-limit",
+  },
+  {
+    title: "enforces XML depth during token traversal",
+    text: `<gpx><a><b><c><wpt lat="1" lon="2" /></c></b></a></gpx>`,
+    fileName: "route.gpx",
+    options: { limits: { maxDepth: 3 } },
+    code: "depth-limit",
+  },
+  {
+    title: "enforces XML complexity during token traversal",
+    text: `<gpx>${"<metadata />".repeat(10)}<wpt lat="1" lon="2" /></gpx>`,
+    fileName: "route.gpx",
+    options: { limits: { maxComplexity: 5 } },
+    code: "complexity-limit",
+  },
+  {
+    title: "rejects XML entity expansion and DOCTYPE declarations",
+    text: `<!DOCTYPE gpx [<!ENTITY x "1">]><gpx><wpt lat="&x;" lon="2" /></gpx>`,
+    fileName: "route.gpx",
+    code: "dangerous-xml",
+  },
+  {
+    title: "rejects malformed XML",
+    text: `<gpx><trk><trkpt lat="1" lon="2"></trk></trkpt></gpx>`,
+    fileName: "route.gpx",
+    code: "invalid-xml",
+  },
+  {
+    title: "rejects invalid points rather than silently dropping them",
+    text: JSON.stringify([{ latitude: 1, longitude: 2 }, { latitude: 100, longitude: 3 }]),
+    fileName: "route.json",
+    code: "invalid-route",
+  },
+];
 
 describe("parseRouteText", () => {
   test("parses GPX track, route, and waypoint elements in document order", async () => {
@@ -88,10 +169,7 @@ describe("parseRouteText", () => {
       "route.json",
     );
     const geoJson = await parseRouteText(
-      `\ufeff${JSON.stringify({
-        type: "LineString",
-        coordinates: [[3, 4], [5, 6]],
-      })}`,
+      `\ufeff${JSON.stringify({ type: "LineString", coordinates: [[3, 4], [5, 6]] })}`,
       "route.geojson",
     );
 
@@ -106,18 +184,16 @@ describe("parseRouteText", () => {
     const result = await parseRouteText(
       JSON.stringify({
         type: "FeatureCollection",
-        features: [
-          {
-            type: "Feature",
-            geometry: {
-              type: "GeometryCollection",
-              geometries: [
-                { type: "LineString", coordinates: [[-0.1, 51.5], [-0.2, 51.6, 8]] },
-                { type: "MultiPoint", coordinates: [[-0.3, 51.7], [-0.4, 51.8]] },
-              ],
-            },
+        features: [{
+          type: "Feature",
+          geometry: {
+            type: "GeometryCollection",
+            geometries: [
+              { type: "LineString", coordinates: [[-0.1, 51.5], [-0.2, 51.6, 8]] },
+              { type: "MultiPoint", coordinates: [[-0.3, 51.7], [-0.4, 51.8]] },
+            ],
           },
-        ],
+        }],
       }),
       "route.geojson",
     );
@@ -154,47 +230,8 @@ describe("parseRouteText", () => {
     expect(Math.max(...progress)).toBe(2);
   });
 
-  test("rejects excessive complexity before scheduling a wide traversal", async () => {
-    const features = Array.from({ length: 20 }, () => ({
-      type: "Feature",
-      geometry: { type: "Point", coordinates: [1, 2] },
-    }));
-    await expectRouteError(
-      parseRouteText(JSON.stringify({ type: "FeatureCollection", features }), "route.geojson", {
-        limits: { maxComplexity: 10 },
-      }),
-      "complexity-limit",
-    );
-  });
-
-  test("rejects deeply nested coordinates without recursive traversal", async () => {
-    let coordinates: unknown = [1, 2];
-    for (let index = 0; index < 20; index += 1) coordinates = [coordinates];
-    await expectRouteError(
-      parseRouteText(JSON.stringify({ type: "LineString", coordinates }), "route.geojson", {
-        limits: { maxDepth: 8 },
-      }),
-      "depth-limit",
-    );
-  });
-
-  test("enforces XML depth and complexity during token traversal", async () => {
-    await expectRouteError(
-      parseRouteText(
-        `<gpx><a><b><c><wpt lat="1" lon="2" /></c></b></a></gpx>`,
-        "route.gpx",
-        { limits: { maxDepth: 3 } },
-      ),
-      "depth-limit",
-    );
-    await expectRouteError(
-      parseRouteText(
-        `<gpx>${"<metadata />".repeat(10)}<wpt lat="1" lon="2" /></gpx>`,
-        "route.gpx",
-        { limits: { maxComplexity: 5 } },
-      ),
-      "complexity-limit",
-    );
+  test.each(ERROR_CASES)("$title", async ({ text, fileName, options, code }) => {
+    await expectRouteError(parseRouteText(text, fileName, options), code);
   });
 
   test("cooperatively cancels traversal at a yield checkpoint", async () => {
@@ -218,30 +255,6 @@ describe("parseRouteText", () => {
     expect(yields).toBe(3);
   });
 
-  test("rejects XML entity expansion and malformed XML", async () => {
-    await expectRouteError(
-      parseRouteText(
-        `<!DOCTYPE gpx [<!ENTITY x "1">]><gpx><wpt lat="&x;" lon="2" /></gpx>`,
-        "route.gpx",
-      ),
-      "dangerous-xml",
-    );
-    await expectRouteError(
-      parseRouteText(`<gpx><trk><trkpt lat="1" lon="2"></trk></trkpt></gpx>`, "route.gpx"),
-      "invalid-xml",
-    );
-  });
-
-  test("rejects invalid points rather than silently dropping them", async () => {
-    await expectRouteError(
-      parseRouteText(
-        JSON.stringify([{ latitude: 1, longitude: 2 }, { latitude: 100, longitude: 3 }]),
-        "route.json",
-      ),
-      "invalid-route",
-    );
-  });
-
   test("matches the playback API altitude bounds", async () => {
     const accepted = await parseRouteText(
       JSON.stringify([
@@ -250,17 +263,11 @@ describe("parseRouteText", () => {
       ]),
       "route.json",
     );
-    expect(accepted.points.map((point) => point.altitude)).toEqual([
-      -1_000,
-      100_000,
-    ]);
+    expect(accepted.points.map((point) => point.altitude)).toEqual([-1_000, 100_000]);
 
     for (const altitude of [-1_001, 100_001]) {
       await expectRouteError(
-        parseRouteText(
-          JSON.stringify([{ latitude: 1, longitude: 2, altitude }]),
-          "route.json",
-        ),
+        parseRouteText(JSON.stringify([{ latitude: 1, longitude: 2, altitude }]), "route.json"),
         "invalid-route",
       );
     }
@@ -270,7 +277,7 @@ describe("parseRouteText", () => {
 describe("RouteParserWorkerController", () => {
   test("rejects an oversized file before reading it", async () => {
     let reads = 0;
-    const responses: RouteParserWorkerResponse[] = [];
+    const { responses, controller } = responseCollector();
     const file: RouteFileLike = {
       name: "large.gpx",
       size: 101,
@@ -279,7 +286,6 @@ describe("RouteParserWorkerController", () => {
         return "<gpx />";
       },
     };
-    const controller = new RouteParserWorkerController((response) => responses.push(response));
 
     await controller.handle({ type: "parse", requestId: 1, file, maxFileBytes: 100 });
 
@@ -293,52 +299,32 @@ describe("RouteParserWorkerController", () => {
   });
 
   test("allows a file exactly at the configured byte limit", async () => {
-    const responses: RouteParserWorkerResponse[] = [];
-    const text = JSON.stringify([{ latitude: 1, longitude: 2 }]).padEnd(
-      100,
-      " ",
-    );
+    const text = JSON.stringify([{ latitude: 1, longitude: 2 }]).padEnd(100, " ");
+    const file = textFile("boundary.json", text);
     let reads = 0;
-    const controller = new RouteParserWorkerController((response) => {
-      responses.push(response);
-    });
+    const { responses, controller } = responseCollector();
+    const readFile = { ...file, text: async () => { reads += 1; return text; } };
 
-    await controller.handle({
-      type: "parse",
-      requestId: "boundary",
-      file: {
-        name: "boundary.json",
-        size: new TextEncoder().encode(text).byteLength,
-        text: async () => {
-          reads += 1;
-          return text;
-        },
-      },
-      maxFileBytes: 100,
-    });
+    await controller.handle({ type: "parse", requestId: "boundary", file: readFile, maxFileBytes: 100 });
 
     expect(reads).toBe(1);
-    expect(
-      responses.some(
-        (response) =>
-          response.type === "result" && response.requestId === "boundary",
-      ),
-    ).toBe(true);
+    expect(responses.some(
+      (response) => response.type === "result" && response.requestId === "boundary",
+    )).toBe(true);
   });
 
   test("posts structured progress and the full validated result", async () => {
-    const responses: RouteParserWorkerResponse[] = [];
     const text = JSON.stringify([
       { latitude: 1, longitude: 2 },
       { latitude: 3, longitude: 4 },
       { latitude: 5, longitude: 6 },
     ]);
-    const controller = new RouteParserWorkerController((response) => responses.push(response));
+    const { responses, controller } = responseCollector();
 
     await controller.handle({
       type: "parse",
       requestId: "route-1",
-      file: { name: "route.json", size: new TextEncoder().encode(text).byteLength, text: async () => text },
+      file: textFile("route.json", text),
     });
 
     expect(responses.some((response) => response.type === "progress" && response.stage === "reading")).toBe(true);
@@ -349,12 +335,11 @@ describe("RouteParserWorkerController", () => {
   });
 
   test("supersedes an in-flight read and suppresses its stale result", async () => {
-    const responses: RouteParserWorkerResponse[] = [];
     let finishFirst!: (text: string) => void;
     const firstText = new Promise<string>((resolve) => {
       finishFirst = resolve;
     });
-    const controller = new RouteParserWorkerController((response) => responses.push(response));
+    const { responses, controller } = responseCollector();
     const first = controller.handle({
       type: "parse",
       requestId: 1,
@@ -365,11 +350,7 @@ describe("RouteParserWorkerController", () => {
     await controller.handle({
       type: "parse",
       requestId: 2,
-      file: {
-        name: "new.json",
-        size: 32,
-        text: async () => JSON.stringify([{ latitude: 3, longitude: 4 }]),
-      },
+      file: textFile("new.json", JSON.stringify([{ latitude: 3, longitude: 4 }])),
     });
     finishFirst(JSON.stringify([{ latitude: 1, longitude: 2 }]));
     await first;
@@ -380,12 +361,11 @@ describe("RouteParserWorkerController", () => {
   });
 
   test("explicit cancellation posts once and suppresses completion", async () => {
-    const responses: RouteParserWorkerResponse[] = [];
     let finishRead!: (text: string) => void;
     const pendingText = new Promise<string>((resolve) => {
       finishRead = resolve;
     });
-    const controller = new RouteParserWorkerController((response) => responses.push(response));
+    const { responses, controller } = responseCollector();
     const parse = controller.handle({
       type: "parse",
       requestId: "cancel-me",
@@ -429,4 +409,3 @@ describe("route limits shared by the parser and the server", () => {
     expect(MAX_ROUTE_FILE_BYTES).toBe(MAX_ROUTE_BODY_BYTES);
   });
 });
-
