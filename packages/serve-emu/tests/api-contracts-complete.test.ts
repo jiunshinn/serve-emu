@@ -34,6 +34,7 @@ import {
 } from "../src/shared/api-contracts.ts";
 import {
   appliedLocation,
+  healthResponse,
   routeSnapshot,
   sessionSummary,
   timestamp,
@@ -280,56 +281,7 @@ describe("complete API success contracts", () => {
 
 describe("generic and detailed API contracts", () => {
   test("parses health diagnostics including frame stats, clients, and error metadata", () => {
-    const health = {
-      stream: { capture: "scrcpy" },
-      ok: true,
-      status: "streaming",
-      serial: "emulator-5554",
-      device: "Pixel 8",
-      codec: "h264",
-      size: { width: 1080, height: 1920 },
-      clients: 1,
-      frames: 120,
-      sourceFps: 60,
-      frameStats: {
-        windowFrames: 60,
-        intervalMs: { p50: 16.6, p95: 20.1, max: 25.2 },
-        avgKeyFrameBytes: 50_000,
-        avgDeltaFrameBytes: 4_000,
-        keyFramesInWindow: 2,
-      },
-      configPackets: 2,
-      droppedFrames: 3,
-      backpressureEvents: 1,
-      videoResetRequests: 1,
-      lastVideoResetAt: timestamp,
-      lastVideoResetReason: "backpressure",
-      videoResetsByReason: { backpressure: 1 },
-      videoResetsLastMinute: 1,
-      contention: { otherScrcpySessions: 1, checkedAt: "2026-10-10T00:00:00.000Z" },
-      location: appliedLocation,
-      route: routeSnapshot,
-      session: sessionSummary,
-      clientsDetail: [
-        {
-          id: 7,
-          frameMeta: true,
-          sentFrames: 100,
-          droppedFrames: 3,
-          backpressureEvents: 1,
-          bufferedBytes: 1024,
-          awaitingKeyFrame: false,
-        },
-      ],
-      startedAt: timestamp,
-      stoppedAt: null,
-      lastFrameAt: timestamp,
-      lastError: "temporary",
-      lastErrorCode: "socket",
-      lastErrorMeta: { attempt: 2, phase: "connect" },
-      generation: 3,
-    };
-    expectRoundTrip(parseHealthResponse, health);
+    expectRoundTrip(parseHealthResponse, healthResponse);
   });
 
   test("supports binary screenshots and rejects streaming JSON through the registry", () => {

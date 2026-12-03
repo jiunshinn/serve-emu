@@ -12,7 +12,7 @@ import {
   type ApiRequest,
   type ApiResponse,
 } from "../src/shared/api-contracts.ts";
-import { routeSnapshot, sessionSummary } from "./api-fixtures.ts";
+import { healthResponse, routeSnapshot } from "./api-fixtures.ts";
 
 describe("API contracts", () => {
   test("accepts every stable failure code and rejects drift", () => {
@@ -86,41 +86,8 @@ describe("API contracts", () => {
   });
 
   test("validates health and logcat network boundaries without casts", () => {
-    const health = {
-      stream: { capture: "scrcpy" },
-      ok: true,
-      status: "streaming",
-      serial: "emulator-5554",
-      device: "Pixel",
-      codec: "h264",
-      size: { width: 1080, height: 1920 },
-      clients: 0,
-      frames: 1,
-      sourceFps: 1,
-      frameStats: null,
-      configPackets: 1,
-      droppedFrames: 0,
-      backpressureEvents: 0,
-      videoResetRequests: 0,
-      lastVideoResetAt: null,
-      lastVideoResetReason: null,
-      videoResetsByReason: {},
-      videoResetsLastMinute: 0,
-      contention: null,
-      location: null,
-      route: { ...routeSnapshot, status: "idle" },
-      session: sessionSummary,
-      clientsDetail: [],
-      startedAt: "2026-01-01T00:00:00.000Z",
-      stoppedAt: null,
-      lastFrameAt: "2026-01-01T00:00:01.000Z",
-      lastError: null,
-      lastErrorCode: null,
-      lastErrorMeta: null,
-      generation: 4,
-    };
-
-    expect(parseHealthResponse(health).generation).toBe(4);
+    const health = healthResponse;
+    expect(parseHealthResponse(health).generation).toBe(3);
     expect(() => parseHealthResponse({ ...health, clientsDetail: [{}] })).toThrow(
       "clientsDetail[0].id",
     );

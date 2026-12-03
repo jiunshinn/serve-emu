@@ -154,113 +154,90 @@ export type EndpointContract<Request, Response> = {
   response: Response;
 };
 
+/** Shorthand for one endpoint's request and success response. */
+type E<Request, Response> = EndpointContract<Request, Response>;
+
 /**
  * Compile-time source of truth for JSON API request and response bodies.
  * Errors are added by ApiResponse so endpoint success shapes stay readable.
  */
 export type ApiContractMap = {
-  "/api": { GET: EndpointContract<undefined, ApiInfoResponse> };
-  "/api/devices": { GET: EndpointContract<undefined, DeviceListResponse> };
-  "/api/device-grid": { GET: EndpointContract<undefined, DeviceGridResponse> };
-  "/api/devices/select": {
-    POST: EndpointContract<{ serial: string }, DeviceSelectionResponse>;
-  };
+  "/api": { GET: E<undefined, ApiInfoResponse> };
+  "/api/devices": { GET: E<undefined, DeviceListResponse> };
+  "/api/device-grid": { GET: E<undefined, DeviceGridResponse> };
+  "/api/devices/select": { POST: E<{ serial: string }, DeviceSelectionResponse> };
   "/api/avds/start": {
-    POST: EndpointContract<{ avd: string; select?: boolean; cameraBack?: string; cameraFront?: string }, AvdStartResponse>;
+    POST: E<{ avd: string; select?: boolean; cameraBack?: string; cameraFront?: string }, AvdStartResponse>;
   };
   "/api/stream-quality": {
-    GET: EndpointContract<undefined, StreamQualityResponse>;
-    POST: EndpointContract<Partial<StreamQuality>, StreamQualityResponse>;
+    GET: E<undefined, StreamQualityResponse>;
+    POST: E<Partial<StreamQuality>, StreamQualityResponse>;
   };
-  "/api/avds/stop": {
-    POST: EndpointContract<{ serial?: string; avd?: string }, AvdStopResponse>;
-  };
-  "/api/webcams": { GET: EndpointContract<undefined, WebcamsResponse> };
-  "/api/camera": { GET: EndpointContract<undefined, CameraResponse> };
-  "/api/camera/image": { PUT: EndpointContract<Blob, CameraImageResponse> };
-  "/api/avds/catalog": { GET: EndpointContract<undefined, AvdCatalogResponse> };
-  "/api/avds/create": {
-    POST: EndpointContract<
-      { name: string; profile: string; image: string },
-      AvdCreateResponse
-    >;
-  };
+  "/api/avds/stop": { POST: E<{ serial?: string; avd?: string }, AvdStopResponse> };
+  "/api/webcams": { GET: E<undefined, WebcamsResponse> };
+  "/api/camera": { GET: E<undefined, CameraResponse> };
+  "/api/camera/image": { PUT: E<Blob, CameraImageResponse> };
+  "/api/avds/catalog": { GET: E<undefined, AvdCatalogResponse> };
+  "/api/avds/create": { POST: E<{ name: string; profile: string; image: string }, AvdCreateResponse> };
   "/api/foldable": {
-    GET: EndpointContract<undefined, FoldableResponse>;
-    POST: EndpointContract<{ posture: FoldPosture; record?: boolean }, FoldableResponse>;
+    GET: E<undefined, FoldableResponse>;
+    POST: E<{ posture: FoldPosture; record?: boolean }, FoldableResponse>;
   };
   "/api/orientation": {
-    GET: EndpointContract<undefined, OrientationResponse>;
-    POST: EndpointContract<{ orientation: OrientationMode }, OrientationResponse>;
+    GET: E<undefined, OrientationResponse>;
+    POST: E<{ orientation: OrientationMode }, OrientationResponse>;
   };
   "/api/night-mode": {
-    GET: EndpointContract<undefined, NightModeResponse>;
-    POST: EndpointContract<{ mode: NightMode }, NightModeResponse>;
+    GET: E<undefined, NightModeResponse>;
+    POST: E<{ mode: NightMode }, NightModeResponse>;
   };
   "/api/font-scale": {
-    GET: EndpointContract<undefined, FontScaleResponse>;
-    POST: EndpointContract<{ scale: number }, FontScaleResponse>;
+    GET: E<undefined, FontScaleResponse>;
+    POST: E<{ scale: number }, FontScaleResponse>;
   };
   "/api/network": {
-    GET: EndpointContract<undefined, NetworkResponse>;
-    POST: EndpointContract<{ enabled: boolean }, NetworkResponse>;
+    GET: E<undefined, NetworkResponse>;
+    POST: E<{ enabled: boolean }, NetworkResponse>;
   };
-  "/api/logcat": { GET: EndpointContract<undefined, never> };
+  "/api/logcat": { GET: E<undefined, never> };
   "/api/screenshot": {
-    GET: EndpointContract<undefined, ScreenshotBase64Response | BinaryPngResponse>;
-    POST: EndpointContract<undefined, ScreenshotBase64Response | BinaryPngResponse>;
+    GET: E<undefined, ScreenshotBase64Response | BinaryPngResponse>;
+    POST: E<undefined, ScreenshotBase64Response | BinaryPngResponse>;
   };
-  "/api/foreground": { GET: EndpointContract<undefined, ForegroundResponse> };
-  "/api/accessibility": { GET: EndpointContract<undefined, AccessibilitySnapshot> };
+  "/api/foreground": { GET: E<undefined, ForegroundResponse> };
+  "/api/accessibility": { GET: E<undefined, AccessibilitySnapshot> };
   "/api/accessibility/tap": {
-    POST: EndpointContract<
-      { selector: AccessibilitySelector; record?: boolean },
-      AccessibilityTapResponse
-    >;
+    POST: E<{ selector: AccessibilitySelector; record?: boolean }, AccessibilityTapResponse>;
   };
-  "/api/tap": { POST: EndpointContract<TapRequest, EmptyResponse> };
-  "/api/swipe": { POST: EndpointContract<SwipeRequest, EmptyResponse> };
-  "/api/text": { POST: EndpointContract<TextRequest, EmptyResponse> };
-  "/api/key": { POST: EndpointContract<KeyRequest, EmptyResponse> };
+  "/api/tap": { POST: E<TapRequest, EmptyResponse> };
+  "/api/swipe": { POST: E<SwipeRequest, EmptyResponse> };
+  "/api/text": { POST: E<TextRequest, EmptyResponse> };
+  "/api/key": { POST: E<KeyRequest, EmptyResponse> };
   "/api/session": {
-    GET: EndpointContract<undefined, SessionPage>;
-    DELETE: EndpointContract<undefined, SessionClearResponse>;
+    GET: E<undefined, SessionPage>;
+    DELETE: E<undefined, SessionClearResponse>;
   };
-  "/api/session/export": { GET: EndpointContract<undefined, SessionExport> };
-  "/api/session/replay": {
-    POST: EndpointContract<{ multiplier?: number }, SessionMutationResponse>;
-  };
-  "/api/session/replay/stop": {
-    POST: EndpointContract<undefined, SessionMutationResponse>;
-  };
-  "/api/apps/install": { POST: EndpointContract<FormData, AppActionResponse> };
-  "/api/files/import": { POST: EndpointContract<FormData, FileImportResponse> };
-  "/api/apps/launch": {
-    POST: EndpointContract<{ packageName: string; activity?: string }, AppActionResponse>;
-  };
-  "/api/deep-link": {
-    POST: EndpointContract<{ url: string; packageName?: string }, AppActionResponse>;
-  };
-  "/api/apps/clear": {
-    POST: EndpointContract<{ packageName: string }, AppActionResponse>;
-  };
-  "/api/apps/force-stop": {
-    POST: EndpointContract<{ packageName: string }, AppActionResponse>;
-  };
-  "/api/apps/grant": {
-    POST: EndpointContract<{ packageName: string; permission: string }, AppActionResponse>;
-  };
+  "/api/session/export": { GET: E<undefined, SessionExport> };
+  "/api/session/replay": { POST: E<{ multiplier?: number }, SessionMutationResponse> };
+  "/api/session/replay/stop": { POST: E<undefined, SessionMutationResponse> };
+  "/api/apps/install": { POST: E<FormData, AppActionResponse> };
+  "/api/files/import": { POST: E<FormData, FileImportResponse> };
+  "/api/apps/launch": { POST: E<{ packageName: string; activity?: string }, AppActionResponse> };
+  "/api/deep-link": { POST: E<{ url: string; packageName?: string }, AppActionResponse> };
+  "/api/apps/clear": { POST: E<{ packageName: string }, AppActionResponse> };
+  "/api/apps/force-stop": { POST: E<{ packageName: string }, AppActionResponse> };
+  "/api/apps/grant": { POST: E<{ packageName: string; permission: string }, AppActionResponse> };
   "/api/location": {
-    GET: EndpointContract<undefined, LocationResponse>;
-    POST: EndpointContract<LocationRequest, LocationUpdateResponse>;
+    GET: E<undefined, LocationResponse>;
+    POST: E<LocationRequest, LocationUpdateResponse>;
   };
   "/api/route": {
-    GET: EndpointContract<undefined, RoutePlaybackSnapshot>;
-    POST: EndpointContract<RoutePlaybackRequest, RouteMutationResponse>;
-    DELETE: EndpointContract<undefined, RouteMutationResponse>;
+    GET: E<undefined, RoutePlaybackSnapshot>;
+    POST: E<RoutePlaybackRequest, RouteMutationResponse>;
+    DELETE: E<undefined, RouteMutationResponse>;
   };
   "/api/route/control": {
-    POST: EndpointContract<{ action: "pause" | "resume" | "stop" }, RouteMutationResponse>;
+    POST: E<{ action: "pause" | "resume" | "stop" }, RouteMutationResponse>;
   };
 };
 
@@ -943,135 +920,60 @@ const healthSchema = obj({
 });
 export type HealthResponse = ReturnType<typeof healthSchema>;
 
-export function parseApiInfoResponse(value: unknown) {
-  return apiInfoSchema(value, "API info response");
-}
+const named = <T>(parse: (value: unknown, name: string) => T, name: string) =>
+  (value: unknown) => parse(value, name);
 
-export function parseDeviceGridResponse(value: unknown) {
-  return deviceGridSchema(value);
-}
+export const parseApiInfoResponse = named(apiInfoSchema, "API info response");
+export const parseDeviceGridResponse = deviceGridSchema;
+export const parseDeviceListResponse = deviceListSchema;
+export const parseDeviceSelectionResponse = deviceSelectionSchema;
+export const parseStreamQualityResponse = streamQualitySchema;
+export const parseAvdStartResponse = avdStartSchema;
+export const parseWebcamsResponse = webcamsSchema;
+export const parseCameraResponse = cameraSchema;
+export const parseCameraImageResponse = cameraImageSchema;
+export const parseAvdStopResponse = avdStopSchema;
+export const parseOrientationResponse = orientationSchema;
+export const parseNightModeResponse = nightModeSchema;
 
-export function parseDeviceListResponse(value: unknown) {
-  return deviceListSchema(value);
-}
+const foldableSchema = okObj("foldable response", {
+  foldable: obj({
+    supported: boolean,
+    posture: enumOf([...FOLD_POSTURES, "unknown"]),
+    reason: opt(string),
+    displayChanged: opt(boolean),
+  }),
+});
+const parseFoldableResponse = foldableSchema;
 
-export function parseDeviceSelectionResponse(value: unknown) {
-  return deviceSelectionSchema(value);
-}
+const avdCatalogSchema = okObj("avd catalog response", {
+  profiles: array(obj({ id: string, name: string, manufacturer: string, foldable: boolean })),
+  images: array(obj({ id: string, name: string, abi: string })),
+});
+const parseAvdCatalogResponse = avdCatalogSchema;
 
-function parseStreamQualityResponse(value: unknown) {
-  return streamQualitySchema(value);
-}
+const avdCreateSchema = okObj("avd create response", { avd: string });
+const parseAvdCreateResponse = avdCreateSchema;
 
-export function parseAvdStartResponse(value: unknown) {
-  return avdStartSchema(value);
-}
-
-function parseWebcamsResponse(value: unknown) {
-  return webcamsSchema(value);
-}
-
-function parseCameraResponse(value: unknown) {
-  return cameraSchema(value);
-}
-
-function parseCameraImageResponse(value: unknown) {
-  return cameraImageSchema(value);
-}
-
-export function parseAvdStopResponse(value: unknown) {
-  return avdStopSchema(value);
-}
-
-export function parseOrientationResponse(value: unknown) {
-  return orientationSchema(value);
-}
-
-export function parseNightModeResponse(value: unknown) {
-  return nightModeSchema(value);
-}
-
-function parseFoldableResponse(value: unknown): FoldableResponse {
-  return okObj("foldable response", {
-    foldable: obj({
-      supported: boolean,
-      posture: enumOf([...FOLD_POSTURES, "unknown"]),
-      reason: opt(string),
-      displayChanged: opt(boolean),
-    }),
-  })(value);
-}
-
-function parseAvdCatalogResponse(value: unknown): AvdCatalogResponse {
-  return okObj("avd catalog response", {
-    profiles: array(obj({ id: string, name: string, manufacturer: string, foldable: boolean })),
-    images: array(obj({ id: string, name: string, abi: string })),
-  })(value);
-}
-
-function parseAvdCreateResponse(value: unknown): AvdCreateResponse {
-  return okObj("avd create response", { avd: string })(value);
-}
-
-export function parseFontScaleResponse(value: unknown) {
-  return fontScaleSchema(value);
-}
-
-export function parseNetworkResponse(value: unknown) {
-  return networkSchema(value);
-}
-
-export function parseForegroundResponse(value: unknown) {
-  return foregroundSchema(value);
-}
-
-export function parseAccessibilitySnapshot(value: unknown) {
-  return accessibilitySnapshotSchema(value);
-}
-
-export function parseAccessibilityTapResponse(value: unknown) {
-  return accessibilityTapSchema(value);
-}
-
-export function parseLocationResponse(value: unknown) {
-  return locationSchema(value, "location response");
-}
-
-export function parseLocationUpdateResponse(value: unknown) {
-  return locationUpdateSchema(value);
-}
-
-export function parseRoutePlaybackSnapshot(value: unknown) {
-  return routeSnapshotSchema(value, "route snapshot");
-}
-
-export function parseRouteMutationResponse(value: unknown) {
-  return routeMutationSchema(value);
-}
-
-export function parseSessionSnapshot(value: unknown) {
-  return sessionSnapshotSchema(value, "session snapshot");
-}
+export const parseFontScaleResponse = fontScaleSchema;
+export const parseNetworkResponse = networkSchema;
+export const parseForegroundResponse = foregroundSchema;
+export const parseAccessibilitySnapshot = accessibilitySnapshotSchema;
+export const parseAccessibilityTapResponse = accessibilityTapSchema;
+export const parseLocationResponse = named(locationSchema, "location response");
+export const parseLocationUpdateResponse = locationUpdateSchema;
+export const parseRoutePlaybackSnapshot = named(routeSnapshotSchema, "route snapshot");
+export const parseRouteMutationResponse = routeMutationSchema;
+export const parseSessionSnapshot = named(sessionSnapshotSchema, "session snapshot");
 
 export function parseSessionSummary(value: unknown, name = "session summary") {
   return sessionSummarySchema(value, name);
 }
 
-export function parseSessionPage(value: unknown) {
-  return sessionPageSchema(value, "session page");
-}
-
-export function parseSessionExport(value: unknown) {
-  return sessionExportSchema(value, "session export");
-}
-
-export function parseSessionMutationResponse(value: unknown) {
-  return sessionMutationSchema(value);
-}
-
-export function parseSessionClearResponse(value: unknown) {
-  return sessionClearSchema(value);
-}
+export const parseSessionPage = named(sessionPageSchema, "session page");
+export const parseSessionExport = named(sessionExportSchema, "session export");
+export const parseSessionMutationResponse = sessionMutationSchema;
+export const parseSessionClearResponse = sessionClearSchema;
 
 export function parseEmptyResponse(value: unknown): EmptyResponse {
   const root = record(value, "empty response");
@@ -1079,21 +981,10 @@ export function parseEmptyResponse(value: unknown): EmptyResponse {
   return { ok: true };
 }
 
-export function parseAppActionResponse(value: unknown) {
-  return appActionSchema(value);
-}
-
-export function parseFileImportResponse(value: unknown) {
-  return fileImportSchema(value);
-}
-
-export function parseScreenshotBase64Response(value: unknown) {
-  return screenshotSchema(value);
-}
-
-export function parseHealthResponse(value: unknown) {
-  return healthSchema(value, "health response");
-}
+export const parseAppActionResponse = appActionSchema;
+export const parseFileImportResponse = fileImportSchema;
+export const parseScreenshotBase64Response = screenshotSchema;
+export const parseHealthResponse = named(healthSchema, "health response");
 
 type AnySuccessParser = (value: unknown) => unknown;
 type ApiSuccessParserMap = {
