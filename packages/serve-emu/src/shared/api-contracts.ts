@@ -919,11 +919,7 @@ export const parseApiInfoResponse = named(apiInfoSchema, "API info response");
 export const parseDeviceGridResponse = deviceGridSchema;
 export const parseDeviceListResponse = deviceListSchema;
 export const parseDeviceSelectionResponse = deviceSelectionSchema;
-const parseStreamQualityResponse = streamQualitySchema;
 export const parseAvdStartResponse = avdStartSchema;
-const parseWebcamsResponse = webcamsSchema;
-const parseCameraResponse = cameraSchema;
-const parseCameraImageResponse = cameraImageSchema;
 export const parseAvdStopResponse = avdStopSchema;
 export const parseOrientationResponse = orientationSchema;
 export const parseNightModeResponse = nightModeSchema;
@@ -936,16 +932,13 @@ const foldableSchema = okObj("foldable response", {
     displayChanged: opt(boolean),
   }),
 });
-const parseFoldableResponse = foldableSchema;
 
 const avdCatalogSchema = okObj("avd catalog response", {
   profiles: array(obj({ id: string, name: string, manufacturer: string, foldable: boolean })),
   images: array(obj({ id: string, name: string, abi: string })),
 });
-const parseAvdCatalogResponse = avdCatalogSchema;
 
 const avdCreateSchema = okObj("avd create response", { avd: string });
-const parseAvdCreateResponse = avdCreateSchema;
 
 export const parseFontScaleResponse = fontScaleSchema;
 export const parseNetworkResponse = networkSchema;
@@ -967,11 +960,7 @@ export const parseSessionExport = named(sessionExportSchema, "session export");
 export const parseSessionMutationResponse = sessionMutationSchema;
 export const parseSessionClearResponse = sessionClearSchema;
 
-export function parseEmptyResponse(value: unknown): EmptyResponse {
-  const root = record(value, "empty response");
-  if (root.ok !== true) fail("empty response.ok must be true");
-  return { ok: true };
-}
+export const parseEmptyResponse = okObj("empty response", {});
 
 export const parseAppActionResponse = appActionSchema;
 export const parseFileImportResponse = fileImportSchema;
@@ -996,14 +985,14 @@ export const API_SUCCESS_PARSERS = {
   "/api/device-grid": { GET: parseDeviceGridResponse },
   "/api/devices/select": { POST: parseDeviceSelectionResponse },
   "/api/avds/start": { POST: parseAvdStartResponse },
-  "/api/webcams": { GET: parseWebcamsResponse },
-  "/api/camera": { GET: parseCameraResponse },
-  "/api/camera/image": { PUT: parseCameraImageResponse },
-  "/api/stream-quality": { GET: parseStreamQualityResponse, POST: parseStreamQualityResponse },
+  "/api/webcams": { GET: webcamsSchema },
+  "/api/camera": { GET: cameraSchema },
+  "/api/camera/image": { PUT: cameraImageSchema },
+  "/api/stream-quality": { GET: streamQualitySchema, POST: streamQualitySchema },
   "/api/avds/stop": { POST: parseAvdStopResponse },
-  "/api/avds/catalog": { GET: parseAvdCatalogResponse },
-  "/api/avds/create": { POST: parseAvdCreateResponse },
-  "/api/foldable": { GET: parseFoldableResponse, POST: parseFoldableResponse },
+  "/api/avds/catalog": { GET: avdCatalogSchema },
+  "/api/avds/create": { POST: avdCreateSchema },
+  "/api/foldable": { GET: foldableSchema, POST: foldableSchema },
   "/api/orientation": { GET: parseOrientationResponse, POST: parseOrientationResponse },
   "/api/night-mode": { GET: parseNightModeResponse, POST: parseNightModeResponse },
   "/api/font-scale": { GET: parseFontScaleResponse, POST: parseFontScaleResponse },

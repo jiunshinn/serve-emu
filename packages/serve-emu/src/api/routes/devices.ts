@@ -1,7 +1,5 @@
 import type { DeviceService } from "../../device-service.ts";
-import type {
-  StreamQuality,
-} from "../../shared/api-contracts.ts";
+import type { StreamQuality } from "../../shared/api-contracts.ts";
 import type { ApiDependencies } from "../dependencies.ts";
 import { ApiError } from "../api-error.ts";
 import type { ApiRoute } from "../router.ts";
@@ -148,45 +146,27 @@ export function deviceRoutes(): ApiRoute<ApiDependencies>[] {
         return Response.json({ ok: true, serial });
       }),
     },
-    ...settingRoutes(
-      "orientation",
-      "orientation",
-      choice("orientation", ["auto", "portrait", "landscape"] as const, "orientation must be auto, portrait, or landscape"),
-      (device, serial, signal) => device.orientation(serial, signal),
-      (device, serial, value, signal) => device.setOrientation(serial, value, signal),
-    ),
-    ...settingRoutes(
-      "night-mode",
-      "nightMode",
-      choice("mode", ["dark", "light", "auto"] as const, "mode must be dark, light, or auto"),
-      (device, serial, signal) => device.nightMode(serial, signal),
-      (device, serial, value, signal) => device.setNightMode(serial, value, signal),
-    ),
-    ...settingRoutes(
-      "font-scale",
-      "fontScale",
-      (payload) => {
-        const scale = Number(payload.scale);
-        if (!Number.isFinite(scale) || scale < 0.7 || scale > 2) {
-          throw new Error("scale must be a number between 0.7 and 2.0");
-        }
-        return scale;
-      },
-      (device, serial, signal) => device.fontScale(serial, signal),
-      (device, serial, value, signal) => device.setFontScale(serial, value, signal),
-    ),
-    ...settingRoutes(
-      "network",
-      "network",
-      (payload) => {
-        if (typeof payload.enabled !== "boolean") {
-          throw new Error("enabled must be a boolean");
-        }
-        return payload.enabled;
-      },
-      (device, serial, signal) => device.network(serial, signal),
-      (device, serial, value, signal) => device.setNetwork(serial, value, signal),
-    ),
+    ...settingRoutes("orientation", "orientation",
+      choice("orientation", ["auto", "portrait", "landscape"] as const,
+        "orientation must be auto, portrait, or landscape"),
+      (d, s, g) => d.orientation(s, g), (d, s, v, g) => d.setOrientation(s, v, g)),
+    ...settingRoutes("night-mode", "nightMode",
+      choice("mode", ["dark", "light", "auto"] as const,
+        "mode must be dark, light, or auto"),
+      (d, s, g) => d.nightMode(s, g), (d, s, v, g) => d.setNightMode(s, v, g)),
+    ...settingRoutes("font-scale", "fontScale", (payload) => {
+      const scale = Number(payload.scale);
+      if (!Number.isFinite(scale) || scale < 0.7 || scale > 2) {
+        throw new Error("scale must be a number between 0.7 and 2.0");
+      }
+      return scale;
+    },
+      (d, s, g) => d.fontScale(s, g), (d, s, v, g) => d.setFontScale(s, v, g)),
+    ...settingRoutes("network", "network", (payload) => {
+      if (typeof payload.enabled !== "boolean") throw new Error("enabled must be a boolean");
+      return payload.enabled;
+    },
+      (d, s, g) => d.network(s, g), (d, s, v, g) => d.setNetwork(s, v, g)),
     {
       method: "GET",
       path: "/api/stream-quality",

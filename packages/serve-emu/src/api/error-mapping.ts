@@ -57,6 +57,12 @@ const FOLDABLE_ERRORS: Record<FoldableError["code"], ApiErrorCode> = {
   unconfirmed: "downstream_failure",
 };
 
+const HTTP_BODY_ERRORS: Partial<Record<HttpBodyError["code"], readonly [ApiErrorCode, string?]>> = {
+  "payload-too-large": ["payload_too_large"],
+  "too-many-body-chunks": ["payload_too_large", "too-many-body-chunks"],
+  "invalid-json": ["invalid_json"],
+};
+
 const message = (err: unknown) =>
   err instanceof Error && err.message ? err.message : String(err);
 
@@ -95,16 +101,8 @@ export function toApiError(
     return api("conflict", message(err), err, "device-in-use");
   }
   if (err instanceof HttpBodyError) {
-    switch (err.code) {
-      case "payload-too-large":
-        return api("payload_too_large", message(err), err);
-      case "too-many-body-chunks":
-        return api("payload_too_large", message(err), err, err.code);
-      case "invalid-json":
-        return api("invalid_json", message(err), err);
-      default:
-        return api("invalid_request", message(err), err, err.code);
-    }
+    const [code, reason] = HTTP_BODY_ERRORS[err.code] ?? ["invalid_request", err.code];
+    return api(code, message(err), err, reason);
   }
   if (err instanceof MultipartUploadError) {
     return err.code === "upload-write-failed" || err.code === "upload-cleanup-failed"
