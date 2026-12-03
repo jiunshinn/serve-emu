@@ -72,10 +72,24 @@ globalThis.VideoDecoder = class {
 };
 `;
 let decodedKeyframes = 0;
+// When set, every WebSocket opens and closes at once with 1012 and no video,
+// as ws.ts does for a socket whose device session is no longer current.
+let restartCloses = false;
+let wsOpens = 0;
 const serve: ServerDependencies["serve"] = ((options: any) => {
   const productionFetch = options.fetch;
+  const productionOpen = options.websocket.open;
   return Bun.serve({
     ...options,
+    websocket: {
+      ...options.websocket,
+      open(ws: any) {
+        wsOpens++;
+        if (!restartCloses) return productionOpen(ws);
+        ws.send(JSON.stringify({ ok: false, code: "session_changed", error: "device session changed" }));
+        ws.close(1012, "device session changed");
+      },
+    },
     async fetch(req: Request, server: any) {
       const url = new URL(req.url);
       if (url.pathname === "/__test/control" && req.method === "POST") {
@@ -83,9 +97,12 @@ const serve: ServerDependencies["serve"] = ((options: any) => {
           reject?: boolean;
           clear?: boolean;
           encoder?: Partial<EncoderOptions>;
+          restartCloses?: boolean;
         };
         rejectInput = body.reject === true;
+        restartCloses = body.restartCloses === true;
         if (body.clear) {
+          wsOpens = 0;
           packets.length = 0;
           decodedKeyframes = 0;
           encoderOptions = { ...DEFAULT_ENCODER_OPTIONS };
@@ -94,6 +111,7 @@ const serve: ServerDependencies["serve"] = ((options: any) => {
         for (const encoder of encoders.values()) encoder.options = { ...encoderOptions };
         return Response.json({ ok: true });
       }
+      if (url.pathname === "/__test/ws-opens") return Response.json({ opens: wsOpens });
       if (url.pathname === "/__test/decoded") {
         if (req.method === "POST") decodedKeyframes++;
         return Response.json({ keyframes: decodedKeyframes });

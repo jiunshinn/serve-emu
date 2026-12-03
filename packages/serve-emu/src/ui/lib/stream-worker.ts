@@ -61,6 +61,11 @@ let url = "";
 let ws: WebSocket | null = null;
 let stopped = false;
 let reconnectDelay = 500;
+/**
+ * Service-restart (1012) closes since a socket last delivered a video frame.
+ * Only the first one reconnects at once; later ones use the normal backoff.
+ */
+let restartClosesWithoutFrame = 0;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let statsTimer: ReturnType<typeof setInterval> | null = null;
 let decoder: VideoDecoder | null = null;
@@ -552,7 +557,9 @@ const connect = (reason: "connect" | "reconnect") => {
   sock.onopen = () => {
     if (stopped || ws !== sock) return;
     openedOnce = true;
-    reconnectDelay = 500;
+    // After a service restart, wait for a frame before the backoff resets, so
+    // a server that keeps closing with 1012 meets a growing delay.
+    if (restartClosesWithoutFrame === 0) reconnectDelay = 500;
     requestClockSync();
     controlDropNotifiedGeneration = null;
     applyLifecycle(
@@ -572,9 +579,11 @@ const connect = (reason: "connect" | "reconnect") => {
     if (stopped || ws !== sock) return;
     ws = null;
     // Code 1012 (Service Restart) means the server already published the next
-    // device session: reconnect immediately instead of sleeping 500ms, while
-    // guarding with `openedOnce` so repeated 1012s fall back to normal backoff.
-    if (event.code === 1012 && openedOnce) {
+    // device session: reconnect immediately instead of sleeping 500ms. The
+    // count lives across sockets, so 1012s that repeat before any frame
+    // arrives fall back to normal backoff instead of a tight loop.
+    if (event.code === 1012 && openedOnce && restartClosesWithoutFrame === 0) {
+      restartClosesWithoutFrame++;
       reconnectDelay = 500;
       beginWorkerGeneration("connecting", "reconnect");
       retryTimer = setTimeout(() => {
@@ -635,6 +644,7 @@ const connect = (reason: "connect" | "reconnect") => {
       } catch {}
       return;
     }
+    restartClosesWithoutFrame = 0;
     feedFrame(e.data as ArrayBuffer, lifecycle.generation);
   };
 };
@@ -718,6 +728,7 @@ workerPort.addEventListener("message", (e: MessageEvent) => {
       if (!canvas || !ctx) return;
       if (stopped) {
         reconnectDelay = 500;
+        restartClosesWithoutFrame = 0;
         start();
       }
       break;
