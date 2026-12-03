@@ -261,6 +261,11 @@ export async function listWebcams(
   );
 }
 
+const CAMERA_MODES: Record<CameraDirection, string> = {
+  back: "webcam<N>, emulated, uploaded, virtualscene, environment, none",
+  front: "webcam<N>, emulated, uploaded, environment, none",
+};
+
 function validateCameraMode(direction: CameraDirection, mode: string): void {
   if (
     mode === "uploaded" || NAMED_CAMERA_MODES.has(mode) ||
@@ -270,12 +275,8 @@ function validateCameraMode(direction: CameraDirection, mode: string): void {
   ) {
     return;
   }
-  const modes =
-    direction === "back"
-      ? "webcam<N>, emulated, uploaded, virtualscene, environment, none"
-      : "webcam<N>, emulated, uploaded, environment, none";
   throw new Error(
-    `--camera-${direction} must be one of ${modes}, or videofile:/imagefile:/image360:<path> (got "${mode}").`,
+    `--camera-${direction} must be one of ${CAMERA_MODES[direction]}, or videofile:/imagefile:/image360:<path> (got "${mode}").`,
   );
 }
 
@@ -285,13 +286,11 @@ export function cameraArgs(opts: Pick<StartEmulatorOpts, "cameraBack" | "cameraF
   if (!allowFiles && [opts.cameraBack, opts.cameraFront].some((mode) => mode !== undefined && FILE_CAMERA_MODE.test(mode))) {
     throw new Error("File camera modes are only available from the CLI.");
   }
-  if (opts.cameraBack !== undefined) {
-    validateCameraMode("back", opts.cameraBack);
-    args.push("-camera-back", opts.cameraBack);
-  }
-  if (opts.cameraFront !== undefined) {
-    validateCameraMode("front", opts.cameraFront);
-    args.push("-camera-front", opts.cameraFront);
+  for (const direction of ["back", "front"] as const) {
+    const mode = direction === "back" ? opts.cameraBack : opts.cameraFront;
+    if (mode === undefined) continue;
+    validateCameraMode(direction, mode);
+    args.push(`-camera-${direction}`, mode);
   }
   // The emulator hands each webcam to one camera and leaves the other empty.
   if (opts.cameraBack === opts.cameraFront && WEBCAM_MODE.test(opts.cameraBack ?? "")) {
