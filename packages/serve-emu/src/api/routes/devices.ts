@@ -1,3 +1,4 @@
+import type { DeviceService } from "../../device-service.ts";
 import type {
   StreamQuality,
 } from "../../shared/api-contracts.ts";
@@ -147,95 +148,45 @@ export function deviceRoutes(): ApiRoute<ApiDependencies>[] {
         return Response.json({ ok: true, serial });
       }),
     },
-    {
-      method: "GET",
-      path: "/api/orientation",
-      handler: deviceGet("orientation", (device, serial, signal) =>
-        device.orientation(serial, signal),
-      ),
-    },
-    {
-      method: "POST",
-      path: "/api/orientation",
-      handler: deviceSet(
-        "orientation",
-        "orientation",
-        choice(
-          "orientation",
-          ["auto", "portrait", "landscape"] as const,
-          "orientation must be auto, portrait, or landscape",
-        ),
-        (device, serial, value, signal) =>
-          device.setOrientation(serial, value, signal),
-      ),
-    },
-    {
-      method: "GET",
-      path: "/api/night-mode",
-      handler: deviceGet("nightMode", (device, serial, signal) =>
-        device.nightMode(serial, signal),
-      ),
-    },
-    {
-      method: "POST",
-      path: "/api/night-mode",
-      handler: deviceSet(
-        "nightMode",
-        "night mode",
-        choice(
-          "mode",
-          ["dark", "light", "auto"] as const,
-          "mode must be dark, light, or auto",
-        ),
-        (device, serial, value, signal) =>
-          device.setNightMode(serial, value, signal),
-      ),
-    },
-    {
-      method: "GET",
-      path: "/api/font-scale",
-      handler: deviceGet("fontScale", (device, serial, signal) =>
-        device.fontScale(serial, signal),
-      ),
-    },
-    {
-      method: "POST",
-      path: "/api/font-scale",
-      handler: deviceSet(
-        "fontScale",
-        "font scale",
-        (payload) => {
-          const scale = Number(payload.scale);
-          if (!Number.isFinite(scale) || scale < 0.7 || scale > 2) {
-            throw new Error("scale must be a number between 0.7 and 2.0");
-          }
-          return scale;
-        },
-        (device, serial, value, signal) => device.setFontScale(serial, value, signal),
-      ),
-    },
-    {
-      method: "GET",
-      path: "/api/network",
-      handler: deviceGet("network", (device, serial, signal) =>
-        device.network(serial, signal),
-      ),
-    },
-    {
-      method: "POST",
-      path: "/api/network",
-      handler: deviceSet(
-        "network",
-        "network",
-        (payload) => {
-          if (typeof payload.enabled !== "boolean") {
-            throw new Error("enabled must be a boolean");
-          }
-          return payload.enabled;
-        },
-        (device, serial, value, signal) => device.setNetwork(serial, value, signal),
-      ),
-    },
+    ...settingRoutes(
+      "orientation",
+      "orientation",
+      choice("orientation", ["auto", "portrait", "landscape"] as const, "orientation must be auto, portrait, or landscape"),
+      (device, serial, signal) => device.orientation(serial, signal),
+      (device, serial, value, signal) => device.setOrientation(serial, value, signal),
+    ),
+    ...settingRoutes(
+      "night-mode",
+      "nightMode",
+      choice("mode", ["dark", "light", "auto"] as const, "mode must be dark, light, or auto"),
+      (device, serial, signal) => device.nightMode(serial, signal),
+      (device, serial, value, signal) => device.setNightMode(serial, value, signal),
+    ),
+    ...settingRoutes(
+      "font-scale",
+      "fontScale",
+      (payload) => {
+        const scale = Number(payload.scale);
+        if (!Number.isFinite(scale) || scale < 0.7 || scale > 2) {
+          throw new Error("scale must be a number between 0.7 and 2.0");
+        }
+        return scale;
+      },
+      (device, serial, signal) => device.fontScale(serial, signal),
+      (device, serial, value, signal) => device.setFontScale(serial, value, signal),
+    ),
+    ...settingRoutes(
+      "network",
+      "network",
+      (payload) => {
+        if (typeof payload.enabled !== "boolean") {
+          throw new Error("enabled must be a boolean");
+        }
+        return payload.enabled;
+      },
+      (device, serial, signal) => device.network(serial, signal),
+      (device, serial, value, signal) => device.setNetwork(serial, value, signal),
+    ),
     {
       method: "GET",
       path: "/api/stream-quality",
@@ -254,6 +205,24 @@ export function deviceRoutes(): ApiRoute<ApiDependencies>[] {
           ),
         );
       }),
+    },
+  ];
+}
+
+/** GET and POST handlers for one device setting at `/api/<path>`. */
+function settingRoutes<const Key extends string, Value>(
+  path: string,
+  key: Key,
+  validate: (payload: Record<string, unknown>) => Value,
+  get: (device: DeviceService, serial: string, signal: AbortSignal) => Promise<unknown>,
+  set: (device: DeviceService, serial: string, value: Value, signal: AbortSignal) => Promise<unknown>,
+): ApiRoute<ApiDependencies>[] {
+  return [
+    { method: "GET", path: `/api/${path}`, handler: deviceGet(key, get) },
+    {
+      method: "POST",
+      path: `/api/${path}`,
+      handler: deviceSet(key, path.replace("-", " "), validate, set),
     },
   ];
 }

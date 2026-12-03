@@ -70,7 +70,9 @@ export function deviceSet<const Key extends string, Value>(
   ) => Promise<unknown>,
 ): ApiRouteHandler<ApiDependencies> {
   return jsonHandler(async (req, deps) => {
-    const value = validate(await readObject(req, deps, label));
+    const value = validate(
+      await readObject(req, deps, `${label} payload must be an object`),
+    );
     return Response.json({
       ok: true,
       [key]: await deps.runForContext(

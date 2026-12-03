@@ -42,29 +42,12 @@ const accessibilityTap: ApiRouteHandler<ApiDependencies> = jsonHandler(
     const selector = parseAccessibilitySelector(body.selector ?? body);
     const snapshot = await deps.readAccessibilitySnapshot(context, 1_000);
     const node = findAccessibilityNode(snapshot.nodes, selector);
-    const centerX = (node.bounds.left + node.bounds.right) / 2;
-    const centerY = (node.bounds.top + node.bounds.bottom) / 2;
-    const width = Math.max(
-      ...snapshot.nodes.map((entry) => entry.bounds.right),
-      context.screen.width,
-    );
-    const height = Math.max(
-      ...snapshot.nodes.map((entry) => entry.bounds.bottom),
-      context.screen.height,
-    );
-    const x = centerX / width;
-    const y = centerY / height;
-    if (
-      !Number.isFinite(x) ||
-      !Number.isFinite(y) ||
-      x < 0 ||
-      x > 1 ||
-      y < 0 ||
-      y > 1
-    ) {
-      throw new Error(
-        "matched accessibility node is outside the current stream bounds",
-      );
+    const width = Math.max(context.screen.width, ...snapshot.nodes.map((entry) => entry.bounds.right));
+    const height = Math.max(context.screen.height, ...snapshot.nodes.map((entry) => entry.bounds.bottom));
+    const x = (node.bounds.left + node.bounds.right) / 2 / width;
+    const y = (node.bounds.top + node.bounds.bottom) / 2 / height;
+    if (![x, y].every((value) => Number.isFinite(value) && value >= 0 && value <= 1)) {
+      throw new Error("matched accessibility node is outside the current stream bounds");
     }
     const accepted = deps.enqueueGesture(
       context,
