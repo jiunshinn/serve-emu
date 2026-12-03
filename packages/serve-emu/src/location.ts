@@ -9,18 +9,7 @@ import { CommandFailureError } from "./command-failure.ts";
 
 export type { GeoFix } from "./shared/api-contracts.ts";
 import type { GeoFix } from "./shared/api-contracts.ts";
-
-function finiteNumber(value: unknown, name: string): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new Error(`${name} must be a finite number`);
-  }
-  return value;
-}
-
-function optionalNumber(value: unknown, name: string): number | undefined {
-  if (value === undefined || value === null) return undefined;
-  return finiteNumber(value, name);
-}
+import { finiteNumber, optionalNumber } from "./shared/validate.ts";
 
 function optionalInteger(value: unknown, name: string): number | undefined {
   const n = optionalNumber(value, name);

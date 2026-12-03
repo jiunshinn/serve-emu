@@ -1,6 +1,7 @@
 import { publicErrorMessage } from "./command-failure.ts";
 import type { GeoFix } from "./location.ts";
 import { MAX_ROUTE_WAYPOINTS } from "./shared/route-limits.ts";
+import { finiteNumber, isRecord, optionalNumber } from "./shared/validate.ts";
 
 export type {
   RoutePlaybackRequest,
@@ -60,18 +61,6 @@ const SYSTEM_CLOCK: RoutePlaybackClock = {
     clearInterval(handle as ReturnType<typeof setInterval>),
 };
 
-function finiteNumber(value: unknown, name: string): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new Error(`${name} must be a finite number`);
-  }
-  return value;
-}
-
-function optionalNumber(value: unknown, name: string): number | undefined {
-  if (value === undefined || value === null) return undefined;
-  return finiteNumber(value, name);
-}
-
 function clamp(n: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, n));
 }
@@ -124,10 +113,6 @@ function interpolate(a: RouteWaypoint, b: RouteWaypoint, t: number): GeoFix {
     ...(altitude === undefined ? {} : { altitude }),
     velocity: a.velocity ?? b.velocity,
   };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function parseWaypoint(value: unknown, index: number): RouteWaypoint {
@@ -339,10 +324,6 @@ export class RoutePlayback {
     return this.snapshot();
   }
 
-  #tick(runId: number): void {
-    void this.#tickNow(runId);
-  }
-
   async #tickNow(runId: number): Promise<void> {
     if (
       !this.#isRunActive(runId) ||
@@ -437,7 +418,7 @@ export class RoutePlayback {
     if (!this.#isRunActive(runId) || this.#status !== "running") return;
     this.#clearTimer();
     const handle = this.#clock.setInterval(
-      () => this.#tick(runId),
+      () => void this.#tickNow(runId),
       this.#intervalMs,
     );
     if (!this.#isRunActive(runId) || this.#status !== "running") {

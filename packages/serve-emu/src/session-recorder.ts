@@ -2,6 +2,7 @@ import { publicErrorMessage } from "./command-failure.ts";
 import { normalizeTextForControl, type Gesture } from "./input.ts";
 import type { GeoFix } from "./location.ts";
 import type { FoldPosture } from "./shared/foldable-contracts.ts";
+import { isRecord } from "./shared/validate.ts";
 
 // Wire shapes live in the shared contract so the UI parser and the server
 // cannot drift apart.
@@ -66,12 +67,12 @@ export class SessionReplayConflictError extends Error {
 }
 
 export function parseSessionReplayMultiplier(value: unknown): number {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!isRecord(value)) {
     throw new SessionReplayValidationError(
       "session replay payload must be an object",
     );
   }
-  const raw = (value as Record<string, unknown>).multiplier;
+  const raw = value.multiplier;
   if (raw !== undefined && typeof raw !== "number") {
     throw new SessionReplayValidationError("multiplier must be a number");
   }
