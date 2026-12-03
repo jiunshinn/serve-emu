@@ -2,15 +2,14 @@ import { describe, expect, test } from "bun:test";
 import { AppManagementError } from "../src/app-management.ts";
 import { CommandFailureError } from "../src/command-failure.ts";
 import { parseApiFailure, type ApiErrorCode } from "../src/shared/api-contracts.ts";
-import { createHarness, response } from "./helpers/server-harness.ts";
+import { createHarness, jsonInit, response } from "./helpers/server-harness.ts";
 
 const ORIGIN = "http://127.0.0.1:33040";
-const json = (body: unknown, init: RequestInit = {}): RequestInit => ({
-  method: "POST",
-  ...init,
-  headers: { "content-type": "application/json", origin: ORIGIN, ...(init.headers as Record<string, string>) },
-  body: typeof body === "string" ? body : JSON.stringify(body),
-});
+const json = (body: unknown, init: RequestInit = {}): RequestInit =>
+  jsonInit(body, {
+    ...init,
+    headers: { origin: ORIGIN, ...(init.headers as Record<string, string>) },
+  });
 
 type Case = readonly [name: string, status: number, code: ApiErrorCode, run: () => Promise<Response>];
 

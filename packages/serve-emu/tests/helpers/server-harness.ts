@@ -392,6 +392,19 @@ async function text(
 
 const JSON_HEADERS = { "content-type": "application/json" };
 
+/** `RequestInit` that sends `body` as JSON; string bodies pass through raw. */
+function jsonInit(body: unknown, init: RequestInit = {}): RequestInit {
+  return {
+    method: "POST",
+    ...init,
+    headers: {
+      ...JSON_HEADERS,
+      ...(init.headers as Record<string, string> | undefined),
+    },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  };
+}
+
 /** An unread JSON POST response, for callers that parse it themselves. */
 function postJson(harness: Harness, path: string, body: unknown): Promise<Response> {
   return call(harness, path, {
@@ -426,6 +439,7 @@ export {
   health,
   INERT_RECOVERY_CLOCK,
   json,
+  jsonInit,
   postJson,
   response,
   stopHarnesses,

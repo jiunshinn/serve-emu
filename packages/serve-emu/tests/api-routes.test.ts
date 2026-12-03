@@ -6,7 +6,7 @@ import {
   parseApiFailure,
   type ApiErrorCode,
 } from "../src/shared/api-contracts.ts";
-import { createHarness, response } from "./helpers/server-harness.ts";
+import { createHarness, jsonInit as json, response } from "./helpers/server-harness.ts";
 
 const EXPECTED_ROUTES = [
   ["GET", "/api"],
@@ -66,12 +66,6 @@ const EXPECTED_ROUTES = [
 async function failureCode(res: Response): Promise<ApiErrorCode> {
   return parseApiFailure(await res.json()).error.code;
 }
-
-const json = (body: unknown): RequestInit => ({
-  method: "POST",
-  headers: { "content-type": "application/json" },
-  body: JSON.stringify(body),
-});
 
 describe("production API routing", () => {
   test("registers every production route including paginated session export", () => {

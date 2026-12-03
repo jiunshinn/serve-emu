@@ -2,11 +2,7 @@ import { expect, test } from "bun:test";
 import { CommandFailureError } from "../src/command-failure.ts";
 import { EmulatorCameraConflictError, type StartEmulatorOpts } from "../src/emulator.ts";
 import { parseApiResponse } from "../src/shared/api-contracts.ts";
-import { createHarness, response } from "./helpers/server-harness.ts";
-
-const post = (body: unknown): RequestInit => ({
-  method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
-});
+import { createHarness, jsonInit as post, response } from "./helpers/server-harness.ts";
 
 test("AVD camera modes are validated before launch and forwarded, with omitted defaults", async () => {
   const launches: StartEmulatorOpts[] = [];
