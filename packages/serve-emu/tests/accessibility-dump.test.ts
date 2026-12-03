@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { getAccessibilitySnapshot } from "../src/accessibility.ts";
 import type { ExecOpts, ExecResult, execText } from "../src/exec.ts";
+import { execResultOf as result } from "./helpers/exec-fake.ts";
 
 type ExecCall = { args: string[]; opts: ExecOpts };
 
@@ -8,18 +9,6 @@ const XML =
   '<hierarchy><node text="OK" resource-id="" class="android.widget.Button" ' +
   'package="com.example" content-desc="" clickable="true" enabled="true" ' +
   'bounds="[0,0][100,50]" /></hierarchy>';
-
-function result(overrides: Partial<ExecResult<string>> = {}): ExecResult<string> {
-  return {
-    status: 0,
-    signal: null,
-    stdout: "",
-    stderr: "",
-    timedOut: false,
-    error: null,
-    ...overrides,
-  };
-}
 
 type Step = "dump" | "cat" | "rm";
 

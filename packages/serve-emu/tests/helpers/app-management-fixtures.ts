@@ -7,19 +7,9 @@ export type ExecCall = {
   opts: ExecOpts | undefined;
 };
 
-export function result(
-  overrides: Partial<ExecResult<string>> = {},
-): ExecResult<string> {
-  return {
-    status: 0,
-    signal: null,
-    stdout: "",
-    stderr: "",
-    timedOut: false,
-    error: null,
-    ...overrides,
-  };
-}
+import { execResultOf as result } from "./exec-fake.ts";
+
+export { result };
 
 export function upload(
   overrides: Partial<LocalUploadFile> = {},
