@@ -39,7 +39,6 @@ export type SessionStatus = "streaming" | "stopped" | "error";
 export type DeviceSize = { width: number; height: number };
 export type Device = { serial: string; state: string };
 
-export type GridDeviceKind = "physical" | "emulator" | "avd";
 export type OrientationMode = "auto" | "portrait" | "landscape";
 export type NightMode = "auto" | "dark" | "light";
 export type FoldableResponse = ApiSuccess<{ foldable: FoldableState }>;
@@ -106,12 +105,6 @@ export type SessionEvent =
   | GestureSessionEvent
   | LocationSessionEvent
   | PostureSessionEvent;
-export type SessionReplayStatus =
-  | "idle"
-  | "running"
-  | "completed"
-  | "cancelled"
-  | "error";
 export type LogcatLine = { line: string; at: string };
 export type LogcatEventMap = {
   ready: {
@@ -863,7 +856,6 @@ const healthClientSchema = obj({
   bufferedBytes: number,
   awaitingKeyFrame: boolean,
 });
-export type HealthClient = ReturnType<typeof healthClientSchema>;
 
 function parseErrorMeta(value: unknown): Record<string, string | number> | null {
   if (value === null) return null;
@@ -927,11 +919,11 @@ export const parseApiInfoResponse = named(apiInfoSchema, "API info response");
 export const parseDeviceGridResponse = deviceGridSchema;
 export const parseDeviceListResponse = deviceListSchema;
 export const parseDeviceSelectionResponse = deviceSelectionSchema;
-export const parseStreamQualityResponse = streamQualitySchema;
+const parseStreamQualityResponse = streamQualitySchema;
 export const parseAvdStartResponse = avdStartSchema;
-export const parseWebcamsResponse = webcamsSchema;
-export const parseCameraResponse = cameraSchema;
-export const parseCameraImageResponse = cameraImageSchema;
+const parseWebcamsResponse = webcamsSchema;
+const parseCameraResponse = cameraSchema;
+const parseCameraImageResponse = cameraImageSchema;
 export const parseAvdStopResponse = avdStopSchema;
 export const parseOrientationResponse = orientationSchema;
 export const parseNightModeResponse = nightModeSchema;
