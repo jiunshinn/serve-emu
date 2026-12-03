@@ -6,7 +6,9 @@ import {
   SessionChangedError,
   type DisposeDeviceSessionOpts,
   type ManagedDeviceSession,
+  type SessionClient,
 } from "../src/device-session-context.ts";
+import type { GeoFix } from "../src/location.ts";
 import type { ScrcpySession } from "../src/scrcpy.ts";
 import { deferred, type Deferred } from "./helpers/deferred.ts";
 import { fakeScrcpy, type FakeScrcpy } from "./helpers/server-harness.ts";
@@ -36,12 +38,17 @@ function activeSession(
   serial: string,
   generation: number,
   scrcpy: ScrcpySession = fakeScrcpy(serial),
+  opts: {
+    applyLocation?: (serial: string, fix: GeoFix, signal: AbortSignal) => Promise<void>;
+    closeClient?: (client: SessionClient, code: number, reason: string) => void;
+  } = {},
 ): ActiveDeviceSession {
   return new ActiveDeviceSession({
     serial,
     generation,
     scrcpy,
-    applyLocation: async () => {},
+    applyLocation: opts.applyLocation ?? (async () => {}),
+    closeClient: opts.closeClient,
   });
 }
 
@@ -125,11 +132,7 @@ describe("ActiveDeviceSession disposal", () => {
     const scrcpy = fakeScrcpy("device-a");
     let cleanupCalls = 0;
     let clientCloseCalls = 0;
-    const context = new ActiveDeviceSession({
-      serial: "device-a",
-      generation: 7,
-      scrcpy: closingWith(scrcpy, () => scrcpyClosed.resolve()),
-      applyLocation: async () => {},
+    const context = activeSession("device-a", 7, closingWith(scrcpy, () => scrcpyClosed.resolve()), {
       closeClient: () => {
         clientCloseCalls += 1;
       },
@@ -177,12 +180,11 @@ describe("ActiveDeviceSession disposal", () => {
       [new Error("adb: device unauthorized")],
       "scrcpy cleanup failed",
     );
-    const context = new ActiveDeviceSession({
-      serial: "device-a",
-      generation: 9,
-      scrcpy: closingWith(fakeScrcpy("device-a"), () => closeGate.promise),
-      applyLocation: async () => {},
-    });
+    const context = activeSession(
+      "device-a",
+      9,
+      closingWith(fakeScrcpy("device-a"), () => closeGate.promise),
+    );
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => {
       unhandled.push(reason);
@@ -248,10 +250,7 @@ describe("ActiveDeviceSession route playback", () => {
   test("binds its serial and cannot publish a location after the session ends", async () => {
     const applying = deferred<void>();
     const applied: string[] = [];
-    const session = new ActiveDeviceSession({
-      serial: "emulator-5554",
-      generation: 3,
-      scrcpy: fakeScrcpy("emulator-5554"),
+    const session = activeSession("emulator-5554", 3, fakeScrcpy("emulator-5554"), {
       applyLocation: async (serial) => {
         applied.push(serial);
         await applying.promise;

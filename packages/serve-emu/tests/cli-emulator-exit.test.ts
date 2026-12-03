@@ -51,16 +51,12 @@ describe("an --avd emulator exiting (#73)", () => {
     expect(exits).toEqual([{ serial: "emulator-5554", code: null, signal: "SIGKILL" }]);
   });
 
-  test("is ignored after a switch to another device", () => {
+  test.each([
+    ["switched away", "emulator-5556"],
+    ["stopped by a client", null],
+  ] as const)("is ignored after the device was %s", (_case, deviceSerial) => {
     const { launch, exit } = launchedEmulator();
-    const { exits } = watch(launch, () => "emulator-5556");
-    exit(0);
-    expect(exits).toEqual([]);
-  });
-
-  test("is ignored after a client stopped the device on purpose", () => {
-    const { launch, exit } = launchedEmulator();
-    const { exits } = watch(launch, () => null);
+    const { exits } = watch(launch, () => deviceSerial);
     exit(0);
     expect(exits).toEqual([]);
   });

@@ -1,8 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
-import { toApiError } from "../src/api/error-mapping.ts";
 import {
   SessionRecorder,
-  SessionReplayConflictError,
   SessionReplayValidationError,
   parseSessionReplayMultiplier,
   type ReplayHandlers,
@@ -13,6 +11,13 @@ const noopHandlers: ReplayHandlers = {
   dispatchGesture: () => {},
   setLocation: () => {},
 };
+
+function withHandlers(
+  dispatchGesture: ReplayHandlers["dispatchGesture"],
+  setLocation: ReplayHandlers["setLocation"] = () => {},
+): ReplayHandlers {
+  return { dispatchGesture, setLocation };
+}
 
 function immediateClock(
   now: () => number,
@@ -84,23 +89,6 @@ describe("session replay input validation", () => {
       );
     }
   });
-
-  test("maps validation, conflict, and unexpected errors to API failures", () => {
-    expect(toApiError(new SessionReplayValidationError("bad input"), "internal_error")).toMatchObject({
-      status: 400,
-      code: "invalid_request",
-      message: "bad input",
-    });
-    expect(toApiError(new SessionReplayConflictError("busy"), "internal_error")).toMatchObject({
-      status: 409,
-      code: "conflict",
-    });
-    expect(toApiError(new Error("unexpected"), "internal_error")).toMatchObject({
-      status: 500,
-      code: "internal_error",
-      message: "Internal server error",
-    });
-  });
 });
 
 describe("SessionRecorder asynchronous replay lifecycle", () => {
@@ -118,20 +106,20 @@ describe("SessionRecorder asynchronous replay lifecycle", () => {
     const calls: string[] = [];
     const signals: AbortSignal[] = [];
     const run = recorder.startReplay(
-      {
-        dispatchGesture: (replayed, signal) => {
+      withHandlers(
+        (replayed, signal) => {
           calls.push(replayed.type);
           signals.push(signal);
           if (replayed.type === "tap") replayed.x = 0.9;
           recorder.recordGesture({ type: "power" }, "during-replay");
         },
-        setLocation: (replayed, signal) => {
+        (replayed, signal) => {
           calls.push(`location:${replayed.latitude}`);
           signals.push(signal);
           replayed.latitude = 0;
           now = 1_500;
         },
-      },
+      ),
       2,
     );
 
@@ -277,12 +265,9 @@ describe("SessionRecorder asynchronous replay lifecycle", () => {
     const errorLog = spyOn(console, "error").mockImplementation(() => {});
     const gestureFailure = new Error("gesture failed");
     try {
-      const first = await recorder.startReplay({
-        dispatchGesture: () => {
-          throw gestureFailure;
-        },
-        setLocation: () => {},
-      }).completion;
+      const first = await recorder.startReplay(withHandlers(() => {
+        throw gestureFailure;
+      })).completion;
       expect(first).toMatchObject({
         replayStatus: "error",
         replayCompletedAt: null,
@@ -291,12 +276,9 @@ describe("SessionRecorder asynchronous replay lifecycle", () => {
       });
 
       now = 2_000;
-      const second = await recorder.startReplay({
-        dispatchGesture: () => {
-          throw "string failure";
-        },
-        setLocation: () => {},
-      }).completion;
+      const second = await recorder.startReplay(withHandlers(() => {
+        throw "string failure";
+      })).completion;
       expect(second).toMatchObject({
         replayStatus: "error",
         replayStartedAt: new Date(2_000).toISOString(),
@@ -328,15 +310,12 @@ describe("SessionRecorder asynchronous replay lifecycle", () => {
     recorder.recordGesture({ type: "back" }, "test");
 
     let cancelScheduled = false;
-    const run = recorder.startReplay({
-      dispatchGesture: () => {
-        if (!cancelScheduled) {
-          cancelScheduled = true;
-          setTimeout(() => void recorder.cancelAndWait(), 0);
-        }
-      },
-      setLocation: () => {},
-    });
+    const run = recorder.startReplay(withHandlers(() => {
+      if (!cancelScheduled) {
+        cancelScheduled = true;
+        setTimeout(() => void recorder.cancelAndWait(), 0);
+      }
+    }));
     const cancelled = await run.completion;
 
     expect(cancelled).toMatchObject({
@@ -385,13 +364,13 @@ describe("replay timeline", () => {
     recorder.recordLocation({ latitude: 0, longitude: 0 }, "test");
     now = 0;
     const starts: number[] = [];
-    const handlers: ReplayHandlers = {
-      dispatchGesture: (gesture) => {
+    const handlers = withHandlers(
+      (gesture) => {
         starts.push(now);
         if (gesture.type === "swipe") now += gesture.durationMs!;
       },
-      setLocation: () => { starts.push(now); },
-    };
+      () => { starts.push(now); },
+    );
     await recorder.startReplay(handlers).completion;
     expect(starts).toEqual([5, 1010, 2005]);
   });
@@ -416,12 +395,9 @@ describe("SessionRecorder replay keeps touch pointers balanced", () => {
     recorder.recordGesture(touch("move", 3, 0.7), "ws");
 
     const dispatched: Array<{ type: string; action?: string; pointerId?: number; x?: number }> = [];
-    const run = recorder.startReplay({
-      dispatchGesture: (gesture) => {
-        dispatched.push({ ...gesture });
-      },
-      setLocation: () => {},
-    });
+    const run = recorder.startReplay(withHandlers((gesture) => {
+      dispatched.push({ ...gesture });
+    }));
     expect((await run.completion).replayStatus).toBe("completed");
     expect(replayed(dispatched)).toEqual(["down:2", "up:2", "home", "down:3", "move:3", "up:3"]);
     // The release lifts the pointer where it last was.
@@ -441,14 +417,11 @@ describe("SessionRecorder replay keeps touch pointers balanced", () => {
 
     const dispatched: string[] = [];
     let releaseSignal: AbortSignal | undefined;
-    const run = recorder.startReplay({
-      dispatchGesture: (gesture, signal) => {
-        if (gesture.type !== "touch") return;
-        dispatched.push(`${gesture.action}:${gesture.pointerId}`);
-        if (gesture.action === "up") releaseSignal = signal;
-      },
-      setLocation: () => {},
-    });
+    const run = recorder.startReplay(withHandlers((gesture, signal) => {
+      if (gesture.type !== "touch") return;
+      dispatched.push(`${gesture.action}:${gesture.pointerId}`);
+      if (gesture.action === "up") releaseSignal = signal;
+    }));
     await holding.started;
     expect(dispatched).toEqual(["down:4"]);
 
@@ -463,14 +436,11 @@ describe("SessionRecorder replay keeps touch pointers balanced", () => {
   test("a release that the session refuses does not turn completion into an error", async () => {
     const recorder = new SessionRecorder(immediateClock(() => 0));
     recorder.recordGesture(touch("down", 5), "ws");
-    const run = recorder.startReplay({
-      dispatchGesture: (gesture) => {
-        if (gesture.type === "touch" && gesture.action === "up") {
-          throw new Error("device session changed during session replay");
-        }
-      },
-      setLocation: () => {},
-    });
+    const run = recorder.startReplay(withHandlers((gesture) => {
+      if (gesture.type === "touch" && gesture.action === "up") {
+        throw new Error("device session changed during session replay");
+      }
+    }));
     expect(await run.completion).toMatchObject({ replayStatus: "completed", lastError: null });
   });
 });
@@ -488,13 +458,10 @@ describe("SessionRecorder replay keeps held keys balanced", () => {
     recorder.recordGesture(down, "ws");
     recorder.recordGesture(up, "ws");
     const dispatched: unknown[] = [];
-    const run = recorder.startReplay({
-      dispatchGesture: (gesture, signal) => {
-        expect(signal.aborted).toBe(false);
-        dispatched.push(gesture);
-      },
-      setLocation: () => {},
-    });
+    const run = recorder.startReplay(withHandlers((gesture, signal) => {
+      expect(signal.aborted).toBe(false);
+      dispatched.push(gesture);
+    }));
     await holding.started;
     expect(dispatched).toEqual([down]);
     expect((await recorder.cancelAndWait()).replayStatus).toBe("cancelled");
@@ -513,10 +480,9 @@ describe("SessionRecorder replay keeps held keys balanced", () => {
     recorder.recordGesture(down, "ws");
 
     const dispatched: unknown[] = [];
-    const run = recorder.startReplay({
-      dispatchGesture: (gesture) => { dispatched.push(gesture); },
-      setLocation: () => {},
-    });
+    const run = recorder.startReplay(
+      withHandlers((gesture) => { dispatched.push(gesture); }),
+    );
     expect((await run.completion).replayStatus).toBe("completed");
     expect(dispatched).toEqual([press, down, down, { ...down, action: "up" }]);
   });

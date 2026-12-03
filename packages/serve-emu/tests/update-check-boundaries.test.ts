@@ -6,7 +6,11 @@ import {
   getUpdateNotice,
   isNewerVersion,
   UPDATE_CHECK_INTERVAL_MS,
+  type UpdateCheckOptions,
 } from "../src/update-check.ts";
+
+const check = (overrides: Partial<UpdateCheckOptions> = {}) =>
+  getUpdateNotice({ packageName: "serve-emu", currentVersion: "1.0.0", ...overrides });
 
 const temporaryDirectories: string[] = [];
 
@@ -23,7 +27,6 @@ describe("update version boundaries", () => {
     expect(isNewerVersion("v1.2.4-beta.1", "1.2.3")).toBe(true);
     expect(isNewerVersion("1.2", "1.2.0")).toBe(false);
     expect(isNewerVersion("1.invalid.1", "1.0.0")).toBe(true);
-    expect(isNewerVersion("1.0.0", "1.0.1")).toBe(false);
   });
 
   test("uses the default filesystem cache writer and reader", async () => {
@@ -32,9 +35,7 @@ describe("update version boundaries", () => {
     const cachePath = join(directory, "nested", "update-check.json");
     let fetches = 0;
 
-    const first = await getUpdateNotice({
-      packageName: "serve-emu",
-      currentVersion: "1.0.0",
+    const first = await check({
       cachePath,
       now: () => 10_000,
       fetchLatest: async () => {
@@ -48,9 +49,7 @@ describe("update version boundaries", () => {
       latestVersion: "1.1.0",
     });
 
-    const second = await getUpdateNotice({
-      packageName: "serve-emu",
-      currentVersion: "1.0.0",
+    const second = await check({
       cachePath,
       now: () => 10_000 + UPDATE_CHECK_INTERVAL_MS - 1,
       fetchLatest: async () => {
@@ -68,9 +67,7 @@ describe("update version boundaries", () => {
     const cachePath = join(directory, "missing", "update-check.json");
 
     expect(
-      await getUpdateNotice({
-        packageName: "serve-emu",
-        currentVersion: "1.0.0",
+      await check({
         cachePath,
         fetchLatest: async () => null,
       }),

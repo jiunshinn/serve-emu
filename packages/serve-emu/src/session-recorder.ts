@@ -2,6 +2,7 @@ import { publicErrorMessage } from "./command-failure.ts";
 import { normalizeTextForControl, type Gesture } from "./input.ts";
 import type { GeoFix } from "./location.ts";
 import type { FoldPosture } from "./shared/foldable-contracts.ts";
+import { isRecord } from "./shared/validate.ts";
 
 // Wire shapes live in the shared contract so the UI parser and the server
 // cannot drift apart.
@@ -66,12 +67,12 @@ export class SessionReplayConflictError extends Error {
 }
 
 export function parseSessionReplayMultiplier(value: unknown): number {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!isRecord(value)) {
     throw new SessionReplayValidationError(
       "session replay payload must be an object",
     );
   }
-  const raw = (value as Record<string, unknown>).multiplier;
+  const raw = value.multiplier;
   if (raw !== undefined && typeof raw !== "number") {
     throw new SessionReplayValidationError("multiplier must be a number");
   }
@@ -104,7 +105,7 @@ function cloneEvent(event: RecordedEvent): RecordedEvent {
   return { ...event };
 }
 
-function abortReason(signal: AbortSignal): Error {
+export function abortReason(signal: AbortSignal): Error {
   return signal.reason instanceof Error
     ? signal.reason
     : new DOMException("session replay cancelled", "AbortError");
@@ -131,6 +132,19 @@ const SYSTEM_REPLAY_CLOCK: SessionReplayClock = {
   now: Date.now,
   delay: abortableDelay,
 };
+
+function replayClock(options: SessionRecorderOptions): SessionReplayClock {
+  if (options.clock) return options.clock;
+  if (!options.now && !options.sleep) return SYSTEM_REPLAY_CLOCK;
+  return {
+    now: options.now ?? Date.now,
+    delay: async (ms, signal) => {
+      if (signal.aborted) throw abortReason(signal);
+      await (options.sleep ?? ((value) => abortableDelay(value, signal)))(ms);
+      if (signal.aborted) throw abortReason(signal);
+    },
+  };
+}
 
 function validateMultiplier(multiplier: number): void {
   if (!Number.isFinite(multiplier) || multiplier <= 0 || multiplier > 100) {
@@ -171,18 +185,7 @@ export class SessionRecorder {
       "delay" in clockOrOptions
         ? { clock: clockOrOptions }
         : clockOrOptions;
-    this.#clock =
-      options.clock ??
-      (options.now || options.sleep
-        ? {
-            now: options.now ?? Date.now,
-            delay: async (ms, signal) => {
-              if (signal.aborted) throw abortReason(signal);
-              await (options.sleep ?? ((value) => abortableDelay(value, signal)))(ms);
-              if (signal.aborted) throw abortReason(signal);
-            },
-          }
-        : SYSTEM_REPLAY_CLOCK);
+    this.#clock = replayClock(options);
     this.#maxEvents = options.maxEvents ?? DEFAULT_MAX_SESSION_EVENTS;
     this.#maxBytes = options.maxBytes ?? DEFAULT_MAX_SESSION_BYTES;
     if (!Number.isSafeInteger(this.#maxEvents) || this.#maxEvents <= 0) {
@@ -260,12 +263,7 @@ export class SessionRecorder {
   }
 
   #cloneActiveEvents(): RecordedEvent[] {
-    const count = this.#events.length - this.#head;
-    const out = new Array<RecordedEvent>(count);
-    for (let i = 0; i < count; i++) {
-      out[i] = cloneEvent(this.#events[this.#head + i]!);
-    }
-    return out;
+    return this.#events.slice(this.#head).map(cloneEvent);
   }
 
   snapshot(): SessionSnapshot {
@@ -321,10 +319,7 @@ export class SessionRecorder {
       end = lo;
     }
     const start = Math.max(this.#head, end - limit);
-    const events = new Array<RecordedEvent>(end - start);
-    for (let i = start; i < end; i++) {
-      events[i - start] = cloneEvent(this.#events[i]!);
-    }
+    const events = this.#events.slice(start, end).map(cloneEvent);
     const hasMore = start > this.#head;
     return {
       session: this.summary(),
@@ -368,14 +363,11 @@ export class SessionRecorder {
       );
     }
     validateMultiplier(multiplier);
-    if (!handlers.setPosture) {
-      for (let i = this.#head; i < this.#events.length; i++) {
-        if (this.#events[i]!.kind === "posture") {
-          throw new SessionReplayValidationError(
-            "posture replay is not supported for this device",
-          );
-        }
-      }
+    const hasPosture = this.#events.slice(this.#head).some((e) => e.kind === "posture");
+    if (!handlers.setPosture && hasPosture) {
+      throw new SessionReplayValidationError(
+        "posture replay is not supported for this device",
+      );
     }
 
     const events = this.#cloneActiveEvents();

@@ -6,59 +6,41 @@ import {
 } from "../src/session-status.ts";
 
 describe("terminalTransitionAllowed", () => {
-  test("first transition out of streaming is allowed", () => {
-    expect(terminalTransitionAllowed("streaming", "stopped")).toBe(true);
-    expect(terminalTransitionAllowed("streaming", "error")).toBe(true);
-  });
-
-  test("a clean-eof 'stopped' escalates to 'error' (crash wins the race)", () => {
-    expect(terminalTransitionAllowed("stopped", "error")).toBe(true);
-  });
-
-  test("'stopped' does not re-transition to 'stopped'", () => {
-    expect(terminalTransitionAllowed("stopped", "stopped")).toBe(false);
-  });
-
-  test("nothing downgrades a terminal 'error'", () => {
-    expect(terminalTransitionAllowed("error", "error")).toBe(false);
-    expect(terminalTransitionAllowed("error", "stopped")).toBe(false);
+  test.each([
+    ["streaming", "stopped", true],
+    ["streaming", "error", true],
+    ["stopped", "error", true],
+    ["stopped", "stopped", false],
+    ["error", "error", false],
+    ["error", "stopped", false],
+  ] as const)("%s → %s = %s", (current, next, allowed) => {
+    expect(terminalTransitionAllowed(current, next)).toBe(allowed);
   });
 });
 
 describe("isAbnormalExit", () => {
-  test("killed by signal is abnormal", () => {
-    expect(isAbnormalExit(null, "SIGKILL")).toBe(true);
-    expect(isAbnormalExit(null, "SIGSEGV")).toBe(true);
-    expect(isAbnormalExit(0, "SIGTERM")).toBe(true);
-  });
-
-  test("non-zero exit code is abnormal", () => {
-    expect(isAbnormalExit(1, null)).toBe(true);
-    expect(isAbnormalExit(139, null)).toBe(true);
-  });
-
-  test("clean code-0 exit is normal", () => {
-    expect(isAbnormalExit(0, null)).toBe(false);
-    expect(isAbnormalExit(null, null)).toBe(false);
+  test.each([
+    [null, "SIGKILL", true],
+    [null, "SIGSEGV", true],
+    [0, "SIGTERM", true],
+    [1, null, true],
+    [139, null, true],
+    [0, null, false],
+    [null, null, false],
+  ] as const)("code %s signal %s = %s", (code, signal, abnormal) => {
+    expect(isAbnormalExit(code, signal)).toBe(abnormal);
   });
 });
 
 describe("procExitDetail", () => {
-  test("reports the signal in reason, code, and meta", () => {
-    const d = procExitDetail(null, "SIGKILL");
+  test.each([
+    [null, "SIGKILL", "scrcpy exited with code null signal SIGKILL", { signal: "SIGKILL" }],
+    [139, null, "scrcpy exited with code 139 signal null", { exitCode: 139 }],
+    [137, "SIGKILL", "scrcpy exited with code 137 signal SIGKILL", { exitCode: 137, signal: "SIGKILL" }],
+  ] as const)("code %s signal %s", (code, signal, reason, meta) => {
+    const d = procExitDetail(code, signal);
     expect(d.code).toBe("process-exit");
-    expect(d.reason).toBe("scrcpy exited with code null signal SIGKILL");
-    expect(d.meta).toEqual({ signal: "SIGKILL" });
-  });
-
-  test("reports a non-zero exit code in meta", () => {
-    const d = procExitDetail(139, null);
-    expect(d.meta).toEqual({ exitCode: 139 });
-    expect(d.reason).toBe("scrcpy exited with code 139 signal null");
-  });
-
-  test("includes both exit code and signal when present", () => {
-    const d = procExitDetail(137, "SIGKILL");
-    expect(d.meta).toEqual({ exitCode: 137, signal: "SIGKILL" });
+    expect(d.reason).toBe(reason);
+    expect(d.meta).toEqual(meta);
   });
 });
