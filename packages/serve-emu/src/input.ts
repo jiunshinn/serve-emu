@@ -39,43 +39,13 @@ export type Screen = { width: number; height: number };
 export const MAX_TEXT_BYTES = 300;
 
 function truncateTextUtf8(text: string): string {
-  const byteLen = Buffer.byteLength(text, "utf8");
-  if (byteLen === text.length) {
-    return byteLen <= MAX_TEXT_BYTES ? text : text.slice(0, MAX_TEXT_BYTES);
-  }
-  let total = 0;
-  let i = 0;
-  let hasLoneSurrogate = false;
-  const len = text.length;
-  while (i < len) {
-    const code = text.charCodeAt(i);
-    let step = 1;
-    let bytes: number;
-    if (code <= 0x7f) {
-      bytes = 1;
-    } else if (code <= 0x7ff) {
-      bytes = 2;
-    } else if (code >= 0xd800 && code <= 0xdfff) {
-      if (
-        code <= 0xdbff &&
-        i + 1 < len &&
-        (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00
-      ) {
-        bytes = 4;
-        step = 2;
-      } else {
-        bytes = 3;
-        hasLoneSurrogate = true;
-      }
-    } else {
-      bytes = 3;
-    }
-    if (total + bytes > MAX_TEXT_BYTES) break;
-    total += bytes;
-    i += step;
-  }
-  const sliced = i === len ? text : text.slice(0, i);
-  return hasLoneSurrogate ? Buffer.from(sliced, "utf8").toString("utf8") : sliced;
+  // Encoding first also canonicalizes lone surrogates to the U+FFFD bytes
+  // scrcpy receives, so the truncated string and packet always agree.
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.length <= MAX_TEXT_BYTES) return bytes.toString("utf8");
+  let end = MAX_TEXT_BYTES;
+  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--;
+  return bytes.subarray(0, end).toString("utf8");
 }
 
 export function normalizeTextForControl(text: string): string {
@@ -195,55 +165,34 @@ export function compileGesture(
 
   switch (normalized.type) {
     case "tap": {
-      append(
-        touchPacket(
-          ACTION_DOWN,
-          px(normalized.x),
-          py(normalized.y),
-          screen,
-        ),
-      );
-      append(
-        touchPacket(
-          ACTION_UP,
-          px(normalized.x),
-          py(normalized.y),
-          screen,
-        ),
-        20,
-      );
+      const x = px(normalized.x);
+      const y = py(normalized.y);
+      append(touchPacket(ACTION_DOWN, x, y, screen));
+      append(touchPacket(ACTION_UP, x, y, screen), 20);
       break;
     }
     case "swipe": {
+      const { x1, y1, x2, y2 } = normalized;
       const dur = Math.max(80, normalized.durationMs ?? 250);
       const stepCount = Math.max(8, Math.round(dur / 16));
       const stepDelayMs = dur / stepCount;
-      append(
-        touchPacket(
-          ACTION_DOWN,
-          px(normalized.x1),
-          py(normalized.y1),
-          screen,
-        ),
-      );
+      append(touchPacket(ACTION_DOWN, px(x1), py(y1), screen));
       for (let i = 1; i < stepCount; i++) {
         const t = i / stepCount;
-        const x = px(normalized.x1 + (normalized.x2 - normalized.x1) * t);
-        const y = py(normalized.y1 + (normalized.y2 - normalized.y1) * t);
-        append(touchPacket(ACTION_MOVE, x, y, screen), stepDelayMs);
+        append(
+          touchPacket(
+            ACTION_MOVE,
+            px(x1 + (x2 - x1) * t),
+            py(y1 + (y2 - y1) * t),
+            screen,
+          ),
+          stepDelayMs,
+        );
       }
-      append(
-        touchPacket(
-          ACTION_UP,
-          px(normalized.x2),
-          py(normalized.y2),
-          screen,
-        ),
-        stepDelayMs,
-      );
+      append(touchPacket(ACTION_UP, px(x2), py(y2), screen), stepDelayMs);
       break;
     }
-    case "touch": {
+    case "touch":
       append(
         touchPacket(
           actionCode(normalized.action),
@@ -254,17 +203,13 @@ export function compileGesture(
         ),
       );
       break;
-    }
     case "key": {
       const metaState = normalized.metaState ?? 0;
-      const actions =
-        normalized.action === "down"
-          ? [ACTION_DOWN]
-          : normalized.action === "up"
-            ? [ACTION_UP]
-            : [ACTION_DOWN, ACTION_UP];
-      for (const action of actions) {
-        append(keyPacket(action, normalized.keycode, metaState));
+      if (normalized.action !== "up") {
+        append(keyPacket(ACTION_DOWN, normalized.keycode, metaState));
+      }
+      if (normalized.action !== "down") {
+        append(keyPacket(ACTION_UP, normalized.keycode, metaState));
       }
       break;
     }
