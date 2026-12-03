@@ -9,6 +9,7 @@ import { settledSessionKey, useDeviceSessionSnapshot } from "../lib/device-sessi
 import { LocationMap } from "./location-map";
 import { RoutePlaybackPanel } from "./route-playback-panel";
 import { Field } from "./field";
+import { PanelHeading } from "./panel-heading";
 
 const MIN_ZOOM = 2;
 const MAX_ZOOM = 18;
@@ -119,10 +120,7 @@ export function LocationPanel() {
 
   return (
     <aside className="location-panel">
-      <div className="panel-heading">
-        <h2>Location</h2>
-        <div className="location-status">{status}</div>
-      </div>
+      <PanelHeading title="Location" status={status} />
       <LocationMap
         center={center}
         zoom={zoom}

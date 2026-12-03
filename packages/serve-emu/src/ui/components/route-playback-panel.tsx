@@ -11,6 +11,7 @@ import type { LocationPoint } from "../lib/route-map";
 import { useRouteFileLoader } from "../lib/use-route-file-loader";
 import { usePoll } from "../lib/use-poll";
 import { Field } from "./field";
+import { PanelHeading } from "./panel-heading";
 
 function formatDistance(meters: number): string {
   return meters >= 1000 ? `${(meters / 1000).toFixed(1)} km` : `${Math.round(meters)} m`;
@@ -195,10 +196,7 @@ export function RoutePlaybackPanel({
 
   return (
     <section className="route-panel">
-      <div className="panel-heading">
-        <h2>Route</h2>
-        <div className="location-status">{routeStatus?.status ?? "idle"} {progress}%</div>
-      </div>
+      <PanelHeading title="Route" status={`${routeStatus?.status ?? "idle"} ${progress}%`} />
       <input
         ref={fileRef}
         type="file"

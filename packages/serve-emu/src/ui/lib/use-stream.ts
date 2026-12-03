@@ -22,7 +22,6 @@ import type { WsMessageOptions } from "../../shared/websocket-contracts";
 import type {
   StreamStats,
   StreamWorkerEvent,
-  WorkerCommand,
 } from "../../shared/worker-contracts";
 
 export type { DeviceSize, StreamStats };
@@ -44,15 +43,6 @@ export type Sender = (
   msg: Gesture & Pick<WsMessageOptions, "record">,
   ack?: boolean,
 ) => void;
-
-/** postMessage, checked against the worker's command contract. */
-function postCommand(
-  worker: Worker,
-  command: WorkerCommand<OffscreenCanvas>,
-  transfer: Transferable[] = [],
-): void {
-  worker.postMessage(command, transfer);
-}
 
 // A canvas can transfer control to an OffscreenCanvas only once, so the worker
 // that received it must be reused if the effect re-runs for the same element.
@@ -84,7 +74,7 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
     if (clientEpoch < 1) return;
     const worker = workerRef.current;
     if (!worker) return;
-    postCommand(worker, {
+    worker.postMessage({
       type: "send",
       clientEpoch,
       text: JSON.stringify({ ...msg, requestId: `${clientEpoch}:${++requestSequenceRef.current}`, ...(!ack ? { ack: false } : {}) }),
@@ -252,8 +242,7 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
     // generation boundary synchronously with the command.
     if (isNewWorker) {
       const offscreen = canvas.transferControlToOffscreen();
-      postCommand(
-        worker,
+      worker.postMessage(
         { type: "init", clientEpoch, canvas: offscreen, url },
         [offscreen],
       );
@@ -265,7 +254,7 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
         fps: 0,
         stats: null,
       }));
-      postCommand(worker, { type: "connect", clientEpoch });
+      worker.postMessage({ type: "connect", clientEpoch });
     }
 
     lifecycleTimer = setInterval(() => {
@@ -351,7 +340,7 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
       healthPoll.stop();
       if (lifecycleTimer !== null) clearInterval(lifecycleTimer);
       worker.removeEventListener("message", onMessage);
-      postCommand(worker, { type: "stop", clientEpoch });
+      worker.postMessage({ type: "stop", clientEpoch });
       if (clientEpochRef.current === clientEpoch) clientEpochRef.current = 0;
       workerRef.current = null;
     };

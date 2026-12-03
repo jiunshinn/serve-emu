@@ -7,6 +7,7 @@ import {
   type LogcatEntry,
 } from "../lib/logcat-buffer";
 import { Field } from "./field";
+import { PanelHeading } from "./panel-heading";
 
 type LogcatBatch = {
   lines?: unknown;
@@ -174,12 +175,7 @@ export function LogcatPanel() {
 
   return (
     <section className="tool-panel logcat-panel">
-      <div className="panel-heading">
-        <h2>Logcat</h2>
-        <div className="location-status">
-          {status} • {view.count}{dropStatus}
-        </div>
-      </div>
+      <PanelHeading title="Logcat" status={`${status} • ${view.count}${dropStatus}`} />
       <div className="coordinate-grid">
         <Field label="Package" onChange={setPackageName} placeholder="com.example.app" value={packageName} />
         <Field label="Search" onChange={setSearch} placeholder="error" value={search} />

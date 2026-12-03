@@ -8,6 +8,7 @@ import { apiErrorMessage, apiRequest } from "../lib/api-client";
 import { useDeviceSessionSnapshot } from "../lib/device-session-store";
 import { usePoll } from "../lib/use-poll";
 import { Field } from "./field";
+import { PanelHeading } from "./panel-heading";
 
 const RECENT_EVENT_LIMIT = 6;
 const POLL_INTERVAL_MS = 1_000;
@@ -165,12 +166,10 @@ export function SessionPanel() {
 
   return (
     <section ref={sectionRef} className="tool-panel session-panel">
-      <div className="panel-heading">
-        <h2>Session</h2>
-        <div className="location-status">
-          {session?.replaying ? "Replaying" : status} • {session?.eventCount ?? 0}
-        </div>
-      </div>
+      <PanelHeading
+        title="Session"
+        status={`${session?.replaying ? "Replaying" : status} • ${session?.eventCount ?? 0}`}
+      />
       <div className="coordinate-grid">
         <Field inputMode="decimal" label="Rate" onChange={setMultiplier} value={multiplier} />
         <label>
