@@ -140,17 +140,14 @@ export function createPollController<Result, Key>(
     if (active && visible && !abortController) void run();
   };
 
+  const start = (nextKey: Key) => {
+    active = true;
+    replaceGeneration(nextKey);
+  };
+
   return {
-    start(nextKey) {
-      active = true;
-      replaceGeneration(nextKey);
-    },
-    restart(nextKey) {
-      if (!active) {
-        active = true;
-      }
-      replaceGeneration(nextKey);
-    },
+    start,
+    restart: start,
     refresh() {
       if (!active || !hasKey) return;
       replaceGeneration(key as Key);

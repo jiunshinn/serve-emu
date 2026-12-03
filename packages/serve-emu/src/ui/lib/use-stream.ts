@@ -45,8 +45,6 @@ export type Sender = (
   ack?: boolean,
 ) => void;
 
-type ApiInfo = StreamHealth;
-
 /** postMessage, checked against the worker's command contract. */
 function postCommand(
   worker: Worker,
@@ -276,7 +274,7 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
       setState((prev) => (prev.status === status ? prev : { ...prev, status }));
     }, 1_000);
 
-    const applyServerStatus = (d: ApiInfo) => {
+    const applyServerStatus = (d: StreamHealth) => {
       const nextTerminalStatus =
         d.recovering
           ? "Reconnecting to device…"
