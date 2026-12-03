@@ -418,12 +418,7 @@ input[type="checkbox"] {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
-.coordinate-grid label {
-  display: grid;
-  gap: 5px;
-  color: #9a9aa3;
-  font-size: 11px;
-}
+.coordinate-grid label,
 .stacked-field {
   display: grid;
   gap: 5px;
@@ -521,12 +516,15 @@ input[type="checkbox"] {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ax-node code {
+.ax-node code,
+.device-subtitle,
+.device-row code {
   color: #9a9aa3;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 10px;
 }
-.ax-empty {
+.ax-empty,
+.device-empty {
   padding: 12px;
   border: 1px dashed #2a2a32;
   border-radius: 8px;
@@ -612,11 +610,6 @@ input[type="checkbox"] {
   font-size: 12px;
   font-weight: 600;
 }
-.device-subtitle {
-  color: #9a9aa3;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 10px;
-}
 .device-row-actions {
   display: flex;
   flex-direction: row;
@@ -641,11 +634,6 @@ input[type="checkbox"] {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.device-row code {
-  color: #9a9aa3;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 10px;
-}
 .panel-error {
   display: grid;
   gap: 8px;
@@ -662,14 +650,6 @@ input[type="checkbox"] {
   margin: 0;
 }
 
-.device-empty {
-  padding: 12px;
-  border: 1px dashed #2a2a32;
-  border-radius: 8px;
-  color: #8a8a93;
-  font-size: 12px;
-  text-align: center;
-}
 .segmented-row {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -679,7 +659,8 @@ input[type="checkbox"] {
   min-width: 0;
   padding: 8px 6px;
 }
-.segmented-row button.selected {
+.segmented-row button.selected,
+.font-scale-row button.selected {
   border-color: #3f7d5c;
   background: #173522;
   color: #f2f2f7;
@@ -696,11 +677,6 @@ input[type="checkbox"] {
   min-width: 0;
   padding: 8px 4px;
   font-size: 12px;
-}
-.font-scale-row button.selected {
-  border-color: #3f7d5c;
-  background: #173522;
-  color: #f2f2f7;
 }
 .foreground-card {
   display: grid;

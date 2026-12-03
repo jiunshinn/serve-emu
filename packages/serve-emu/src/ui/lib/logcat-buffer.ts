@@ -2,32 +2,8 @@ const DEFAULT_LOGCAT_MAX_LINES = 500;
 const DEFAULT_LOGCAT_MAX_BYTES = 512 * 1024;
 
 const NEWLINE_BYTES = 1;
-const NON_ASCII_RE = /[^\x00-\x7f]/;
 
-function utf8ByteLength(value: string): number {
-  const len = value.length;
-  if (len === 0 || !NON_ASCII_RE.test(value)) return len;
-  let bytes = 0;
-  for (let i = 0; i < len; i++) {
-    const code = value.charCodeAt(i);
-    if (code <= 0x7f) {
-      bytes += 1;
-    } else if (code <= 0x7ff) {
-      bytes += 2;
-    } else if (
-      code >= 0xd800 &&
-      code <= 0xdbff &&
-      i + 1 < len &&
-      (value.charCodeAt(i + 1) & 0xfc00) === 0xdc00
-    ) {
-      bytes += 4;
-      i++;
-    } else {
-      bytes += 3;
-    }
-  }
-  return bytes;
-}
+const utf8Encoder = new TextEncoder();
 
 export type LogcatBufferOptions = {
   maxLines?: number;
@@ -105,7 +81,8 @@ export class LogcatRingBuffer {
     const maxBytes = this.maxBytes;
 
     for (const entry of entries) {
-      const entryBytes = utf8ByteLength(entry.line) + utf8ByteLength(entry.at);
+      const entryBytes =
+        utf8Encoder.encode(entry.line).length + utf8Encoder.encode(entry.at).length;
 
       // A line that cannot fit by itself must not evict useful existing lines.
       if (entryBytes > maxBytes) {

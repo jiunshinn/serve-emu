@@ -15,6 +15,27 @@ function jsonResponse(value: unknown, init?: ResponseInit): Response {
   });
 }
 
+const SESSION_PAGE = {
+  session: {
+    eventCount: 0,
+    retainedBytes: 0,
+    limits: { maxEvents: 2_000, maxBytes: 1_048_576 },
+    droppedEvents: 0,
+    oldestEventId: null,
+    newestEventId: null,
+    oldestEventAt: null,
+    newestEventAt: null,
+    recording: true,
+    replaying: false,
+    replayStartedAt: null,
+    replayCompletedAt: null,
+    lastError: null,
+  },
+  events: [],
+  nextBefore: null,
+  hasMore: false,
+};
+
 describe("API client", () => {
   test("passes raw PNG blobs through with camera upload query and parser", async () => {
     const blob = new Blob(["png"], { type: "image/png" });
@@ -48,28 +69,7 @@ describe("API client", () => {
   });
 
   test("accepts existing success responses that do not carry an ok discriminant", async () => {
-    const request = createApiClient(async () =>
-      jsonResponse({
-        session: {
-          eventCount: 0,
-          retainedBytes: 0,
-          limits: { maxEvents: 2_000, maxBytes: 1_048_576 },
-          droppedEvents: 0,
-          oldestEventId: null,
-          newestEventId: null,
-          oldestEventAt: null,
-          newestEventAt: null,
-          recording: true,
-          replaying: false,
-          replayStartedAt: null,
-          replayCompletedAt: null,
-          lastError: null,
-        },
-        events: [],
-        nextBefore: null,
-        hasMore: false,
-      }),
-    );
+    const request = createApiClient(async () => jsonResponse(SESSION_PAGE));
 
     const page = await request("/api/session", { method: "GET" });
 
@@ -81,26 +81,7 @@ describe("API client", () => {
     let requested: RequestInfo | URL | undefined;
     const request = createApiClient(async (input) => {
       requested = input;
-      return jsonResponse({
-        session: {
-          eventCount: 0,
-          retainedBytes: 0,
-          limits: { maxEvents: 2_000, maxBytes: 1_048_576 },
-          droppedEvents: 0,
-          oldestEventId: null,
-          newestEventId: null,
-          oldestEventAt: null,
-          newestEventAt: null,
-          recording: true,
-          replaying: false,
-          replayStartedAt: null,
-          replayCompletedAt: null,
-          lastError: null,
-        },
-        events: [],
-        nextBefore: null,
-        hasMore: false,
-      });
+      return jsonResponse(SESSION_PAGE);
     });
 
     const page = await request("/api/session", {
