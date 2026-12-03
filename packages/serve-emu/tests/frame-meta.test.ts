@@ -65,24 +65,20 @@ describe("frame-meta wire format", () => {
     });
   });
 
-  test("v2 header round-trips key frame fields and payload", () => {
-    const payload = Uint8Array.from([0, 0, 0, 1, 0x65, 1, 2, 3]);
-    const serverTsMs = 1_750_000_000_123.456;
-    const packet = packetWithHeader({ isKey: true, pts: 123_456_789n, serverTsMs }, payload);
-
+  test.each<[string, { isKey: boolean; pts: bigint; serverTsMs: number }, number[]]>([
+    [
+      "key frame fields and payload",
+      { isKey: true, pts: 123_456_789n, serverTsMs: 1_750_000_000_123.456 },
+      [0, 0, 0, 1, 0x65, 1, 2, 3],
+    ],
+    ["delta frames", { isKey: false, pts: 42n, serverTsMs: 5 }, [9]],
+  ])("v2 header round-trips %s", (_, meta, payload) => {
+    const packet = packetWithHeader(meta, Uint8Array.from(payload));
     const parsed = parseFramePacket(packet);
-    expect(parsed.isKey).toBe(true);
-    expect(parsed.timestamp).toBe(123_456_789);
-    expect(parsed.serverTsMs).toBeCloseTo(serverTsMs, 3);
-    expect(Array.from(parsed.data)).toEqual(Array.from(payload));
-  });
-
-  test("v2 header round-trips delta frames", () => {
-    const packet = packetWithHeader({ isKey: false, pts: 42n, serverTsMs: 5 }, Uint8Array.from([9]));
-    const parsed = parseFramePacket(packet);
-    expect(parsed.isKey).toBe(false);
-    expect(parsed.timestamp).toBe(42);
-    expect(parsed.serverTsMs).toBe(5);
+    expect(parsed.isKey).toBe(meta.isKey);
+    expect(parsed.timestamp).toBe(Number(meta.pts));
+    expect(parsed.serverTsMs).toBeCloseTo(meta.serverTsMs, 3);
+    expect(Array.from(parsed.data)).toEqual(payload);
   });
 
   test("accepts ArrayBuffer input like a WebSocket binary message", () => {
