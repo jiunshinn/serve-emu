@@ -342,14 +342,6 @@ async function assertWebcamsConnected(
   }
 }
 
-function avdName(avd: string): string {
-  return avd.startsWith("@") ? avd.slice(1) : avd;
-}
-
-function emulatorAvdArg(avd: string): string {
-  return avd.startsWith("@") ? avd : `@${avd}`;
-}
-
 async function usedEmulatorPorts(
   readDevices: typeof listAllDevices = listAllDevices,
 ): Promise<Set<number>> {
@@ -408,22 +400,14 @@ const adb = (serial: string, args: string[], deps: AdbDeps) =>
     execText: deps.execText,
   });
 
-function parseEmuAvdName(stdout: string): string | null {
-  return (
-    stdout
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find((line) => line && line !== "OK" && !line.startsWith("KO:")) ?? null
-  );
-}
-
 async function runningAvdName(
   serial: string,
   deps: AdbDeps = {},
 ): Promise<string | null> {
   const fromConsole = await adb(serial, ["emu", "avd", "name"], deps);
   if (adbSucceeded(fromConsole)) {
-    const name = parseEmuAvdName(fromConsole.stdout);
+    const lines = fromConsole.stdout.split(/\r?\n/).map((line) => line.trim());
+    const name = lines.find((line) => line && line !== "OK" && !line.startsWith("KO:"));
     if (name) return name;
   }
 
@@ -462,15 +446,6 @@ export async function listRunningAvds(
 ): Promise<RunningAvd[]> {
   const snapshot = devices ?? (await (dependencies.listAllDevices ?? listAllDevices)());
   return resolveRunningAvds(snapshot, dependencies);
-}
-
-async function findRunningAvd(
-  name: string,
-  dependencies: Pick<EmulatorRuntimeDependencies, "execText" | "listAllDevices"> = {},
-): Promise<RunningAvd | null> {
-  return (await listRunningAvds(undefined, dependencies)).find(
-    (running) => running.avd === name,
-  ) ?? null;
 }
 
 export async function stopEmulator(
@@ -582,7 +557,7 @@ export async function startEmulator(
   const runExec = dependencies.execText ?? execText;
   const camera = cameraArgs(opts);
   const emulator = await resolveEmulator(opts.emulatorPath, dependencies);
-  const name = avdName(opts.avd);
+  const name = opts.avd.startsWith("@") ? opts.avd.slice(1) : opts.avd;
   const avds = await listAvdsWithEmulator(emulator, runExec);
   if (!avds.includes(name)) {
     const available = avds.length ? avds.join(", ") : "(none)";
@@ -591,7 +566,9 @@ export async function startEmulator(
   await assertWebcamsConnected(emulator, opts, runExec);
   await resolveCameraFiles(camera);
 
-  const running = await findRunningAvd(name, dependencies);
+  const running = (await listRunningAvds(undefined, dependencies)).find(
+    (entry) => entry.avd === name,
+  );
   if (running) {
     if (!opts.restartAvd) {
       if (camera.length) {
@@ -636,7 +613,7 @@ async function launchOnPort(
   opts: StartEmulatorOpts,
   dependencies: EmulatorRuntimeDependencies,
 ): Promise<EmulatorLaunch> {
-  const args = [emulatorAvdArg(name), "-port", String(port)];
+  const args = [name.startsWith("@") ? name : `@${name}`, "-port", String(port)];
   if (opts.gpu) args.push("-gpu", opts.gpu);
   if (opts.window === false) args.push("-no-window");
   args.push(...camera);

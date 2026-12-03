@@ -186,10 +186,6 @@ function abortError(signal: AbortSignal): ExecError {
   });
 }
 
-function emptyOutput(encoding: ExecEncoding): ExecOutput {
-  return encoding === "buffer" ? Buffer.alloc(0) : "";
-}
-
 function emptyResult(
   encoding: ExecEncoding,
   error: Error,
@@ -198,7 +194,7 @@ function emptyResult(
   return {
     status: null,
     signal: null,
-    stdout: emptyOutput(encoding),
+    stdout: encoding === "buffer" ? Buffer.alloc(0) : "",
     stderr: "",
     timedOut,
     error,

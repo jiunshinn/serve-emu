@@ -18,14 +18,6 @@ const ADB_SCREENSHOT_TIMEOUT_MS = 8_000;
 const ROTATION_CONFIRM_ATTEMPTS = 5;
 const ROTATION_CONFIRM_INTERVAL_MS = 40;
 
-function unexpectedOutput(operation: string, output: string): CommandFailureError {
-  return new CommandFailureError(
-    "adb-failed",
-    `Could not parse ${operation} output`,
-    output.trim(),
-  );
-}
-
 const query = (operation: string) => ({ operation, timeout: ADB_QUERY_TIMEOUT_MS });
 const mutation = (operation: string) => ({ operation, timeout: ADB_MUTATION_TIMEOUT_MS });
 
@@ -170,7 +162,7 @@ export async function getFontScale(
   const raw = stdout.trim();
   const scale = Number(raw);
   if (!Number.isFinite(scale) || scale <= 0) {
-    throw unexpectedOutput("font_scale", stdout);
+    throw new CommandFailureError("adb-failed", "Could not parse font_scale output", stdout.trim());
   }
   return { scale, raw };
 }
