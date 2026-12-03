@@ -228,6 +228,16 @@ const NODE_TAG_RE = /<node\b[^>]*>/g;
 const NODE_ATTR_RE = /([^\s=]+)="([^"]*)"/g;
 const BOUNDS_RE = /\[(\d+),(\d+)\]\[(\d+),(\d+)\]/;
 
+function parseDigits(text: string): number {
+  let value = 0;
+  for (let i = 0; i < text.length; i++) value = value * 10 + (text.charCodeAt(i) - 48);
+  return value;
+}
+
+function isXmlWhitespace(code: number): boolean {
+  return code === 32 || (code >= 9 && code <= 13);
+}
+
 /** Parse a uiautomator XML dump without requiring a live Android device. */
 export function parseAccessibilityXml(xml: string): AccessibilityNode[] {
   const nodes: AccessibilityNode[] = [];
@@ -245,6 +255,9 @@ export function parseAccessibilityXml(xml: string): AccessibilityNode[] {
     NODE_ATTR_RE.lastIndex = 0;
     let attr: RegExpExecArray | null;
     while ((attr = NODE_ATTR_RE.exec(tag[0])) !== null) {
+      // Attributes must follow whitespace; a value glued to the previous one
+      // (`text="a"text="b"`) is not a new attribute, so the first one wins.
+      if (!isXmlWhitespace(tag[0].charCodeAt(attr.index - 1))) continue;
       const [, name, value] = attr;
       switch (name) {
         case "text": text = decodeXml(value); break;
@@ -260,10 +273,10 @@ export function parseAccessibilityXml(xml: string): AccessibilityNode[] {
     if (boundsValue !== undefined) {
       const bounds = boundsValue.match(BOUNDS_RE);
       if (bounds) {
-        const left = Number(bounds[1]);
-        const top = Number(bounds[2]);
-        const right = Number(bounds[3]);
-        const bottom = Number(bounds[4]);
+        const left = parseDigits(bounds[1]!);
+        const top = parseDigits(bounds[2]!);
+        const right = parseDigits(bounds[3]!);
+        const bottom = parseDigits(bounds[4]!);
         if (right > left && bottom > top) {
           nodes.push({
             id: `${index++}`,
