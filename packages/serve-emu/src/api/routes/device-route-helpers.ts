@@ -17,11 +17,11 @@ export function jsonHandler(
   };
 }
 
-/** Reads and object-checks a JSON body for a route. */
+/** Reads a JSON body and requires it to be an object, else throws `message`. */
 export async function readObject(
   req: Request,
   deps: ApiDependencies,
-  label: string,
+  message: string,
   requireUsableContext = true,
 ): Promise<Record<string, unknown>> {
   const payload = await deps.readJsonBody(
@@ -31,7 +31,7 @@ export async function readObject(
     requireUsableContext,
   );
   if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
-    throw new Error(`${label} payload must be an object`);
+    throw new Error(message);
   }
   return payload as Record<string, unknown>;
 }

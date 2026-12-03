@@ -71,7 +71,7 @@ export function deviceRoutes(): ApiRoute<ApiDependencies>[] {
       method: "POST",
       path: "/api/devices/select",
       handler: jsonHandler(async (req, deps) => {
-        const { serial } = await readObject(req, deps, "select", false);
+        const { serial } = await readObject(req, deps, "select payload must be an object", false);
         if (typeof serial !== "string" || !serial.trim()) {
           throw new Error("serial is required");
         }
@@ -82,7 +82,7 @@ export function deviceRoutes(): ApiRoute<ApiDependencies>[] {
       method: "POST",
       path: "/api/avds/start",
       handler: jsonHandler(async (req, deps) => {
-        const body = await readObject(req, deps, "start", false);
+        const body = await readObject(req, deps, "start payload must be an object", false);
         const { avd } = body;
         if (typeof avd !== "string" || !avd.trim()) throw new Error("avd is required");
         const cameras: { cameraBack?: string; cameraFront?: string } = {};
@@ -126,7 +126,7 @@ export function deviceRoutes(): ApiRoute<ApiDependencies>[] {
       path: "/api/avds/stop",
       handler: jsonHandler(async (req, deps) => {
         const { requestContext, sessions } = deps;
-        const body = await readObject(req, deps, "stop", false);
+        const body = await readObject(req, deps, "stop payload must be an object", false);
         let serial = typeof body.serial === "string" ? body.serial.trim() : "";
         if (!serial && typeof body.avd === "string" && body.avd.trim()) {
           const running = await deps.listActiveAvds();
@@ -246,7 +246,7 @@ export function deviceRoutes(): ApiRoute<ApiDependencies>[] {
       method: "POST",
       path: "/api/stream-quality",
       handler: jsonHandler(async (req, deps) => {
-        const payload = await readObject(req, deps, "stream quality", false);
+        const payload = await readObject(req, deps, "stream quality payload must be an object", false);
         return Response.json(
           await deps.setStreamQuality(
             deps.requestContext,
