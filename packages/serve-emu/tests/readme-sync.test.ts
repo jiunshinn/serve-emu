@@ -18,17 +18,9 @@ function localMarkdownLinks(markdown: string): string[] {
   const links: string[] = [];
   for (const match of markdown.matchAll(/!?\[[^\]]*\]\(([^)]+)\)/g)) {
     let target = match[1].trim();
-    if (target.startsWith("<") && target.endsWith(">")) {
-      target = target.slice(1, -1);
-    }
-    if (
-      target === "" ||
-      target.startsWith("#") ||
-      /^[a-z][a-z\d+.-]*:/i.test(target)
-    ) {
-      continue;
-    }
-    const path = target.split("#", 1)[0];
+    if (target.startsWith("<") && target.endsWith(">")) target = target.slice(1, -1);
+    if (target === "" || target.startsWith("#") || /^[a-z][a-z\d+.-]*:/i.test(target)) continue;
+    const path = target.split("#", 1)[0]!;
     if (path) links.push(decodeURIComponent(path));
   }
   return links;
@@ -96,21 +88,13 @@ describe("package README generation", () => {
 
   test("all local root and package README links resolve in their own context", async () => {
     const readmes = [
-      {
-        path: ROOT_README_PATH,
-        base: REPOSITORY_DIR,
-      },
-      {
-        path: PACKAGE_README_PATH,
-        base: PACKAGE_DIR,
-      },
+      { path: ROOT_README_PATH, base: REPOSITORY_DIR },
+      { path: PACKAGE_README_PATH, base: PACKAGE_DIR },
     ];
 
     for (const readme of readmes) {
       const markdown = await readFile(readme.path, "utf8");
-      const missing = localMarkdownLinks(markdown).filter(
-        (target) => !existsSync(resolve(readme.base, target)),
-      );
+      const missing = localMarkdownLinks(markdown).filter((target) => !existsSync(resolve(readme.base, target)));
       expect(missing).toEqual([]);
     }
   });

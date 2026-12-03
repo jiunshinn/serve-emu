@@ -15,9 +15,7 @@ function viewer(url: string) {
   const sessions: number[] = [];
 
   const firstKeyFrame = new Promise<number>((resolve, reject) => {
-    const timer = setTimeout(() => {
-      reject(new Error("Timed out waiting for the viewer's first keyframe"));
-    }, FIRST_FRAME_TIMEOUT_MS);
+    const timer = setTimeout(() => reject(new Error("Timed out waiting for the viewer's first keyframe")), FIRST_FRAME_TIMEOUT_MS);
     socket.addEventListener("close", () => {
       clearTimeout(timer);
       reject(new Error("Viewer closed before its first keyframe"));
@@ -29,11 +27,7 @@ function viewer(url: string) {
         return;
       }
       const packet = parseFramePacket(data);
-      frames.push({
-        at,
-        age: packet.serverTsMs === null ? null : at - packet.serverTsMs,
-        bytes: data.byteLength,
-      });
+      frames.push({ at, age: packet.serverTsMs === null ? null : at - packet.serverTsMs, bytes: data.byteLength });
       if (packet.isKey) {
         clearTimeout(timer);
         resolve(at - started);
@@ -52,9 +46,7 @@ function percentile(values: number[], fraction: number) {
   return round(values[Math.ceil(values.length * fraction) - 1]!);
 }
 
-function frameGaps(frames: Sample[]) {
-  return frames.slice(1).map((frame, index) => frame.at - frames[index]!.at);
-}
+const frameGaps = (frames: Sample[]) => frames.slice(1).map((frame, index) => frame.at - frames[index]!.at);
 
 async function measure(url: string, count: number) {
   const active = Array.from({ length: count }, () => viewer(url));
@@ -77,19 +69,17 @@ async function measure(url: string, count: number) {
         joining.socket.close();
       }
     }
-    if (active.some(({ socket }) => socket.readyState !== WebSocket.OPEN)) {
+    if (active.some(({ socket }) => socket.readyState !== WebSocket.OPEN))
       throw new Error("A steady viewer disconnected during the benchmark");
-    }
-    const steady = active.map(({ frames }) =>
-      frames.filter(({ at }) => at >= steadyStart && at < churnStart));
+    const steady = active.map(({ frames }) => frames.filter(({ at }) => at >= steadyStart && at < churnStart));
     const churn = active.map(({ frames }) => frames.filter(({ at }) => at >= churnStart));
-    if (steady.some((frames) => frames.length < 2)) {
+    if (steady.some((frames) => frames.length < 2))
       throw new Error("A steady viewer did not receive enough frames to measure");
-    }
+    const span = churnStart - steadyStart;
     return {
       steadyViewers: count,
-      minSteadyFps: round(Math.min(...steady.map((frames) => frames.length * 1000 / (churnStart - steadyStart)))),
-      steadyAggregateMbps: round(steady.flat().reduce((sum, frame) => sum + frame.bytes * 8, 0) / (churnStart - steadyStart) / 1000),
+      minSteadyFps: round(Math.min(...steady.map((frames) => frames.length * 1000 / span))),
+      steadyAggregateMbps: round(steady.flat().reduce((sum, frame) => sum + frame.bytes * 8, 0) / span / 1000),
       steadyReceiveAgeP95Ms: percentile(steady.flatMap((frames) =>
         frames.flatMap(({ age }) => age === null ? [] : [age])), 0.95),
       steadyFrameGapP95Ms: percentile(steady.flatMap(frameGaps), 0.95),
