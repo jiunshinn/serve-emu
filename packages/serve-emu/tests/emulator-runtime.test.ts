@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { EventEmitter, getEventListeners } from "node:events";
+import { getEventListeners } from "node:events";
 import type { ChildProcess, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,77 +16,7 @@ import {
   type EmulatorRuntimeDependencies,
 } from "../src/emulator.ts";
 import type { execText } from "../src/exec.ts";
-
-type ResultOptions = {
-  status?: number | null;
-  stderr?: string;
-  error?: Error | null;
-};
-
-function result(
-  stdout = "",
-  { status = 0, stderr = "", error = null }: ResultOptions = {},
-) {
-  return {
-    status,
-    signal: null,
-    stdout,
-    stderr,
-    timedOut: false,
-    error,
-  };
-}
-
-function fakeProcess(options: {
-  exitCode?: number | null;
-  signalCode?: NodeJS.Signals | null;
-  throwOnKill?: boolean;
-  /** Signals the fake exits on; an emulator that ignores SIGTERM uses ["SIGKILL"]. */
-  exitOn?: NodeJS.Signals[];
-} = {}) {
-  const killSignals: Array<NodeJS.Signals | number | undefined> = [];
-  const exitOn = options.exitOn ?? ["SIGTERM", "SIGKILL"];
-  const proc = Object.assign(new EventEmitter(), {
-    exitCode: options.exitCode ?? null,
-    signalCode: options.signalCode ?? null,
-    kill(this: EventEmitter & { signalCode: NodeJS.Signals | null }, signal?: NodeJS.Signals | number) {
-      killSignals.push(signal);
-      if (options.throwOnKill) throw new Error("kill failed");
-      if (typeof signal === "string" && exitOn.includes(signal)) {
-        queueMicrotask(() => {
-          this.signalCode = signal;
-          this.emit("exit", null, signal);
-        });
-      }
-      return true;
-    },
-  }) as unknown as ChildProcess;
-  /** The emulator exiting on its own, as when the user closes its window. */
-  const exit = (code = 0) => {
-    Object.assign(proc, { exitCode: code });
-    proc.emit("exit", code, null);
-  };
-  return { proc, killSignals, exit };
-}
-
-function bootedExec(adbCalls: string[] = []) {
-  return (async (command, args) => {
-    if (command === "/sdk/emulator") return result("Pixel_8\n");
-    const adbCommand = args.slice(2).join(" ");
-    adbCalls.push(adbCommand);
-    if (adbCommand === "get-state") return result("device\n");
-    if (adbCommand === "shell getprop sys.boot_completed") return result("1\n");
-    if (adbCommand === "emu avd name") return result("Pixel_8\nOK\n");
-    return result("");
-  }) as typeof execText;
-}
-
-function spawnWith(proc: ChildProcess, calls: unknown[][] = []) {
-  return ((command: string, args: string[], options: unknown) => {
-    calls.push([command, args, options]);
-    return proc;
-  }) as unknown as typeof spawn;
-}
+import { bootedExec, execResult as result, fakeProcess, spawnWith } from "./helpers/exec-fake.ts";
 
 afterEach(() => clearEmulatorResolutionCache());
 
@@ -222,16 +152,7 @@ describe("emulator lifecycle", () => {
 
   test("chooses a free even port, boots with GPU arguments, and stops idempotently", async () => {
     const adbCalls: string[] = [];
-    const runExec = (async (command, args) => {
-      if (command === "/sdk/emulator") return result("Pixel_8\n");
-      const adbCommand = args.slice(2).join(" ");
-      adbCalls.push(adbCommand);
-      if (adbCommand === "get-state") return result("device\n");
-      if (adbCommand === "shell getprop sys.boot_completed") return result("1\n");
-      if (adbCommand === "emu avd name") return result("Pixel_8\nOK\n");
-      if (adbCommand === "emu kill") return result("");
-      throw new Error(`unexpected adb command: ${adbCommand}`);
-    }) as typeof execText;
+    const runExec = bootedExec(adbCalls);
     let deviceReads = 0;
     const readDevices = async () => {
       deviceReads++;
@@ -682,20 +603,12 @@ describe("emulator lifecycle", () => {
   });
 
   test("escalates to SIGKILL when the emulator ignores SIGTERM", async () => {
-    const runExec = (async (command, args) => {
-      if (command === "/sdk/emulator") return result("Pixel_8\n");
-      const adbCommand = args.slice(2).join(" ");
-      if (adbCommand === "get-state") return result("device\n");
-      if (adbCommand === "shell getprop sys.boot_completed") return result("1\n");
-      if (adbCommand === "emu avd name") return result("Pixel_8\nOK\n");
-      return result("");
-    }) as typeof execText;
     const { proc, killSignals } = fakeProcess({ exitOn: ["SIGKILL"] });
     const pauses: number[] = [];
     const launch = await startEmulator(
       { avd: "Pixel_8", emulatorPath: "/sdk/emulator" },
       {
-        execText: runExec,
+        execText: bootedExec(),
         listAllDevices: async () => [],
         spawn: spawnWith(proc),
         sleep: async (delay) => {
