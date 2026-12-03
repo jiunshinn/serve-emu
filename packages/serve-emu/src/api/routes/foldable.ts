@@ -1,27 +1,16 @@
 import { isFoldPosture } from "../../shared/foldable-contracts.ts";
 import type { ApiDependencies } from "../dependencies.ts";
 import type { ApiRoute } from "../router.ts";
+import { deviceGet } from "./device-route-helpers.ts";
 
 export function foldableRoutes(): ApiRoute<ApiDependencies>[] {
   return [
     {
       method: "GET",
       path: "/api/foldable",
-      handler: async ({ request: req, deps }) => {
-        const { runForContext, requestContext, errorResponse, device } = deps;
-        try {
-          return Response.json({
-            ok: true,
-            foldable: await runForContext(
-              requestContext,
-              (context, signal) => device.foldable(context.serial, signal),
-              req.signal,
-            ),
-          });
-        } catch (err) {
-          return errorResponse(err);
-        }
-      },
+      handler: deviceGet("foldable", (device, serial, signal) =>
+        device.foldable(serial, signal),
+      ),
     },
     {
       method: "POST",

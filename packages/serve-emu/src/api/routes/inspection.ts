@@ -5,6 +5,7 @@ import {
 import { shouldRecordPayload } from "../../session-api.ts";
 import type { ApiDependencies } from "../dependencies.ts";
 import type { ApiRoute, ApiRouteHandler } from "../router.ts";
+import { deviceGet } from "./device-route-helpers.ts";
 
 const MAX_LOGCAT_QUERY_BYTES = 200;
 
@@ -143,21 +144,9 @@ export function inspectionRoutes(): ApiRoute<ApiDependencies>[] {
     {
       method: "GET",
       path: "/api/foreground",
-      handler: async ({ request: req, deps }) => {
-        const { runForContext, requestContext, errorResponse, device } = deps;
-        try {
-          return Response.json({
-            ok: true,
-            app: await runForContext(
-              requestContext,
-              (context, signal) => device.foregroundApp(context.serial, signal),
-              req.signal,
-            ),
-          });
-        } catch (err) {
-          return errorResponse(err);
-        }
-      },
+      handler: deviceGet("app", (device, serial, signal) =>
+        device.foregroundApp(serial, signal),
+      ),
     },
     {
       method: "GET",

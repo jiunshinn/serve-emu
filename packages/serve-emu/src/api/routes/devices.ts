@@ -1,24 +1,27 @@
 import type {
-  NightMode,
-  OrientationMode,
   StreamQuality,
 } from "../../shared/api-contracts.ts";
 import type { ApiDependencies } from "../dependencies.ts";
 import { ApiError } from "../api-error.ts";
 import type { ApiRoute } from "../router.ts";
+import {
+  choice,
+  deviceGet,
+  deviceSet,
+  jsonHandler,
+  readObject,
+} from "./device-route-helpers.ts";
 
 export function deviceRoutes(): ApiRoute<ApiDependencies>[] {
   return [
     {
       method: "GET",
       path: "/api/webcams",
-      handler: async ({ request, deps }) => {
-        try {
-          return Response.json({ ok: true, webcams: await deps.webcams(request.signal) });
-        } catch (err) {
-          return deps.errorResponse(err, "internal_error");
-        }
-      },
+      handler: jsonHandler(
+        async (req, deps) =>
+          Response.json({ ok: true, webcams: await deps.webcams(req.signal) }),
+        "internal_error",
+      ),
     },
     {
       method: "GET",
@@ -42,459 +45,196 @@ export function deviceRoutes(): ApiRoute<ApiDependencies>[] {
     {
       method: "GET",
       path: "/api/devices",
-      handler: async ({ deps }) => {
-        const {
-          runForPublishedContext,
-          requestContext,
-          listDevices,
-          errorResponse,
-        } = deps;
-        try {
-          const devices = await runForPublishedContext(requestContext, () =>
-            listDevices(),
-          );
-          return Response.json({
-            ok: true,
-            currentSerial: requestContext.serial,
-            devices: devices.map((device) => ({
-              ...device,
-              current: device.serial === requestContext.serial,
-            })),
-          });
-        } catch (err) {
-          return errorResponse(err);
-        }
-      },
+      handler: jsonHandler(async (_req, deps) => {
+        const { requestContext } = deps;
+        const devices = await deps.runForPublishedContext(requestContext, () =>
+          deps.listDevices(),
+        );
+        return Response.json({
+          ok: true,
+          currentSerial: requestContext.serial,
+          devices: devices.map((device) => ({
+            ...device,
+            current: device.serial === requestContext.serial,
+          })),
+        });
+      }),
     },
     {
       method: "GET",
       path: "/api/device-grid",
-      handler: async ({ deps }) => {
-        const { deviceGrid, requestContext, errorResponse } = deps;
-        try {
-          return Response.json(await deviceGrid(requestContext));
-        } catch (err) {
-          return errorResponse(err);
-        }
-      },
+      handler: jsonHandler(async (_req, deps) =>
+        Response.json(await deps.deviceGrid(deps.requestContext)),
+      ),
     },
     {
       method: "POST",
       path: "/api/devices/select",
-      handler: async ({ request: req, deps }) => {
-        const {
-          readJsonBody,
-          MAX_JSON_BODY_BYTES,
-          requestContext,
-          switchSession,
-          errorResponse,
-        } = deps;
-        try {
-          const payload = await readJsonBody(
-            req,
-            MAX_JSON_BODY_BYTES,
-            requestContext,
-            false,
-          );
-          if (
-            typeof payload !== "object" ||
-            payload === null ||
-            Array.isArray(payload)
-          ) {
-            throw new Error("select payload must be an object");
-          }
-          const serial = (payload as Record<string, unknown>).serial;
-          if (typeof serial !== "string" || !serial.trim()) {
-            throw new Error("serial is required");
-          }
-          return Response.json(await switchSession(serial.trim()));
-        } catch (err) {
-          return errorResponse(err);
+      handler: jsonHandler(async (req, deps) => {
+        const { serial } = await readObject(req, deps, "select", false);
+        if (typeof serial !== "string" || !serial.trim()) {
+          throw new Error("serial is required");
         }
-      },
+        return Response.json(await deps.switchSession(serial.trim()));
+      }),
     },
     {
       method: "POST",
       path: "/api/avds/start",
-      handler: async ({ request: req, deps }) => {
-        const {
-          readJsonBody,
-          MAX_JSON_BODY_BYTES,
-          requestContext,
-          launchEmulator,
-          sessions,
-          switchSession,
-          assertCanSwitch,
-          errorResponse,
-        } = deps;
+      handler: jsonHandler(async (req, deps) => {
+        const body = await readObject(req, deps, "start", false);
+        const { avd } = body;
+        if (typeof avd !== "string" || !avd.trim()) throw new Error("avd is required");
+        const cameras: { cameraBack?: string; cameraFront?: string } = {};
+        for (const key of ["cameraBack", "cameraFront"] as const) {
+          const value = body[key];
+          if (value === undefined) continue;
+          if (typeof value !== "string") {
+            throw new ApiError(400, "invalid_request", `${key} must be a string`);
+          }
+          cameras[key] = value;
+        }
         try {
-          const payload = await readJsonBody(
-            req,
-            MAX_JSON_BODY_BYTES,
-            requestContext,
-            false,
-          );
-          if (
-            typeof payload !== "object" ||
-            payload === null ||
-            Array.isArray(payload)
-          ) {
-            throw new Error("start payload must be an object");
-          }
-          const avd = (payload as Record<string, unknown>).avd;
-          if (typeof avd !== "string" || !avd.trim())
-            throw new Error("avd is required");
-          const select = (payload as Record<string, unknown>).select !== false;
-          const cameras: { cameraBack?: string; cameraFront?: string } = {};
-          for (const key of ["cameraBack", "cameraFront"] as const) {
-            const value = (payload as Record<string, unknown>)[key];
-            if (value === undefined) continue;
-            if (typeof value !== "string") throw new ApiError(400, "invalid_request", `${key} must be a string`);
-            cameras[key] = value;
-          }
-          try {
-            deps.validateCameras(cameras);
-          } catch (cause) {
-            throw new ApiError(400, "invalid_request", cause instanceof Error ? cause.message : "Invalid camera mode", { cause });
-          }
-          // Refuse before a cold boot that the switch would only throw away.
-          if (select) assertCanSwitch();
-          // A client that gives up during a long cold boot does not cancel it:
-          // agents often time out first and pick the emulator up later. The
-          // server owns the launch and stops it when it stops.
-          const launch = await launchEmulator({ avd: avd.trim(), ...cameras });
-          try {
-            sessions.assertPublished(requestContext);
-          } catch (err) {
-            await launch.stop();
-            throw err;
-          }
-          if (select) {
-            try {
-              const switched = await switchSession(launch.serial);
-              return Response.json({ ...switched, avd: avd.trim() });
-            } catch (err) {
-              await launch.stop();
-              throw err;
-            }
+          deps.validateCameras(cameras);
+        } catch (cause) {
+          throw new ApiError(400, "invalid_request", cause instanceof Error ? cause.message : "Invalid camera mode", { cause });
+        }
+        const select = body.select !== false;
+        // Refuse before a cold boot that the switch would only throw away.
+        if (select) deps.assertCanSwitch();
+        // A client that gives up during a long cold boot does not cancel it:
+        // agents often time out first and pick the emulator up later. The
+        // server owns the launch and stops it when it stops.
+        const launch = await deps.launchEmulator({ avd: avd.trim(), ...cameras });
+        try {
+          deps.sessions.assertPublished(deps.requestContext);
+          if (!select) {
+            return Response.json({ ok: true, serial: launch.serial, avd: avd.trim() });
           }
           return Response.json({
-            ok: true,
-            serial: launch.serial,
+            ...(await deps.switchSession(launch.serial)),
             avd: avd.trim(),
           });
         } catch (err) {
-          return errorResponse(err);
+          await launch.stop();
+          throw err;
         }
-      },
+      }),
     },
     {
       method: "POST",
       path: "/api/avds/stop",
-      handler: async ({ request: req, deps }) => {
-        const {
-          readJsonBody,
-          MAX_JSON_BODY_BYTES,
-          requestContext,
-          listActiveAvds,
-          sessions,
-          killEmulator,
-          errorResponse,
-        } = deps;
-        try {
-          const payload = await readJsonBody(
-            req,
-            MAX_JSON_BODY_BYTES,
-            requestContext,
-            false,
-          );
-          if (
-            typeof payload !== "object" ||
-            payload === null ||
-            Array.isArray(payload)
-          ) {
-            throw new Error("stop payload must be an object");
-          }
-          const body = payload as Record<string, unknown>;
-          let serial =
-            typeof body.serial === "string" ? body.serial.trim() : "";
-          if (!serial && typeof body.avd === "string" && body.avd.trim()) {
-            const running = await listActiveAvds();
-            sessions.assertPublished(requestContext);
-            serial =
-              running.find((running) => running.avd === body.avd)?.serial ?? "";
-          }
-          if (!serial) throw new Error("serial or running avd is required");
-          if (!/^emulator-\d+$/.test(serial))
-            throw new Error(`${serial} is not an emulator`);
-          if (serial === requestContext.serial) {
-            await sessions.stop(requestContext, "current emulator stopped", {
-              byClient: true,
-            });
-          }
-          await killEmulator(serial);
+      handler: jsonHandler(async (req, deps) => {
+        const { requestContext, sessions } = deps;
+        const body = await readObject(req, deps, "stop", false);
+        let serial = typeof body.serial === "string" ? body.serial.trim() : "";
+        if (!serial && typeof body.avd === "string" && body.avd.trim()) {
+          const running = await deps.listActiveAvds();
           sessions.assertPublished(requestContext);
-          return Response.json({ ok: true, serial });
-        } catch (err) {
-          return errorResponse(err);
+          serial = running.find((entry) => entry.avd === body.avd)?.serial ?? "";
         }
-      },
+        if (!serial) throw new Error("serial or running avd is required");
+        if (!/^emulator-\d+$/.test(serial)) {
+          throw new Error(`${serial} is not an emulator`);
+        }
+        if (serial === requestContext.serial) {
+          await sessions.stop(requestContext, "current emulator stopped", {
+            byClient: true,
+          });
+        }
+        await deps.killEmulator(serial);
+        sessions.assertPublished(requestContext);
+        return Response.json({ ok: true, serial });
+      }),
     },
     {
       method: "GET",
       path: "/api/orientation",
-      handler: async ({ request: req, deps }) => {
-        const { runForContext, requestContext, errorResponse, device } = deps;
-        try {
-          return Response.json({
-            ok: true,
-            orientation: await runForContext(
-              requestContext,
-              (context, signal) =>
-                device.orientation(context.serial, signal),
-              req.signal,
-            ),
-          });
-        } catch (err) {
-          return errorResponse(err);
-        }
-      },
+      handler: deviceGet("orientation", (device, serial, signal) =>
+        device.orientation(serial, signal),
+      ),
     },
     {
       method: "POST",
       path: "/api/orientation",
-      handler: async ({ request: req, deps }) => {
-        const {
-          runForContext,
-          requestContext,
-          errorResponse,
-          readJsonBody,
-          MAX_JSON_BODY_BYTES,
-          device,
-        } = deps;
-        try {
-          const payload = await readJsonBody(
-            req,
-            MAX_JSON_BODY_BYTES,
-            requestContext,
-          );
-          if (
-            typeof payload !== "object" ||
-            payload === null ||
-            Array.isArray(payload)
-          ) {
-            throw new Error("orientation payload must be an object");
-          }
-          const orientation = (payload as Record<string, unknown>).orientation;
-          if (
-            orientation !== "auto" &&
-            orientation !== "portrait" &&
-            orientation !== "landscape"
-          ) {
-            throw new Error("orientation must be auto, portrait, or landscape");
-          }
-          return Response.json({
-            ok: true,
-            orientation: await runForContext(
-              requestContext,
-              (context, signal) =>
-                device.setOrientation(context.serial, orientation as OrientationMode, signal),
-              req.signal,
-            ),
-          });
-        } catch (err) {
-          return errorResponse(err);
-        }
-      },
+      handler: deviceSet(
+        "orientation",
+        "orientation",
+        choice(
+          "orientation",
+          ["auto", "portrait", "landscape"] as const,
+          "orientation must be auto, portrait, or landscape",
+        ),
+        (device, serial, value, signal) =>
+          device.setOrientation(serial, value, signal),
+      ),
     },
     {
       method: "GET",
       path: "/api/night-mode",
-      handler: async ({ request: req, deps }) => {
-        const { runForContext, requestContext, errorResponse, device } = deps;
-        try {
-          return Response.json({
-            ok: true,
-            nightMode: await runForContext(
-              requestContext,
-              (context, signal) =>
-                device.nightMode(context.serial, signal),
-              req.signal,
-            ),
-          });
-        } catch (err) {
-          return errorResponse(err);
-        }
-      },
+      handler: deviceGet("nightMode", (device, serial, signal) =>
+        device.nightMode(serial, signal),
+      ),
     },
     {
       method: "POST",
       path: "/api/night-mode",
-      handler: async ({ request: req, deps }) => {
-        const {
-          runForContext,
-          requestContext,
-          errorResponse,
-          readJsonBody,
-          MAX_JSON_BODY_BYTES,
-          device,
-        } = deps;
-        try {
-          const payload = await readJsonBody(
-            req,
-            MAX_JSON_BODY_BYTES,
-            requestContext,
-          );
-          if (
-            typeof payload !== "object" ||
-            payload === null ||
-            Array.isArray(payload)
-          ) {
-            throw new Error("night mode payload must be an object");
-          }
-          const mode = (payload as Record<string, unknown>).mode;
-          if (mode !== "dark" && mode !== "light" && mode !== "auto") {
-            throw new Error("mode must be dark, light, or auto");
-          }
-          return Response.json({
-            ok: true,
-            nightMode: await runForContext(
-              requestContext,
-              (context, signal) =>
-                device.setNightMode(context.serial, mode as NightMode, signal),
-              req.signal,
-            ),
-          });
-        } catch (err) {
-          return errorResponse(err);
-        }
-      },
+      handler: deviceSet(
+        "nightMode",
+        "night mode",
+        choice(
+          "mode",
+          ["dark", "light", "auto"] as const,
+          "mode must be dark, light, or auto",
+        ),
+        (device, serial, value, signal) =>
+          device.setNightMode(serial, value, signal),
+      ),
     },
     {
       method: "GET",
       path: "/api/font-scale",
-      handler: async ({ request: req, deps }) => {
-        const { runForContext, requestContext, errorResponse, device } = deps;
-        try {
-          return Response.json({
-            ok: true,
-            fontScale: await runForContext(
-              requestContext,
-              (context, signal) =>
-                device.fontScale(context.serial, signal),
-              req.signal,
-            ),
-          });
-        } catch (err) {
-          return errorResponse(err);
-        }
-      },
+      handler: deviceGet("fontScale", (device, serial, signal) =>
+        device.fontScale(serial, signal),
+      ),
     },
     {
       method: "POST",
       path: "/api/font-scale",
-      handler: async ({ request: req, deps }) => {
-        const {
-          runForContext,
-          requestContext,
-          errorResponse,
-          readJsonBody,
-          MAX_JSON_BODY_BYTES,
-          device,
-        } = deps;
-        try {
-          const payload = await readJsonBody(
-            req,
-            MAX_JSON_BODY_BYTES,
-            requestContext,
-          );
-          if (
-            typeof payload !== "object" ||
-            payload === null ||
-            Array.isArray(payload)
-          ) {
-            throw new Error("font scale payload must be an object");
-          }
-          const scale = Number((payload as Record<string, unknown>).scale);
+      handler: deviceSet(
+        "fontScale",
+        "font scale",
+        (payload) => {
+          const scale = Number(payload.scale);
           if (!Number.isFinite(scale) || scale < 0.7 || scale > 2) {
             throw new Error("scale must be a number between 0.7 and 2.0");
           }
-          return Response.json({
-            ok: true,
-            fontScale: await runForContext(
-              requestContext,
-              (context, signal) =>
-                device.setFontScale(context.serial, scale, signal),
-              req.signal,
-            ),
-          });
-        } catch (err) {
-          return errorResponse(err);
-        }
-      },
+          return scale;
+        },
+        (device, serial, value, signal) => device.setFontScale(serial, value, signal),
+      ),
     },
     {
       method: "GET",
       path: "/api/network",
-      handler: async ({ request: req, deps }) => {
-        const { runForContext, requestContext, errorResponse, device } = deps;
-        try {
-          return Response.json({
-            ok: true,
-            network: await runForContext(
-              requestContext,
-              (context, signal) =>
-                device.network(context.serial, signal),
-              req.signal,
-            ),
-          });
-        } catch (err) {
-          return errorResponse(err);
-        }
-      },
+      handler: deviceGet("network", (device, serial, signal) =>
+        device.network(serial, signal),
+      ),
     },
     {
       method: "POST",
       path: "/api/network",
-      handler: async ({ request: req, deps }) => {
-        const {
-          runForContext,
-          requestContext,
-          errorResponse,
-          readJsonBody,
-          MAX_JSON_BODY_BYTES,
-          device,
-        } = deps;
-        try {
-          const payload = await readJsonBody(
-            req,
-            MAX_JSON_BODY_BYTES,
-            requestContext,
-          );
-          if (
-            typeof payload !== "object" ||
-            payload === null ||
-            Array.isArray(payload)
-          ) {
-            throw new Error("network payload must be an object");
-          }
-          const enabled = (payload as Record<string, unknown>).enabled;
-          if (typeof enabled !== "boolean") {
+      handler: deviceSet(
+        "network",
+        "network",
+        (payload) => {
+          if (typeof payload.enabled !== "boolean") {
             throw new Error("enabled must be a boolean");
           }
-          return Response.json({
-            ok: true,
-            network: await runForContext(
-              requestContext,
-              (context, signal) =>
-                device.setNetwork(context.serial, enabled, signal),
-              req.signal,
-            ),
-          });
-        } catch (err) {
-          return errorResponse(err);
-        }
-      },
+          return payload.enabled;
+        },
+        (device, serial, value, signal) => device.setNetwork(serial, value, signal),
+      ),
     },
     {
       method: "GET",
@@ -505,28 +245,15 @@ export function deviceRoutes(): ApiRoute<ApiDependencies>[] {
     {
       method: "POST",
       path: "/api/stream-quality",
-      handler: async ({ request: req, deps }) => {
-        const {
-          readJsonBody,
-          MAX_JSON_BODY_BYTES,
-          requestContext,
-          setStreamQuality,
-          errorResponse,
-        } = deps;
-        try {
-          const payload = await readJsonBody(
-            req,
-            MAX_JSON_BODY_BYTES,
-            requestContext,
-            false,
-          );
-          return Response.json(
-            await setStreamQuality(requestContext, parseQualityPatch(payload)),
-          );
-        } catch (err) {
-          return errorResponse(err);
-        }
-      },
+      handler: jsonHandler(async (req, deps) => {
+        const payload = await readObject(req, deps, "stream quality", false);
+        return Response.json(
+          await deps.setStreamQuality(
+            deps.requestContext,
+            parseQualityPatch(payload),
+          ),
+        );
+      }),
     },
   ];
 }
@@ -538,11 +265,7 @@ const QUALITY_LIMITS = {
   bitRate: [100_000, 100_000_000],
 } as const satisfies Record<keyof StreamQuality, readonly [number, number]>;
 
-function parseQualityPatch(payload: unknown): Partial<StreamQuality> {
-  if (typeof payload !== "object" || payload === null || Array.isArray(payload)) {
-    throw new Error("stream quality payload must be an object");
-  }
-  const body = payload as Record<string, unknown>;
+function parseQualityPatch(body: Record<string, unknown>): Partial<StreamQuality> {
   const patch: Partial<StreamQuality> = {};
   for (const key of Object.keys(body)) {
     if (!(key in QUALITY_LIMITS)) throw new Error(`unknown stream quality field ${key}`);
