@@ -47,7 +47,6 @@ export function createDeviceSettingFlow<Value, Next extends Value>(
   };
 }
 
-/** Loads a device setting for the current device session and applies changes. */
 export function useDeviceSetting<Value, Next extends Value>(
   spec: DeviceSettingSpec<Value, Next>,
 ): DeviceSettingView<Value> & { apply: (next: Next) => Promise<void> } {
@@ -86,7 +85,7 @@ function networkLabel(network: NetworkStatus): string {
   return `${state} (${wifi}, ${mobileData})`;
 }
 
-/** The four device settings, built on `request` (the API client by default). */
+/** Built on `request` (the API client by default). */
 export function deviceSettings(request: typeof apiRequest = apiRequest) {
   const orientation: DeviceSettingSpec<OrientationMode | "unknown", OrientationMode> = {
     unknown: "unknown",

@@ -12,7 +12,7 @@ import type {
 export function createEmulatorRegistry(deps: {
   startEmulator: typeof startEmulator;
   stopEmulator: typeof stopEmulator;
-  /** The CLI's emulator binary, `-gpu`, and window, for every launch here. */
+  /** The CLI's emulator settings, applied to every launch here. */
   settings?: Pick<StartEmulatorOpts, "emulatorPath" | "gpu" | "window" | "hostCapture">;
   initialLaunch?: EmulatorLaunch;
 }) {

@@ -274,7 +274,6 @@ describe("scrcpy stream termination", () => {
     expect(Buffer.from(liveParsed.data)).toEqual(liveDelta);
     expect(lateRaw.sent[2]).toEqual(liveDelta);
 
-    // Push-mode clean EOF transitions session to "stopped".
     videoSock.emit("end");
     await waitForStatus(harness, "stopped");
   });

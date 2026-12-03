@@ -456,7 +456,6 @@ describe("FramedReader push packet pump", () => {
       ]);
     }
 
-    // Truncated header
     {
       const { s, r } = makeReader();
       const codes: string[] = [];
@@ -473,7 +472,6 @@ describe("FramedReader push packet pump", () => {
       expect(codes).toEqual(["truncated-header"]);
     }
 
-    // Truncated payload
     {
       const { s, r } = makeReader();
       const codes: string[] = [];
@@ -491,7 +489,6 @@ describe("FramedReader push packet pump", () => {
       expect(codes).toEqual(["truncated-payload"]);
     }
 
-    // Invalid frame size
     {
       const { s, r } = makeReader();
       const codes: string[] = [];

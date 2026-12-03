@@ -19,7 +19,6 @@ export type HealthSources = {
   recovering?: boolean;
 };
 
-/** The `/health` body for one device session: a pure read of its state. */
 export function buildHealthSnapshot(context: DeviceContext, sources: HealthSources) {
   const now = sources.nowMs;
   const recoverySnapshot: SessionRecoverySnapshot = sources.recovery ?? {

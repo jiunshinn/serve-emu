@@ -259,7 +259,6 @@ export function createWebSocketEndpoint(deps: {
     },
   };
 
-  /** Upgrades a `/ws` request for a streaming session; 503 with health otherwise. */
   const upgrade = (
     req: Request,
     url: URL,

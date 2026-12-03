@@ -32,10 +32,6 @@ export type RoutePlaybackPanelProps = {
   onStatus: (text: string) => void;
 };
 
-/**
- * Loads a route file and plays it back on the device: start, pause, resume,
- * and stop, with the route's progress polled once a second.
- */
 export function RoutePlaybackPanel({
   routePoints,
   drawnPoints,

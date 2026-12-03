@@ -22,9 +22,8 @@ export function DeviceGrid() {
   const [tileQuality, setTileQuality] = useState<TileQuality>("low");
   const [ready, setReady] = useState<ReadonlySet<string>>(new Set());
   const [tileErrors, setTileErrors] = useState<Record<string, string>>({});
-  // Each device's quality before the grid changed it, and its quality now.
-  const original = useRef(new Map<string, StreamQuality>());
-  const current = useRef(new Map<string, StreamQuality>());
+  const savedQuality = useRef(new Map<string, StreamQuality>());
+  const appliedQuality = useRef(new Map<string, StreamQuality>());
 
   useEffect(() => {
     const controller = new AbortController();
@@ -44,15 +43,15 @@ export function DeviceGrid() {
       const request = createApiClient(globalThis.fetch, deviceBase(serial));
       void (async () => {
         try {
-          if (!original.current.has(serial)) {
+          if (!savedQuality.current.has(serial)) {
             const read = await request("/api/stream-quality", { method: "GET", cache: "no-store" });
-            original.current.set(serial, read.quality);
-            current.current.set(serial, read.quality);
+            savedQuality.current.set(serial, read.quality);
+            appliedQuality.current.set(serial, read.quality);
           }
-          const target = tileQuality === "device" ? original.current.get(serial)! : TILE_QUALITY[tileQuality];
-          if (!sameQuality(current.current.get(serial)!, target)) {
+          const target = tileQuality === "device" ? savedQuality.current.get(serial)! : TILE_QUALITY[tileQuality];
+          if (!sameQuality(appliedQuality.current.get(serial)!, target)) {
             const set = await request("/api/stream-quality", { method: "POST", body: target });
-            current.current.set(serial, set.quality);
+            appliedQuality.current.set(serial, set.quality);
           }
           if (cancelled) return;
           setReady((prev) => new Set(prev).add(serial));
@@ -70,15 +69,15 @@ export function DeviceGrid() {
   // Leaving the grid gives every device its own quality back.
   useEffect(() => {
     const restore = () => {
-      for (const [serial, saved] of original.current) {
-        const now = current.current.get(serial);
+      for (const [serial, saved] of savedQuality.current) {
+        const now = appliedQuality.current.get(serial);
         if (!now || sameQuality(saved, now)) continue;
         void createApiClient(globalThis.fetch, deviceBase(serial))("/api/stream-quality", {
           method: "POST",
           body: saved,
           keepalive: true,
         }).catch(() => {});
-        current.current.set(serial, saved);
+        appliedQuality.current.set(serial, saved);
       }
     };
     window.addEventListener("pagehide", restore);
@@ -89,8 +88,8 @@ export function DeviceGrid() {
   const open = (serial: string) => async (event: MouseEvent<HTMLAnchorElement>) => {
     // A new-tab click keeps the grid, and its tiles, open.
     if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    const saved = original.current.get(serial);
-    const now = current.current.get(serial);
+    const saved = savedQuality.current.get(serial);
+    const now = appliedQuality.current.get(serial);
     if (!saved || !now || sameQuality(saved, now)) return;
     event.preventDefault();
     const href = event.currentTarget.href;
@@ -99,7 +98,7 @@ export function DeviceGrid() {
         method: "POST",
         body: saved,
       });
-      current.current.set(serial, saved);
+      appliedQuality.current.set(serial, saved);
     } finally {
       location.assign(href);
     }

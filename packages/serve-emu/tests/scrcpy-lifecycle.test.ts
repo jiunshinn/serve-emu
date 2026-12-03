@@ -465,7 +465,6 @@ function createHarness(options: HarnessOptions = {}) {
         return socket as unknown as Socket;
       }
 
-      // Control socket connection
       if (options.videoDataDuringControlConnect) {
         const fullStream = v4Stream();
         state.sockets.at(-1)!.arrive(fullStream.subarray(1));

@@ -9,7 +9,6 @@ export const MAX_ROUTE_WAYPOINTS = 10_000;
  */
 const ROUTE_BYTES = 2 * 1024 * 1024;
 
-/** Largest `POST /api/route` request body the server reads. */
 export const MAX_ROUTE_BODY_BYTES = ROUTE_BYTES;
 
 /** Largest route file (GPX, KML, GeoJSON) the UI parses. */

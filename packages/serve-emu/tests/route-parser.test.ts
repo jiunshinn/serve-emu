@@ -407,7 +407,6 @@ describe("RouteParserWorkerController", () => {
 describe("route limits shared by the parser and the server", () => {
   test("the parser and the playback request enforce one waypoint limit", async () => {
     const waypoint = { latitude: 1, longitude: 2 };
-    // The parser takes MAX_ROUTE_WAYPOINTS (see the JSON alias test above).
     await expectRouteError(
       parseRouteText(
         JSON.stringify(Array(MAX_ROUTE_WAYPOINTS + 1).fill(waypoint)),

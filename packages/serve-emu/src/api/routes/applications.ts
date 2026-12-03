@@ -20,7 +20,6 @@ async function uploadResponse(
   }
 }
 
-/** Runs an app action on the current session with the JSON object payload. */
 async function appAction(
   deps: ApiDependencies,
   req: Request,

@@ -3,7 +3,6 @@ import { shouldRecordPayload } from "../../session-api.ts";
 import type { ApiDependencies } from "../dependencies.ts";
 import type { ApiRoute, ApiRouteHandler } from "../router.ts";
 
-/** One gesture of the given type from the JSON payload, recorded as `source`. */
 function gestureHandler(
   type: Gesture["type"],
   source: string,

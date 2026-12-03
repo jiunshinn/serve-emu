@@ -2,7 +2,6 @@ import type { DeviceService } from "../device-service.ts";
 import type { RecoveryWatchdogClock } from "../session-recovery-watchdog.ts";
 import type { DeviceContext } from "./types.ts";
 
-/** Another scrcpy session already encodes the device's screen. */
 export class DeviceInUseError extends Error {
   constructor(serial: string, readonly otherSessions: number) {
     super(

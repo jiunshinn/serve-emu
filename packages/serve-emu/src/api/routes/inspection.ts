@@ -8,7 +8,6 @@ import type { ApiRoute, ApiRouteHandler } from "../router.ts";
 
 const MAX_LOGCAT_QUERY_BYTES = 200;
 
-/** GET and POST /api/screenshot: PNG bytes, or base64 JSON with ?format=base64. */
 const screenshot: ApiRouteHandler<ApiDependencies> = async ({
   request: req,
   url,
