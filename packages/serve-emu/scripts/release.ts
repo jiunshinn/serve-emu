@@ -26,11 +26,12 @@ export function parseVersion(value: unknown): Version {
 }
 
 export function compareVersions(left: string, right: string): number {
+  const a = parseVersion(left);
   const b = parseVersion(right);
-  const diff = parseVersion(left)
-    .map((part, index) => part - b[index]!)
-    .find((value) => value !== 0);
-  return diff === undefined ? 0 : Math.sign(diff);
+  for (let index = 0; index < 3; index++) {
+    if (a[index] !== b[index]) return a[index]! < b[index]! ? -1 : 1;
+  }
+  return 0;
 }
 
 export function nextVersion(current: string, bump: string): string {
