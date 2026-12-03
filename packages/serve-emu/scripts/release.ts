@@ -16,7 +16,7 @@ export class ReleaseError extends Error {
 
 export function parseVersion(value: unknown): Version {
   const match = typeof value === "string" ? VERSION_PATTERN.exec(value) : null;
-  const parts = match ? [Number(match[1]), Number(match[2]), Number(match[3])] : [];
+  const parts = match?.slice(1).map(Number) ?? [];
   if (parts.length !== 3 || !parts.every(Number.isSafeInteger)) {
     throw new ReleaseError(
       `Expected a version like 1.2.3 without leading zeros, got ${String(value)}`,
@@ -26,12 +26,11 @@ export function parseVersion(value: unknown): Version {
 }
 
 export function compareVersions(left: string, right: string): number {
-  const a = parseVersion(left);
   const b = parseVersion(right);
-  for (let index = 0; index < 3; index++) {
-    if (a[index] !== b[index]) return a[index]! < b[index]! ? -1 : 1;
-  }
-  return 0;
+  const diff = parseVersion(left)
+    .map((part, index) => part - b[index]!)
+    .find((value) => value !== 0);
+  return diff === undefined ? 0 : Math.sign(diff);
 }
 
 export function nextVersion(current: string, bump: string): string {
@@ -55,7 +54,6 @@ export function nextVersion(current: string, bump: string): string {
 
 export function changelogEntry(version: string, subjects: string[], date: string): string {
   const lines = subjects.length > 0 ? subjects : ["Release maintenance."];
-
   return [
     `## ${version} - ${date}`,
     "",

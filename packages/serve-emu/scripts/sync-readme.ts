@@ -8,37 +8,24 @@ export const GENERATED_README_NOTICE =
 const ROOT_README_PATH = resolve(import.meta.dir, "../../../README.md");
 const PACKAGE_README_PATH = resolve(import.meta.dir, "../README.md");
 
+/** `label` also rewrites the link text, for links that spell out the path. */
 const PACKAGE_LINK_REWRITES = [
-  ["packages/serve-emu/package.json", "package.json"],
-  ["packages/serve-emu/CHANGELOG.md", "CHANGELOG.md"],
-  ["packages/serve-emu/docs/protocol.md", "docs/protocol.md"],
-  [
-    "CONTRIBUTING.md",
-    "https://github.com/jiunshinn/serve-emu/blob/main/CONTRIBUTING.md",
-  ],
+  ["packages/serve-emu/package.json", "package.json", true],
+  ["packages/serve-emu/CHANGELOG.md", "CHANGELOG.md", true],
+  ["packages/serve-emu/docs/protocol.md", "docs/protocol.md", false],
+  ["CONTRIBUTING.md", "https://github.com/jiunshinn/serve-emu/blob/main/CONTRIBUTING.md", false],
 ] as const;
 
-const PACKAGE_LINK_LABEL_REWRITES = [
-  ["packages/serve-emu/package.json", "package.json"],
-  ["packages/serve-emu/CHANGELOG.md", "CHANGELOG.md"],
-] as const;
-
-const PACKAGE_TEXT_REWRITES = [
-  ["`packages/serve-emu/vendor/`", "`vendor/`"],
-] as const;
+const PACKAGE_TEXT_REWRITES = [["`packages/serve-emu/vendor/`", "`vendor/`"]] as const;
 
 /** Render the package README from the canonical repository-root README. */
 export function renderPackageReadme(rootReadme: string): string {
   let rendered = rootReadme.replace(/\s*$/, "\n");
-  for (const [from, to] of PACKAGE_LINK_LABEL_REWRITES) {
-    rendered = rendered.replaceAll(`\`${from}\`](${from})`, `\`${to}\`](${to})`);
-  }
-  for (const [from, to] of PACKAGE_LINK_REWRITES) {
+  for (const [from, to, label] of PACKAGE_LINK_REWRITES) {
+    if (label) rendered = rendered.replaceAll(`\`${from}\`](${from})`, `\`${to}\`](${to})`);
     rendered = rendered.replaceAll(`](${from})`, `](${to})`);
   }
-  for (const [from, to] of PACKAGE_TEXT_REWRITES) {
-    rendered = rendered.replaceAll(from, to);
-  }
+  for (const [from, to] of PACKAGE_TEXT_REWRITES) rendered = rendered.replaceAll(from, to);
   return `${GENERATED_README_NOTICE}\n\n${rendered}`;
 }
 
