@@ -163,7 +163,6 @@ function extractThreadtimePid(line: string): string | undefined {
 
 class BoundedLineQueue {
   #entries: Array<{ value: LogcatLine; bytes: number }> = [];
-  #head = 0;
   #bytes = 0;
   #droppedSinceFlush = 0;
 
@@ -173,7 +172,7 @@ class BoundedLineQueue {
   ) {}
 
   get lineCount(): number {
-    return this.#entries.length - this.#head;
+    return this.#entries.length;
   }
 
   get byteCount(): number {
@@ -185,23 +184,19 @@ class BoundedLineQueue {
       precomputedBytes ??
       Buffer.byteLength(value.line, "utf8") +
         Buffer.byteLength(value.at, "utf8");
-    let dropped = 0;
     if (bytes > this.maxBytes) {
       this.#droppedSinceFlush++;
       return 1;
     }
+    let dropped = 0;
     while (
-      this.lineCount >= this.maxLines ||
+      this.#entries.length >= this.maxLines ||
       this.#bytes + bytes > this.maxBytes
     ) {
-      const entry = this.#entries[this.#head++];
+      const entry = this.#entries.shift();
       if (!entry) break;
       this.#bytes -= entry.bytes;
       dropped++;
-    }
-    if (this.#head >= 64) {
-      this.#entries = this.#entries.slice(this.#head);
-      this.#head = 0;
     }
     this.#entries.push({ value, bytes });
     this.#bytes += bytes;
@@ -210,14 +205,9 @@ class BoundedLineQueue {
   }
 
   drain(): { lines: LogcatLine[]; dropped: number } {
-    const count = this.#entries.length - this.#head;
-    const lines = new Array<LogcatLine>(count);
-    for (let i = 0; i < count; i++) {
-      lines[i] = this.#entries[this.#head + i]!.value;
-    }
+    const lines = this.#entries.map((entry) => entry.value);
     const dropped = this.#droppedSinceFlush;
     this.#entries = [];
-    this.#head = 0;
     this.#bytes = 0;
     this.#droppedSinceFlush = 0;
     return { lines, dropped };
