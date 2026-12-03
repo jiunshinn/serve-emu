@@ -260,12 +260,7 @@ export class SessionRecorder {
   }
 
   #cloneActiveEvents(): RecordedEvent[] {
-    const count = this.#events.length - this.#head;
-    const out = new Array<RecordedEvent>(count);
-    for (let i = 0; i < count; i++) {
-      out[i] = cloneEvent(this.#events[this.#head + i]!);
-    }
-    return out;
+    return this.#events.slice(this.#head).map(cloneEvent);
   }
 
   snapshot(): SessionSnapshot {
@@ -321,10 +316,7 @@ export class SessionRecorder {
       end = lo;
     }
     const start = Math.max(this.#head, end - limit);
-    const events = new Array<RecordedEvent>(end - start);
-    for (let i = start; i < end; i++) {
-      events[i - start] = cloneEvent(this.#events[i]!);
-    }
+    const events = this.#events.slice(start, end).map(cloneEvent);
     const hasMore = start > this.#head;
     return {
       session: this.summary(),
@@ -368,14 +360,11 @@ export class SessionRecorder {
       );
     }
     validateMultiplier(multiplier);
-    if (!handlers.setPosture) {
-      for (let i = this.#head; i < this.#events.length; i++) {
-        if (this.#events[i]!.kind === "posture") {
-          throw new SessionReplayValidationError(
-            "posture replay is not supported for this device",
-          );
-        }
-      }
+    const hasPosture = this.#events.slice(this.#head).some((e) => e.kind === "posture");
+    if (!handlers.setPosture && hasPosture) {
+      throw new SessionReplayValidationError(
+        "posture replay is not supported for this device",
+      );
     }
 
     const events = this.#cloneActiveEvents();
