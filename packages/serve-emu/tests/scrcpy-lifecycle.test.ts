@@ -218,7 +218,6 @@ type HarnessOptions = {
   childIgnoresKill?: boolean;
   /** Result of `adb push`; "hang" never settles until aborted. */
   pushResult?: AdbCommandResult | "hang";
-  publishResult?: AdbCommandResult;
 };
 
 function createHarness(options: HarnessOptions = {}) {
@@ -301,7 +300,6 @@ function createHarness(options: HarnessOptions = {}) {
     // Combined cold publish (fsync/sync + mv + cp) script
     if (args[0] === "shell" && args[1]?.includes("mv -f")) {
       state.publishCount++;
-      if (options.publishResult) return options.publishResult;
       state.cacheDigest = JAR_FINGERPRINT;
       return ok();
     }

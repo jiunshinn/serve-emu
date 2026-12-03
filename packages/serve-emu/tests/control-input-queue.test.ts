@@ -275,10 +275,14 @@ describe("ControlInputQueue ordering and backpressure", () => {
 });
 
 describe("SocketControlWriter", () => {
+  const writerFor = (socket = new FakeSocket()) => ({
+    socket,
+    writer: new SocketControlWriter(socket as unknown as Socket),
+  });
+
   test("waits for drain when Socket.write returns false", async () => {
-    const socket = new FakeSocket();
+    const { socket, writer } = writerFor();
     socket.writeResult = false;
-    const writer = new SocketControlWriter(socket as unknown as Socket);
     const controller = new AbortController();
     let settled = false;
     const write = writer
@@ -296,9 +300,8 @@ describe("SocketControlWriter", () => {
   });
 
   test("rejects a blocked write on error and remembers the fatal state", async () => {
-    const socket = new FakeSocket();
+    const { socket, writer } = writerFor();
     socket.writeResult = false;
-    const writer = new SocketControlWriter(socket as unknown as Socket);
     const controller = new AbortController();
     const blocked = writer.write(Buffer.from([1]), controller.signal);
     const failure = new Error("socket failed");
@@ -314,9 +317,8 @@ describe("SocketControlWriter", () => {
   });
 
   test("does not acknowledge a true-returning write that errors immediately", async () => {
-    const socket = new FakeSocket();
+    const { socket, writer } = writerFor();
     socket.errorAfterWrite = new Error("async write failed");
-    const writer = new SocketControlWriter(socket as unknown as Socket);
 
     await expect(
       writer.write(Buffer.from([1]), new AbortController().signal),
@@ -327,9 +329,8 @@ describe("SocketControlWriter", () => {
   });
 
   test("rejects a blocked write when the socket closes", async () => {
-    const socket = new FakeSocket();
+    const { socket, writer } = writerFor();
     socket.writeResult = false;
-    const writer = new SocketControlWriter(socket as unknown as Socket);
     const blocked = writer.write(
       Buffer.from([1]),
       new AbortController().signal,
@@ -342,9 +343,8 @@ describe("SocketControlWriter", () => {
   });
 
   test("rejects a blocked write when the queue aborts", async () => {
-    const socket = new FakeSocket();
+    const { socket, writer } = writerFor();
     socket.writeResult = false;
-    const writer = new SocketControlWriter(socket as unknown as Socket);
     const controller = new AbortController();
     const blocked = writer.write(Buffer.from([1]), controller.signal);
     const reason = new Error("device switched");
@@ -354,9 +354,8 @@ describe("SocketControlWriter", () => {
   });
 
   test("turns synchronous socket write failures into typed errors", async () => {
-    const socket = new FakeSocket();
+    const { socket, writer } = writerFor();
     socket.writeError = new Error("write exploded");
-    const writer = new SocketControlWriter(socket as unknown as Socket);
 
     await expect(
       writer.write(Buffer.from([1]), new AbortController().signal),

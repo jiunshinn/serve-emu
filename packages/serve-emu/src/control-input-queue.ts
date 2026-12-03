@@ -305,7 +305,7 @@ export class ControlInputQueue {
         : undefined;
 
     if (moveKey && tail?.moveKey === moveKey) {
-      this.#reserveCoalesced(tail, compiled.bytes);
+      this.#reserve(this.#bytes - tail.bytes + compiled.bytes);
       const previous = tail.waiters[tail.waiters.length - 1];
       if (previous) previous.status = "coalesced";
       tail.steps = compiled.steps;
@@ -314,7 +314,7 @@ export class ControlInputQueue {
       return { gesture: compiled.gesture, completion: waiter.promise };
     }
 
-    this.#reserveNew(compiled.bytes, nextReservedReleases);
+    this.#reserve(this.#bytes + compiled.bytes, nextReservedReleases);
     if (newHold) this.#heldInputs.add(heldKey);
     if (release) this.#heldInputs.delete(heldKey);
     this.#pending.push({
@@ -388,7 +388,7 @@ export class ControlInputQueue {
         : undefined;
 
     if (coalesceKey && tail?.coalesceKey === coalesceKey) {
-      this.#reserveCoalesced(tail, bytes);
+      this.#reserve(this.#bytes - tail.bytes + bytes);
       const previous = tail.waiters[tail.waiters.length - 1];
       if (previous) previous.status = "coalesced";
       tail.steps = [{ delayMs: 0, packet: Buffer.from(packet) }];
@@ -397,7 +397,7 @@ export class ControlInputQueue {
       return { completion: waiter.promise };
     }
 
-    this.#reserveNew(bytes);
+    this.#reserve(this.#bytes + bytes);
     this.#pending.push({
       steps: [{ delayMs: 0, packet: Buffer.from(packet) }],
       bytes,
@@ -502,28 +502,13 @@ export class ControlInputQueue {
     };
   }
 
-  #reserveNew(
+  #reserve(
     bytes: number,
     reservedReleases = this.#heldInputs.size,
   ): void {
-    this.#assertCapacity(
-      this.#depth + 1,
-      this.#bytes + bytes,
-      reservedReleases,
-    );
+    this.#assertCapacity(this.#depth + 1, bytes, reservedReleases);
     this.#depth++;
-    this.#bytes += bytes;
-  }
-
-  #reserveCoalesced(entry: QueueEntry, bytes: number): void {
-    const nextBytes = this.#bytes - entry.bytes + bytes;
-    this.#assertCapacity(
-      this.#depth + 1,
-      nextBytes,
-      this.#heldInputs.size,
-    );
-    this.#depth++;
-    this.#bytes = nextBytes;
+    this.#bytes = bytes;
   }
 
   #assertCapacity(

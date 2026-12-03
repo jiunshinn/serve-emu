@@ -1269,46 +1269,29 @@ export function parseVideoPreamble(buf: Buffer): {
   extra: Buffer;
 } {
   const inRange = (n: number) => n >= 1 && n <= 16_384;
-  const candidate = (
-    offset: number,
-    meta: number,
-    codecName: string,
-    width: number,
-    height: number,
-    protocol: ScrcpyProtocol,
-  ) => ({
-    deviceName: buf.subarray(offset, offset + 64).toString("utf8").replace(/\0+$/, ""),
-    codecName,
-    width,
-    height,
-    protocol,
-    extra: buf.subarray(meta + (protocol === 4 ? 16 : 12)),
-  });
-
+  // Protocol 4 adds session flags before width/height; protocol 3 does not.
+  // A candidate that fails its own layout still falls through to the other.
   for (const offset of [0, 1]) {
     const meta = offset + 64;
-    // Protocol 4 adds session flags before width/height; protocol 3 does not.
-    // A candidate that fails its own layout still falls through to the other.
-    if (meta + 16 <= buf.length) {
+    for (const [protocol, tail, sizeOffset] of [
+      [4, 16, 8],
+      [3, 12, 4],
+    ] as const) {
+      if (meta + tail > buf.length) continue;
       const codecName = CODEC_NAMES[buf.readUInt32BE(meta)];
-      const width = buf.readUInt32BE(meta + 8);
-      const height = buf.readUInt32BE(meta + 12);
-      if (
-        codecName &&
-        (buf.readUInt32BE(meta + 4) & 0x80000000) !== 0 &&
-        inRange(width) &&
-        inRange(height)
-      ) {
-        return candidate(offset, meta, codecName, width, height, 4);
-      }
-    }
-    if (meta + 12 <= buf.length) {
-      const codecName = CODEC_NAMES[buf.readUInt32BE(meta)];
-      const width = buf.readUInt32BE(meta + 4);
-      const height = buf.readUInt32BE(meta + 8);
-      if (codecName && inRange(width) && inRange(height)) {
-        return candidate(offset, meta, codecName, width, height, 3);
-      }
+      if (!codecName) continue;
+      if (protocol === 4 && (buf.readUInt32BE(meta + 4) & 0x80000000) === 0) continue;
+      const width = buf.readUInt32BE(meta + sizeOffset);
+      const height = buf.readUInt32BE(meta + sizeOffset + 4);
+      if (!inRange(width) || !inRange(height)) continue;
+      return {
+        deviceName: buf.subarray(offset, offset + 64).toString("utf8").replace(/\0+$/, ""),
+        codecName,
+        width,
+        height,
+        protocol,
+        extra: buf.subarray(meta + tail),
+      };
     }
   }
 
@@ -1578,6 +1561,24 @@ export async function startScrcpy(
     throwIfAborted(startupController.signal, "scrcpy startup aborted");
     controlSock.on("data", () => {});
 
+    const session = (
+      meta: ScrcpyMeta,
+      protocol: ScrcpyProtocol,
+      read: ScrcpySession["readFrame"],
+    ): ScrcpySession => ({
+      transport: "scrcpy",
+      meta,
+      protocol,
+      videoReader: reader,
+      controlSocket: controlSock!,
+      proc: proc!,
+      scid,
+      localPort: localPort!,
+      serial,
+      readFrame: read,
+      close: () => closeWithReason(new Error("scrcpy session closed")),
+    });
+
     if (opts.video === false) {
       const deviceMeta = await withDeadline(
         runtime,
@@ -1592,24 +1593,16 @@ export async function startScrcpy(
       }
       reader.discard();
       startupComplete = true;
-      return {
-        transport: "scrcpy",
-        meta: {
+      return session(
+        {
           deviceName: deviceMeta.subarray(1).toString("utf8").replace(/\0+$/, ""),
           codecId: "h264",
           width: 0,
           height: 0,
         },
-        protocol: 4,
-        videoReader: reader,
-        controlSocket: controlSock,
-        proc,
-        scid,
-        localPort,
-        serial,
-        readFrame: async () => null,
-        close: () => closeWithReason(new Error("scrcpy session closed")),
-      };
+        4,
+        async () => null,
+      );
     }
 
     const preambleBytes = await withDeadline(
@@ -1631,24 +1624,16 @@ export async function startScrcpy(
     reader.prepend(preamble.extra);
     startupComplete = true;
 
-    return {
-      transport: "scrcpy",
-      meta: {
+    return session(
+      {
         deviceName: preamble.deviceName,
         codecId: preamble.codecName,
         width: preamble.width,
         height: preamble.height,
       },
-      protocol: preamble.protocol,
-      videoReader: reader,
-      controlSocket: controlSock,
-      proc,
-      scid,
-      localPort,
-      serial,
-      readFrame: () => readFrame(reader, preamble.protocol),
-      close: () => closeWithReason(new Error("scrcpy session closed")),
-    };
+      preamble.protocol,
+      () => readFrame(reader, preamble.protocol),
+    );
   } catch (err) {
     const error = err instanceof Error ? err : new Error(String(err));
     startupController.abort(error);

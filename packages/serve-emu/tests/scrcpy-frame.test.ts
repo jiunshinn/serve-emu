@@ -264,38 +264,35 @@ test("overflow destroys reader and cannot resume", async () => {
 // The server maps readFrame's result to a terminal status: null → "stopped"
 // (clean shutdown), thrown ScrcpyStreamError → "error" with code/meta.
 describe("readFrame terminal mapping", () => {
-  test("clean EOF at a frame boundary returns null (→ status 'stopped')", async () => {
+  test.each<[string, Buffer[], boolean, string | null, Record<string, number>?]>([
+    ["clean EOF at a frame boundary returns null", [], true, null, undefined],
+    ["truncated header throws truncated-header", [Buffer.alloc(6)], true, "truncated-header", undefined],
+    [
+      "truncated payload throws truncated-payload",
+      [frameHeader(4, { size: 100 }), Buffer.alloc(40)],
+      true,
+      "truncated-payload",
+      { needed: 100, had: 40 },
+    ],
+    [
+      "zero-size frame header throws invalid-frame-size",
+      [frameHeader(4, { size: 0 })],
+      false,
+      "invalid-frame-size",
+      undefined,
+    ],
+  ])("%s", async (_, chunks, end, code, meta) => {
     const { s, r } = makeReader();
-    s.emit("end");
-    expect(await readFrame(r, 4)).toBeNull();
-  });
-
-  test("truncated header throws truncated-header (→ status 'error')", async () => {
-    const { s, r } = makeReader();
-    s.emit("data", Buffer.alloc(6));
-    s.emit("end");
-    const err = await readFrame(r, 4).catch((e) => e);
-    expect(err).toBeInstanceOf(ScrcpyStreamError);
-    expect(err.code).toBe("truncated-header");
-  });
-
-  test("truncated payload throws truncated-payload (→ status 'error')", async () => {
-    const { s, r } = makeReader();
-    s.emit("data", frameHeader(4, { size: 100 }));
-    s.emit("data", Buffer.alloc(40));
-    s.emit("end");
-    const err = await readFrame(r, 4).catch((e) => e);
-    expect(err).toBeInstanceOf(ScrcpyStreamError);
-    expect(err.code).toBe("truncated-payload");
-    expect(err.meta).toEqual({ needed: 100, had: 40 });
-  });
-
-  test("zero-size frame header throws invalid-frame-size (→ status 'error')", async () => {
-    const { s, r } = makeReader();
-    s.emit("data", frameHeader(4, { size: 0 }));
-    const err = await readFrame(r, 4).catch((e) => e);
-    expect(err).toBeInstanceOf(ScrcpyStreamError);
-    expect(err.code).toBe("invalid-frame-size");
+    for (const chunk of chunks) s.emit("data", chunk);
+    if (end) s.emit("end");
+    const result = await readFrame(r, 4).catch((e) => e);
+    if (code === null) {
+      expect(result).toBeNull();
+      return;
+    }
+    expect(result).toBeInstanceOf(ScrcpyStreamError);
+    expect(result.code).toBe(code);
+    if (meta) expect(result.meta).toEqual(meta);
   });
 
   test("returns a complete buffered frame by view, even after EOF", async () => {
