@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   RouteProjectionCache,
+  clamp,
   wrapLongitude,
   type LocationPoint,
 } from "../lib/route-map";
@@ -20,10 +21,6 @@ const PRESETS: (LocationPoint & { label: string })[] = [
   { label: "London", latitude: 51.5072, longitude: -0.1276 },
   { label: "SF", latitude: 37.7749, longitude: -122.4194 },
 ];
-
-function clamp(n: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, n));
-}
 
 function formatCoord(n: number): string {
   return n.toFixed(6);
