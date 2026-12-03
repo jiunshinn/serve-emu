@@ -145,6 +145,13 @@ function makeQueue(
   });
 }
 
+/** A queue whose writes complete immediately, with a manual clock. */
+function plainQueue(options: { maxDepth?: number; maxBytes?: number } = {}) {
+  const writer = new FakeWriter();
+  const clock = new ManualSleeper();
+  return { writer, clock, queue: makeQueue(writer, clock, options) };
+}
+
 /** A queue whose first write is held open behind `gate` until the test releases it. */
 function gatedQueue(options: { maxDepth?: number; maxBytes?: number } = {}) {
   const writer = new FakeWriter();
@@ -166,9 +173,7 @@ function expectOverloaded(callback: () => unknown): ControlInputError {
 
 describe("ControlInputQueue ordering and backpressure", () => {
   test("keeps an overlapping swipe and tap atomic", async () => {
-    const writer = new FakeWriter();
-    const clock = new ManualSleeper();
-    const queue = makeQueue(writer, clock);
+    const { writer, clock, queue } = plainQueue();
     const swipe = queue.enqueue(
       {
         type: "swipe",
@@ -228,10 +233,8 @@ describe("ControlInputQueue ordering and backpressure", () => {
   });
 
   test("does not start the next packet until a deferred write completes", async () => {
-    const writer = new FakeWriter();
-    const clock = new ManualSleeper();
+    const { writer, queue } = plainQueue();
     const gate = writer.deferNext();
-    const queue = makeQueue(writer, clock);
     const input = queue.enqueue({ type: "key", keycode: 66 }, SCREEN);
     let completed = false;
     void input.completion.then(() => {
@@ -570,9 +573,7 @@ describe("ControlInputQueue cancellation and failures", () => {
   });
 
   test("cancels sleeping and queued work without further writes", async () => {
-    const writer = new FakeWriter();
-    const clock = new ManualSleeper();
-    const queue = makeQueue(writer, clock);
+    const { writer, clock, queue } = plainQueue();
     const swipe = queue.enqueue(
       {
         type: "swipe",
@@ -621,11 +622,9 @@ describe("ControlInputQueue cancellation and failures", () => {
   });
 
   test("rejects active and queued work when the writer fails", async () => {
-    const writer = new FakeWriter();
-    const clock = new ManualSleeper();
     const failure = new Error("write failed");
+    const { writer, queue } = plainQueue();
     writer.rejectNext(failure);
-    const queue = makeQueue(writer, clock);
     const first = queue.enqueue({ type: "home" }, SCREEN);
     const second = queue.enqueue({ type: "text", text: "never" }, SCREEN);
     const firstError = first.completion.catch((error) => error);
@@ -687,9 +686,7 @@ describe("ControlInputQueue priority packets", () => {
   }
 
   test("writes a reset at the next step boundary of a long swipe", async () => {
-    const writer = new FakeWriter();
-    const clock = new ManualSleeper();
-    const queue = makeQueue(writer, clock);
+    const { writer, clock, queue } = plainQueue();
     const swipe = queue.enqueue(
       { type: "swipe", x1: 0.5, y1: 0.8, x2: 0.5, y2: 0.2, durationMs: 1_000 },
       SCREEN,
@@ -713,9 +710,7 @@ describe("ControlInputQueue priority packets", () => {
   });
 
   test("merges resets even with gestures queued between them", async () => {
-    const writer = new FakeWriter();
-    const clock = new ManualSleeper();
-    const queue = makeQueue(writer, clock);
+    const { writer, clock, queue } = plainQueue();
     const swipe = queue.enqueue(
       { type: "swipe", x1: 0.5, y1: 0.8, x2: 0.5, y2: 0.2, durationMs: 500 },
       SCREEN,
@@ -733,9 +728,7 @@ describe("ControlInputQueue priority packets", () => {
   });
 
   test("a full gesture queue cannot block a reset", async () => {
-    const writer = new FakeWriter();
-    const clock = new ManualSleeper();
-    const queue = makeQueue(writer, clock, { maxDepth: 2 });
+    const { writer, clock, queue } = plainQueue({ maxDepth: 2 });
     queue.enqueue({ type: "tap", x: 0.1, y: 0.1 }, SCREEN);
     queue.enqueue({ type: "tap", x: 0.2, y: 0.2 }, SCREEN);
     expectOverloaded(() => queue.enqueue({ type: "tap", x: 0.3, y: 0.3 }, SCREEN));
@@ -746,9 +739,7 @@ describe("ControlInputQueue priority packets", () => {
   });
 
   test("an idle queue writes a priority packet at once and close rejects queued ones", async () => {
-    const writer = new FakeWriter();
-    const clock = new ManualSleeper();
-    const queue = makeQueue(writer, clock);
+    const { writer, clock, queue } = plainQueue();
     const idle = queue.enqueuePacket(RESET, { coalesceKey: "reset-video", priority: true });
     await flushMicrotasks();
     expect(await idle.completion).toEqual({ status: "completed" });
@@ -776,9 +767,7 @@ describe("ControlInputQueue priority packets", () => {
   });
 
   test("queues and coalesces non-priority standalone packets and compacts drained buffers", async () => {
-    const writer = new FakeWriter();
-    const clock = new ManualSleeper();
-    const queue = makeQueue(writer, clock, { maxDepth: 256 });
+    const { writer, clock, queue } = plainQueue({ maxDepth: 256 });
     const first = queue.enqueuePacket(Buffer.from([17, 1]), {
       coalesceKey: "sync",
     });

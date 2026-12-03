@@ -782,6 +782,22 @@ type FrameHeaderFields = {
   isKey: boolean;
 };
 
+/** Decode a v4 session header word pair, or null for a video frame header. */
+function sessionPacket(
+  hi: number,
+  lo: number,
+  size: number,
+  protocol: ScrcpyProtocol,
+): VideoSession | null {
+  if (protocol !== 4 || (hi & 0x80000000) === 0) return null;
+  return {
+    type: "session",
+    width: lo,
+    height: size,
+    clientResized: (hi & 1) !== 0,
+  };
+}
+
 type PacketPumpState = {
   protocol: ScrcpyProtocol;
   headroomBytes: number;
@@ -912,16 +928,20 @@ export class FramedReader {
     if (this.err) return;
     this.err = e;
     this.clearBuffer();
-    while (this.waiterHead < this.waiters.length) {
-      const w = this.waiters[this.waiterHead++]!;
-      w.reject(e);
-    }
-    this.waiters.length = 0;
-    this.waiterHead = 0;
+    this.rejectWaiters(() => e);
     const pump = this.pump;
     this.pump = null;
     if (pump) pump.onError(e);
     destroyQuietly(this.sock);
+  }
+
+  private rejectWaiters(errorFor: (w: { kind: ReadKind; n: number }) => Error) {
+    while (this.waiterHead < this.waiters.length) {
+      const w = this.waiters[this.waiterHead++]!;
+      w.reject(errorFor(w));
+    }
+    this.waiters.length = 0;
+    this.waiterHead = 0;
   }
 
   private clearBuffer(): void {
@@ -936,12 +956,7 @@ export class FramedReader {
   private endStream() {
     if (this.err || this.ended) return;
     this.ended = true;
-    while (this.waiterHead < this.waiters.length) {
-      const w = this.waiters[this.waiterHead++]!;
-      w.reject(this.streamEndError(w.kind, w.n));
-    }
-    this.waiters.length = 0;
-    this.waiterHead = 0;
+    this.rejectWaiters((w) => this.streamEndError(w.kind, w.n));
     if (this.pump) this.drainPump();
   }
 
@@ -1064,22 +1079,11 @@ export class FramedReader {
     n: number,
     headroom: number,
   ): { data: Buffer; frameBuffer?: Buffer } {
-    // No headroom: same copy as `consume`, only the multi-chunk delta path
-    // below needs the leading bytes for an in-place SEMU header.
-    if (headroom === 0) return { data: this.consume(n) };
+    // A single-chunk frame is a view into the socket buffer with or without
+    // headroom; only a multi-chunk delta needs the leading SEMU header bytes.
     const first = this.chunks[this.chunkHead];
-    const firstAvailable = first.length - this.firstChunkOffset;
-    if (firstAvailable >= n) {
-      const out = first.subarray(
-        this.firstChunkOffset,
-        this.firstChunkOffset + n,
-      );
-      this.firstChunkOffset += n;
-      this.total -= n;
-      if (this.firstChunkOffset === first.length) {
-        this.advanceChunk();
-      }
-      return { data: out };
+    if (headroom === 0 || first.length - this.firstChunkOffset >= n) {
+      return { data: this.consume(n) };
     }
     const out = this.copyOut(n, headroom);
     return { data: out.subarray(headroom), frameBuffer: out };
@@ -1113,13 +1117,9 @@ export class FramedReader {
           size = header.readUInt32BE(8);
         }
 
-        if (pump.protocol === 4 && (hi & 0x80000000) !== 0) {
-          pump.onPacket({
-            type: "session",
-            width: lo,
-            height: size,
-            clientResized: (hi & 1) !== 0,
-          });
+        const session = sessionPacket(hi, lo, size, pump.protocol);
+        if (session) {
+          pump.onPacket(session);
           continue;
         }
         try {
@@ -1200,12 +1200,13 @@ export function parseFrameHeader(
   const hi = header.readUInt32BE(0);
   const lo = header.readUInt32BE(4);
   const size = header.readUInt32BE(8);
-  if (protocol === 4 && (hi & 0x80000000) !== 0) {
+  const session = sessionPacket(hi, lo, size, protocol);
+  if (session) {
     return {
       kind: "session",
-      width: lo,
-      height: size,
-      clientResized: (hi & 1) !== 0,
+      width: session.width,
+      height: session.height,
+      clientResized: session.clientResized,
     };
   }
   return { kind: "frame", ...frameHeaderFields(hi, lo, size, protocol) };
@@ -1267,60 +1268,48 @@ export function parseVideoPreamble(buf: Buffer): {
   protocol: ScrcpyProtocol;
   extra: Buffer;
 } {
-  for (const offset of [0, 1]) {
-    const streamMetaOffset = offset + 64;
+  const inRange = (n: number) => n >= 1 && n <= 16_384;
+  const candidate = (
+    offset: number,
+    meta: number,
+    codecName: string,
+    width: number,
+    height: number,
+    protocol: ScrcpyProtocol,
+  ) => ({
+    deviceName: buf.subarray(offset, offset + 64).toString("utf8").replace(/\0+$/, ""),
+    codecName,
+    width,
+    height,
+    protocol,
+    extra: buf.subarray(meta + (protocol === 4 ? 16 : 12)),
+  });
 
-    if (streamMetaOffset + 16 <= buf.length) {
-      const codecId = buf.readUInt32BE(streamMetaOffset);
-      const sessionFlags = buf.readUInt32BE(streamMetaOffset + 4);
-      const width = buf.readUInt32BE(streamMetaOffset + 8);
-      const height = buf.readUInt32BE(streamMetaOffset + 12);
-      const codecName = CODEC_NAMES[codecId];
+  for (const offset of [0, 1]) {
+    const meta = offset + 64;
+    // Protocol 4 adds session flags before width/height; protocol 3 does not.
+    // A candidate that fails its own layout still falls through to the other.
+    if (meta + 16 <= buf.length) {
+      const codecName = CODEC_NAMES[buf.readUInt32BE(meta)];
+      const width = buf.readUInt32BE(meta + 8);
+      const height = buf.readUInt32BE(meta + 12);
       if (
         codecName &&
-        (sessionFlags & 0x80000000) !== 0 &&
-        width >= 1 &&
-        height >= 1 &&
-        width <= 16_384 &&
-        height <= 16_384
+        (buf.readUInt32BE(meta + 4) & 0x80000000) !== 0 &&
+        inRange(width) &&
+        inRange(height)
       ) {
-        const nameBuf = buf.subarray(offset, offset + 64);
-        const deviceName = nameBuf.toString("utf8").replace(/\0+$/, "");
-        return {
-          deviceName,
-          codecName,
-          width,
-          height,
-          protocol: 4,
-          extra: buf.subarray(streamMetaOffset + 16),
-        };
+        return candidate(offset, meta, codecName, width, height, 4);
       }
     }
-
-    if (streamMetaOffset + 12 > buf.length) continue;
-    const codecId = buf.readUInt32BE(streamMetaOffset);
-    const width = buf.readUInt32BE(streamMetaOffset + 4);
-    const height = buf.readUInt32BE(streamMetaOffset + 8);
-    const codecName = CODEC_NAMES[codecId];
-    if (
-      !codecName ||
-      width < 1 ||
-      height < 1 ||
-      width > 16_384 ||
-      height > 16_384
-    )
-      continue;
-
-    const nameBuf = buf.subarray(offset, offset + 64);
-    const deviceName = nameBuf.toString("utf8").replace(/\0+$/, "");
-    return {
-      deviceName,
-      codecName,
-      width,
-      height,
-      protocol: 3,
-      extra: buf.subarray(streamMetaOffset + 12),
-    };
+    if (meta + 12 <= buf.length) {
+      const codecName = CODEC_NAMES[buf.readUInt32BE(meta)];
+      const width = buf.readUInt32BE(meta + 4);
+      const height = buf.readUInt32BE(meta + 8);
+      if (codecName && inRange(width) && inRange(height)) {
+        return candidate(offset, meta, codecName, width, height, 3);
+      }
+    }
   }
 
   throw new ScrcpyStreamError(
@@ -1699,12 +1688,8 @@ export async function readFrame(
 
   const parsed = parseFrameHeader(header, protocol);
   if (parsed.kind === "session") {
-    return {
-      type: "session",
-      width: parsed.width,
-      height: parsed.height,
-      clientResized: parsed.clientResized,
-    };
+    const { width, height, clientResized } = parsed;
+    return { type: "session", width, height, clientResized };
   }
 
   const data =

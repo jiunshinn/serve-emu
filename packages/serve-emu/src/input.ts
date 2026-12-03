@@ -78,10 +78,6 @@ function truncateTextUtf8(text: string): string {
   return hasLoneSurrogate ? Buffer.from(sliced, "utf8").toString("utf8") : sliced;
 }
 
-function textBytes(text: string): Buffer {
-  return Buffer.from(truncateTextUtf8(text), "utf8");
-}
-
 export function normalizeTextForControl(text: string): string {
   return truncateTextUtf8(text);
 }
@@ -132,7 +128,8 @@ function keyPacket(action: number, keycode: number, metaState = 0): Buffer {
 }
 
 function textPacket(text: string): Buffer {
-  const bytes = textBytes(text);
+  // Callers pass text already normalized by parseGesture/compileGesture.
+  const bytes = Buffer.from(text, "utf8");
   const len = bytes.length;
   const buf = Buffer.allocUnsafe(5 + len);
   buf[0] = TYPE_INJECT_TEXT;
@@ -190,6 +187,10 @@ export function compileGesture(
   const append = (packet: Buffer, delayMs = 0) => {
     steps.push({ delayMs, packet });
     bytes += packet.length;
+  };
+  const pressKey = (code: number) => {
+    append(keyPacket(ACTION_DOWN, code));
+    append(keyPacket(ACTION_UP, code));
   };
 
   switch (normalized.type) {
@@ -256,13 +257,14 @@ export function compileGesture(
     }
     case "key": {
       const metaState = normalized.metaState ?? 0;
-      if (normalized.action === "down") {
-        append(keyPacket(ACTION_DOWN, normalized.keycode, metaState));
-      } else if (normalized.action === "up") {
-        append(keyPacket(ACTION_UP, normalized.keycode, metaState));
-      } else {
-        append(keyPacket(ACTION_DOWN, normalized.keycode, metaState));
-        append(keyPacket(ACTION_UP, normalized.keycode, metaState));
+      const actions =
+        normalized.action === "down"
+          ? [ACTION_DOWN]
+          : normalized.action === "up"
+            ? [ACTION_UP]
+            : [ACTION_DOWN, ACTION_UP];
+      for (const action of actions) {
+        append(keyPacket(action, normalized.keycode, metaState));
       }
       break;
     }
@@ -274,16 +276,9 @@ export function compileGesture(
       append(backOrScreenOnPacket(ACTION_UP));
       break;
     case "home":
-      append(keyPacket(ACTION_DOWN, KEY.home));
-      append(keyPacket(ACTION_UP, KEY.home));
-      break;
     case "recents":
-      append(keyPacket(ACTION_DOWN, KEY.recents));
-      append(keyPacket(ACTION_UP, KEY.recents));
-      break;
     case "power":
-      append(keyPacket(ACTION_DOWN, KEY.power));
-      append(keyPacket(ACTION_UP, KEY.power));
+      pressKey(KEY[normalized.type]);
       break;
   }
 

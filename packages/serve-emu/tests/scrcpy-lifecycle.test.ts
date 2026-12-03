@@ -674,10 +674,7 @@ describe("scrcpy async lifecycle", () => {
       videoConnectSequence: ["silent"],
     });
     const startup = startWith(harness);
-    const outcome = startup.then(
-      () => ({ error: null as Error | null }),
-      (error) => ({ error: error as Error }),
-    );
+    const outcome = errorFrom(startup);
     const silentSocket = await harness.videoSilentReached.promise;
 
     const stderrWrite = spyOn(process.stderr, "write").mockImplementation(
@@ -692,7 +689,7 @@ describe("scrcpy async lifecycle", () => {
       stderrWrite.mockRestore();
     }
     harness.state.children[0].exit(17, null);
-    const { error } = await outcome;
+    const error = await outcome;
     // The server's stderr stays in the message for logs, not the public one.
     expect(error).toBeInstanceOf(CommandFailureError);
     expect(error).toMatchObject({
@@ -715,14 +712,11 @@ describe("scrcpy async lifecycle", () => {
     const harness = createHarness({ blockConnectIndex: 1 });
     const controller = new AbortController();
     const startup = startWith(harness, { signal: controller.signal });
-    const outcome = startup.then(
-      () => ({ error: null as Error | null }),
-      (error) => ({ error: error as Error }),
-    );
+    const outcome = errorFrom(startup);
     const blockedCall = await harness.connectBlocked.promise;
 
     controller.abort(new Error("cancelled by lifecycle test"));
-    expect((await outcome).error?.message).toContain("cancelled by lifecycle test");
+    expect((await outcome)?.message).toContain("cancelled by lifecycle test");
 
     expect(blockedCall.signal.aborted).toBe(true);
     expect(harness.state.connectCalls).toHaveLength(2);
@@ -774,10 +768,7 @@ describe("scrcpy async lifecycle", () => {
       ),
     });
 
-    const error = await startWith(harness).then(
-      () => null,
-      (reason: unknown) => reason,
-    );
+    const error = await errorFrom(startWith(harness));
 
     // The host jar path and adb's output stay in `message` for the server log.
     expect(error).toBeInstanceOf(CommandFailureError);
@@ -797,15 +788,14 @@ describe("scrcpy async lifecycle", () => {
   test("an adb step past its deadline is a command timeout", async () => {
     const harness = createHarness({ pushResult: "hang" });
 
-    const error = await startScrcpy(
-      { serial: SERIAL },
-      {
-        ...harness.deps,
-        timeouts: { ...harness.deps.timeouts, pushMs: 20 },
-      },
-    ).then(
-      () => null,
-      (reason: unknown) => reason,
+    const error = await errorFrom(
+      startScrcpy(
+        { serial: SERIAL },
+        {
+          ...harness.deps,
+          timeouts: { ...harness.deps.timeouts, pushMs: 20 },
+        },
+      ),
     );
 
     expect(error).toBeInstanceOf(CommandFailureError);
@@ -832,10 +822,7 @@ describe("scrcpy async lifecycle", () => {
   ])("a lost device during %s fails at once as unavailable", async (_, options, fixedAttempts) => {
     const harness = createHarness(options);
 
-    const error = await startWith(harness).then(
-      () => null,
-      (reason: unknown) => reason,
-    );
+    const error = await errorFrom(startWith(harness));
     expect(error).toBeInstanceOf(CommandFailureError);
     expect(error).toMatchObject({
       code: "adb-device-unavailable",
@@ -887,32 +874,22 @@ describe("scrcpy async lifecycle", () => {
     await expect(session.close()).resolves.toBeUndefined();
   });
 
-  test("close retries a transiently closed ADB cleanup channel", async () => {
-    const harness = createHarness({
-      rmResults: [failed("error: closed"), ok()],
-    });
+  test.each<[string, AdbCommandResult[]]>([
+    [
+      "close retries a transiently closed ADB cleanup channel",
+      [failed("error: closed"), ok()],
+    ],
+    [
+      "close is best-effort once the device transport is unavailable",
+      [failed("error: closed"), failed("adb: device offline")],
+    ],
+    [
+      "close is best-effort when the device becomes unauthorized during teardown",
+      [failed("error: closed"), failed("adb: device unauthorized.")],
+    ],
+  ])("%s", async (_, rmResults) => {
+    const harness = createHarness({ rmResults });
     const session = await startWith(harness);
-
-    await expect(session.close()).resolves.toBeUndefined();
-    expect(harness.state.rmAttempt).toBe(2);
-  });
-
-  test("close is best-effort once the device transport is unavailable", async () => {
-    const harness = createHarness({
-      rmResults: [failed("error: closed"), failed("adb: device offline")],
-    });
-    const session = await startWith(harness);
-
-    await expect(session.close()).resolves.toBeUndefined();
-    expect(harness.state.rmAttempt).toBe(2);
-  });
-
-  test("close is best-effort when the device becomes unauthorized during teardown", async () => {
-    const harness = createHarness({
-      rmResults: [failed("error: closed"), failed("adb: device unauthorized.")],
-    });
-    const session = await startWith(harness);
-
     await expect(session.close()).resolves.toBeUndefined();
     expect(harness.state.rmAttempt).toBe(2);
   });
@@ -1027,10 +1004,7 @@ describe("device server jar cache", () => {
     await harness.probeReached.promise;
     harness.probeDeferred.resolve(failed("adb: device offline"));
 
-    const error = await startup.then(
-      () => null,
-      (reason: unknown) => reason,
-    );
+    const error = await errorFrom(startup);
     expect(error).toBeInstanceOf(CommandFailureError);
     expect(error).toMatchObject({
       code: "adb-device-unavailable",
@@ -1046,10 +1020,7 @@ describe("device server jar cache", () => {
     const startup = startWith(harness);
     const probe = await harness.probeReached.promise;
 
-    const error = await startup.then(
-      () => null,
-      (reason: unknown) => reason,
-    );
+    const error = await errorFrom(startup);
     expect(error).toBeInstanceOf(CommandFailureError);
     expect(error).toMatchObject({
       code: "adb-timeout",
@@ -1129,7 +1100,7 @@ describe("waiting for the device to boot", () => {
     const harness = createHarness({ bootHangs: true });
     harness.deps.timeouts!.bootMs = 20;
 
-    const error = await startWith(harness).catch((err: unknown) => err);
+    const error = await errorFrom(startWith(harness));
     expect(error).toBeInstanceOf(CommandFailureError);
     expect((error as CommandFailureError).code).toBe("adb-timeout");
     expect((error as CommandFailureError).publicMessage).toBe(
@@ -1144,7 +1115,7 @@ describe("waiting for the device to boot", () => {
       bootResults: [failed("adb: device offline")],
     });
 
-    const error = await startWith(harness).catch((err: unknown) => err);
+    const error = await errorFrom(startWith(harness));
     expect((error as CommandFailureError).code).toBe("adb-device-unavailable");
     expect(harness.state.events.filter((event) => event === BOOT_PROBE)).toHaveLength(1);
     expect(harness.state.pushCount).toBe(0);
