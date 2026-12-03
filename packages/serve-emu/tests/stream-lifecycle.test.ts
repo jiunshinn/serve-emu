@@ -9,89 +9,49 @@ import {
   isCurrentStreamClientEpoch,
   isCurrentStreamGeneration,
   isStreamFatalStatus,
-  reduceStreamLifecycle,
+  reduceStreamLifecycle as reduce,
   type ClosableStreamFrame,
   type StreamLifecycleState,
 } from "../src/ui/lib/stream-lifecycle.ts";
 
-function currentTransition<T extends { type: string }>(
-  state: StreamLifecycleState,
-  transition: T,
-): T & { generation: number; at: number } {
-  return { ...transition, generation: state.generation, at: 0 };
+/** A transition for the current generation, so tests only name what changes. */
+function generationAt(state: StreamLifecycleState, at: number) {
+  return { generation: state.generation, at };
 }
 
 function renderedLifecycle(): StreamLifecycleState {
   let state = createStreamLifecycle(100);
-  state = reduceStreamLifecycle(state, {
-    type: "socket-open",
-    generation: state.generation,
-    at: 110,
+  state = reduce(state, { type: "socket-open", ...generationAt(state, 110) });
+  state = reduce(state, { type: "packet-received", ...generationAt(state, 120) });
+  state = reduce(state, {
+    type: "decoder-configured", ...generationAt(state, 121), codec: "avc1.640028",
   });
-  state = reduceStreamLifecycle(state, {
-    type: "packet-received",
-    generation: state.generation,
-    at: 120,
-  });
-  state = reduceStreamLifecycle(state, {
-    type: "decoder-configured",
-    generation: state.generation,
-    at: 121,
-    codec: "avc1.640028",
-  });
-  state = reduceStreamLifecycle(state, {
-    type: "keyframe-submitted",
-    generation: state.generation,
-    at: 122,
-  });
-  return reduceStreamLifecycle(state, {
-    type: "frame-rendered",
-    generation: state.generation,
-    at: 130,
-  });
+  state = reduce(state, { type: "keyframe-submitted", ...generationAt(state, 122) });
+  return reduce(state, { type: "frame-rendered", ...generationAt(state, 130) });
 }
 
 describe("stream lifecycle generations", () => {
   test("client events require a lifecycle boundary and reject delayed stats", () => {
     expect(classifyStreamEventGeneration(5, 4, false)).toBe("stale");
-    expect(classifyStreamEventGeneration(5, 6, false)).toBe(
-      "awaiting-boundary",
-    );
-    expect(classifyStreamEventGeneration(5, 6, true)).toBe(
-      "new-generation",
-    );
+    expect(classifyStreamEventGeneration(5, 6, false)).toBe("awaiting-boundary");
+    expect(classifyStreamEventGeneration(5, 6, true)).toBe("new-generation");
     expect(classifyStreamEventGeneration(6, 6, false)).toBe("current");
     expect(classifyStreamEventGeneration(6, Number.NaN, true)).toBe("invalid");
   });
 
   test("a reused worker ignores queued stop events until its new connect boundary", () => {
     let gate = { currentGeneration: 8, awaitingConnectBoundary: true };
+    for (const [generation, reason] of [[8, "connect"], [9, "stop"], [9, null]] as const) {
+      const result = gateStreamEventGeneration(gate, generation, reason);
+      expect(result.disposition).toBe("awaiting-boundary");
+      gate = result.gate;
+    }
 
-    let result = gateStreamEventGeneration(gate, 8, "connect");
-    expect(result.disposition).toBe("awaiting-boundary");
-    gate = result.gate;
-
-    result = gateStreamEventGeneration(gate, 9, "stop");
-    expect(result.disposition).toBe("awaiting-boundary");
-    gate = result.gate;
-
-    result = gateStreamEventGeneration(gate, 9, null);
-    expect(result.disposition).toBe("awaiting-boundary");
-    gate = result.gate;
-
-    result = gateStreamEventGeneration(gate, 10, "connect");
+    const result = gateStreamEventGeneration(gate, 10, "connect");
     expect(result.disposition).toBe("new-generation");
-    expect(result.gate).toEqual({
-      currentGeneration: 10,
-      awaitingConnectBoundary: false,
-    });
-
-    expect(gateStreamEventGeneration(result.gate, 9, null).disposition).toBe(
-      "stale",
-    );
-    expect(gateStreamEventGeneration(result.gate, 10, null).disposition).toBe(
-      "current",
-    );
+    expect(result.gate).toEqual({ currentGeneration: 10, awaitingConnectBoundary: false });
+    expect(gateStreamEventGeneration(result.gate, 9, null).disposition).toBe("stale");
+    expect(gateStreamEventGeneration(result.gate, 10, null).disposition).toBe("current");
   });
 
   test("a client epoch nonce distinguishes two effects before either sees a generation", () => {
@@ -103,20 +63,14 @@ describe("stream lifecycle generations", () => {
       reason: "connect" as const,
     };
 
-    expect(
-      isCurrentStreamClientEpoch(replayedEffectEpoch, queuedOldConnect.clientEpoch),
-    ).toBe(false);
-    expect(isCurrentStreamClientEpoch(replayedEffectEpoch, replayedEffectEpoch)).toBe(
-      true,
-    );
+    expect(isCurrentStreamClientEpoch(replayedEffectEpoch, queuedOldConnect.clientEpoch)).toBe(false);
+    expect(isCurrentStreamClientEpoch(replayedEffectEpoch, replayedEffectEpoch)).toBe(true);
     expect(isCurrentStreamClientEpoch(0, 0)).toBe(false);
-    expect(
-      gateStreamEventGeneration(
-        { currentGeneration: 0, awaitingConnectBoundary: true },
-        queuedOldConnect.generation,
-        queuedOldConnect.reason,
-      ).disposition,
-    ).toBe("new-generation");
+    expect(gateStreamEventGeneration(
+      { currentGeneration: 0, awaitingConnectBoundary: true },
+      queuedOldConnect.generation,
+      queuedOldConnect.reason,
+    ).disposition).toBe("new-generation");
   });
 
   test("only terminal worker capability failures persist over lifecycle ticks", () => {
@@ -130,39 +84,20 @@ describe("stream lifecycle generations", () => {
     let state = createStreamLifecycle(0);
     expect(deriveStreamDisplayStatus(state, 0)).toBe("connecting");
 
-    state = reduceStreamLifecycle(state, {
-      type: "socket-open",
-      generation: state.generation,
-      at: 10,
-    });
+    state = reduce(state, { type: "socket-open", ...generationAt(state, 10) });
     expect(state.phase).toBe("awaiting-keyframe");
     expect(deriveStreamDisplayStatus(state, 20)).toBe("awaiting video");
 
-    state = reduceStreamLifecycle(state, {
-      type: "packet-received",
-      generation: state.generation,
-      at: 30,
+    state = reduce(state, { type: "packet-received", ...generationAt(state, 30) });
+    state = reduce(state, {
+      type: "decoder-configured", ...generationAt(state, 31), codec: "avc1.640028",
     });
-    state = reduceStreamLifecycle(state, {
-      type: "decoder-configured",
-      generation: state.generation,
-      at: 31,
-      codec: "avc1.640028",
-    });
-    state = reduceStreamLifecycle(state, {
-      type: "keyframe-submitted",
-      generation: state.generation,
-      at: 32,
-    });
+    state = reduce(state, { type: "keyframe-submitted", ...generationAt(state, 32) });
     expect(state.phase).toBe("decoding");
     expect(state.rendered).toBe(false);
     expect(deriveStreamDisplayStatus(state, 40)).toBe("decoding video");
 
-    state = reduceStreamLifecycle(state, {
-      type: "frame-rendered",
-      generation: state.generation,
-      at: 50,
-    });
+    state = reduce(state, { type: "frame-rendered", ...generationAt(state, 50) });
     expect(state.phase).toBe("rendered");
     expect(state.lastRenderedAt).toBe(50);
     expect(deriveStreamDisplayStatus(state, 50)).toBe("streaming");
@@ -221,12 +156,12 @@ describe("stream lifecycle generations", () => {
       at: 1_000,
     });
 
-    const staleRender = reduceStreamLifecycle(current, {
+    const staleRender = reduce(current, {
       type: "frame-rendered",
       generation: old.generation,
       at: 1_100,
     });
-    const staleCodec = reduceStreamLifecycle(current, {
+    const staleCodec = reduce(current, {
       type: "decoder-configured",
       generation: old.generation,
       at: 1_100,
@@ -241,11 +176,7 @@ describe("stream lifecycle generations", () => {
 
   test("marks an open generation without a first frame as waiting", () => {
     let state = createStreamLifecycle(100);
-    state = reduceStreamLifecycle(state, {
-      type: "socket-open",
-      generation: state.generation,
-      at: 200,
-    });
+    state = reduce(state, { type: "socket-open", ...generationAt(state, 200) });
 
     expect(deriveStreamDisplayStatus(state, 5_199)).toBe("awaiting video");
     expect(deriveStreamDisplayStatus(state, 5_200)).toBe("waiting for video");
@@ -255,10 +186,8 @@ describe("stream lifecycle generations", () => {
     const staticStream = renderedLifecycle();
     expect(deriveStreamDisplayStatus(staticStream, 20_000)).toBe("streaming");
 
-    const stalled = reduceStreamLifecycle(staticStream, {
-      type: "packet-received",
-      generation: staticStream.generation,
-      at: 6_000,
+    const stalled = reduce(staticStream, {
+      type: "packet-received", ...generationAt(staticStream, 6_000),
     });
     expect(deriveStreamDisplayStatus(stalled, 6_100)).toBe("stream stalled");
 
@@ -269,16 +198,8 @@ describe("stream lifecycle generations", () => {
 
   test("reports packets-without-output as stalled after the first-frame deadline", () => {
     let state = createStreamLifecycle(0);
-    state = reduceStreamLifecycle(state, {
-      type: "socket-open",
-      generation: state.generation,
-      at: 10,
-    });
-    state = reduceStreamLifecycle(state, {
-      type: "keyframe-submitted",
-      generation: state.generation,
-      at: 5_100,
-    });
+    state = reduce(state, { type: "socket-open", ...generationAt(state, 10) });
+    state = reduce(state, { type: "keyframe-submitted", ...generationAt(state, 5_100) });
 
     expect(deriveStreamDisplayStatus(state, 5_200)).toBe("stream stalled");
   });
@@ -318,31 +239,17 @@ describe("stream lifecycle generations", () => {
     expect(deriveStreamDisplayStatus(recovering, 5_999)).toBe("recovering video");
     expect(deriveStreamDisplayStatus(recovering, 6_000)).toBe("waiting for video");
 
-    const receivingDeltas = reduceStreamLifecycle(recovering, {
-      type: "packet-received",
-      generation: recovering.generation,
-      at: 5_900,
+    const receivingDeltas = reduce(recovering, {
+      type: "packet-received", ...generationAt(recovering, 5_900),
     });
     expect(deriveStreamDisplayStatus(receivingDeltas, 6_000)).toBe("stream stalled");
   });
 
   test("keeps timestamps monotonic within a generation", () => {
     let state = createStreamLifecycle(100);
-    state = reduceStreamLifecycle(state, {
-      type: "packet-received",
-      generation: state.generation,
-      at: 200,
-    });
-    state = reduceStreamLifecycle(state, {
-      type: "packet-received",
-      generation: state.generation,
-      at: 150,
-    });
-    state = reduceStreamLifecycle(state, {
-      type: "frame-rendered",
-      generation: state.generation,
-      at: 90,
-    });
+    state = reduce(state, { type: "packet-received", ...generationAt(state, 200) });
+    state = reduce(state, { type: "packet-received", ...generationAt(state, 150) });
+    state = reduce(state, { type: "frame-rendered", ...generationAt(state, 90) });
 
     expect(state.lastPacketAt).toBe(200);
     expect(state.lastRenderedAt).toBe(100);
@@ -350,20 +257,11 @@ describe("stream lifecycle generations", () => {
 
   test("supports deterministic custom status thresholds", () => {
     let state = createStreamLifecycle(0);
-    state = reduceStreamLifecycle(
-      state,
-      currentTransition(state, { type: "socket-open" }),
-    );
+    state = reduce(state, { type: "socket-open", ...generationAt(state, 0) });
     expect(
-      deriveStreamDisplayStatus(state, 10, {
-        waitingMs: 10,
-        stallMs: 20,
-        packetFreshMs: 5,
-      }),
+      deriveStreamDisplayStatus(state, 10, { waitingMs: 10, stallMs: 20, packetFreshMs: 5 }),
     ).toBe("waiting for video");
-    expect(() => deriveStreamDisplayStatus(state, 10, { waitingMs: -1 })).toThrow(
-      "waitingMs",
-    );
+    expect(() => deriveStreamDisplayStatus(state, 10, { waitingMs: -1 })).toThrow("waitingMs");
   });
 });
 
@@ -381,23 +279,29 @@ class FakeFrame implements ClosableStreamFrame {
   }
 }
 
+function queuedFrames(
+  resources: StreamSessionResources<FakeFrame, string>,
+  timestamps: number[],
+): FakeFrame[] {
+  const frames = timestamps.map((timestamp) => new FakeFrame(timestamp));
+  for (const frame of frames) {
+    resources.rememberTiming(frame.timestamp, `timing-${frame.timestamp}`);
+    resources.pushFrame(frame);
+  }
+  return frames;
+}
+
 describe("StreamSessionResources", () => {
   test("closes the oldest frame and removes its timing on overflow", () => {
     const resources = new StreamSessionResources<FakeFrame, string>({
       frameCapacity: 2,
       timingCapacity: 8,
     });
-    const first = new FakeFrame(1);
-    const second = new FakeFrame(2);
-    const third = new FakeFrame(3);
-    for (const frame of [first, second, third]) {
-      resources.rememberTiming(frame.timestamp, `timing-${frame.timestamp}`);
-      resources.pushFrame(frame);
-    }
+    const [first, second, third] = queuedFrames(resources, [1, 2, 3]);
 
-    expect(first.closeCalls).toBe(1);
-    expect(second.closeCalls).toBe(0);
-    expect(third.closeCalls).toBe(0);
+    expect(first!.closeCalls).toBe(1);
+    expect(second!.closeCalls).toBe(0);
+    expect(third!.closeCalls).toBe(0);
     expect(resources.queuedFrameCount).toBe(2);
     expect(resources.timingCount).toBe(2);
     expect(resources.takeTiming(1)).toBeUndefined();
@@ -405,11 +309,7 @@ describe("StreamSessionResources", () => {
 
   test("transfers the newest frame while closing every superseded frame", () => {
     const resources = new StreamSessionResources<FakeFrame, string>({ frameCapacity: 3 });
-    const frames = [new FakeFrame(10), new FakeFrame(11), new FakeFrame(12)];
-    for (const frame of frames) {
-      resources.rememberTiming(frame.timestamp, `timing-${frame.timestamp}`);
-      resources.pushFrame(frame);
-    }
+    const frames = queuedFrames(resources, [10, 11, 12]);
 
     const latest = resources.takeLatestFrame();
 
@@ -422,7 +322,7 @@ describe("StreamSessionResources", () => {
 
   test("reset closes all queued frames exactly once and clears every timing", () => {
     const resources = new StreamSessionResources<FakeFrame, { receivedAt: number }>();
-    const frames = [new FakeFrame(20), new FakeFrame(21), new FakeFrame(22)];
+    const frames = [20, 21, 22].map((timestamp) => new FakeFrame(timestamp));
     for (const frame of frames) {
       resources.rememberTiming(frame.timestamp, { receivedAt: frame.timestamp });
       resources.pushFrame(frame);
