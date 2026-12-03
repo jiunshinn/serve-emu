@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { MutableRefObject } from "react";
 import type { RoutePlaybackSnapshot } from "../../shared/api-contracts";
 import { apiErrorMessage, apiRequest } from "../lib/api-client";
@@ -116,37 +116,24 @@ export function RoutePlaybackPanel({
     }
   }, [deviceSession.transitioning, sessionKey]);
 
-  // Returns whether the device session is still the one the mutation began
-  // in. A route start or stop that settles after a switch is the old
-  // session's route; the refresh in endRouteMutation fetches the new one.
-  const beginRouteMutation = useCallback(() => {
-    routeMutationCountRef.current += 1;
-    const revision = deviceSessionStore.getSnapshot().revision;
-    return () => deviceSessionStore.getSnapshot().revision === revision;
-  }, []);
-
-  const endRouteMutation = useCallback(() => {
-    routeMutationCountRef.current = Math.max(
-      0,
-      routeMutationCountRef.current - 1,
-    );
-    // Drops any poll that started before the mutation settled.
-    refreshRoute();
-  }, [refreshRoute]);
-
+  // A route start or stop that settles after a device switch is the old
+  // session's route; the refresh below fetches the new one.
   const mutateRoute = async (
     request: () => Promise<{ route: RoutePlaybackSnapshot }>,
     successStatus: (route: RoutePlaybackSnapshot) => string,
   ) => {
-    const sameSession = beginRouteMutation();
+    routeMutationCountRef.current += 1;
+    const revision = deviceSessionStore.getSnapshot().revision;
     try {
       const data = await request();
-      if (sameSession()) setRouteStatus(data.route);
+      if (deviceSessionStore.getSnapshot().revision === revision) setRouteStatus(data.route);
       onStatus(successStatus(data.route));
     } catch (err) {
       onStatus(apiErrorMessage(err));
     } finally {
-      endRouteMutation();
+      routeMutationCountRef.current = Math.max(0, routeMutationCountRef.current - 1);
+      // Drops any poll that started before the mutation settled.
+      refreshRoute();
     }
   };
 

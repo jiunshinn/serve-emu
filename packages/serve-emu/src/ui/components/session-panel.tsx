@@ -132,23 +132,6 @@ export function SessionPanel() {
     );
   };
 
-  const stopReplay = async () => {
-    await mutate(
-      () => apiRequest("/api/session/replay/stop", { method: "POST" }),
-      "Replay stopped",
-      "Stop failed",
-    );
-  };
-
-  const clear = async () => {
-    await mutate(
-      () => apiRequest("/api/session", { method: "DELETE" }),
-      "Cleared",
-      "Clear failed",
-      true,
-    );
-  };
-
   const copy = async () => {
     setStatus("Copying");
     try {
@@ -186,11 +169,20 @@ export function SessionPanel() {
         </button>
         <button
           disabled={!session?.replaying}
-          onClick={() => void stopReplay()}
+          onClick={() => void mutate(
+            () => apiRequest("/api/session/replay/stop", { method: "POST" }),
+            "Replay stopped",
+            "Stop failed",
+          )}
         >
           Stop
         </button>
-        <button onClick={() => void clear()}>Clear</button>
+        <button onClick={() => void mutate(
+          () => apiRequest("/api/session", { method: "DELETE" }),
+          "Cleared",
+          "Clear failed",
+          true,
+        )}>Clear</button>
         <button onClick={() => void copy()}>Copy</button>
       </div>
       <div className="session-list">

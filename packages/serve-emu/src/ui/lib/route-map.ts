@@ -486,13 +486,6 @@ export class RouteProjectionCache {
     return route;
   }
 
-  delete(routeIdentity: RouteIdentity): boolean {
-    const bucket = this.#buckets.get(routeIdentity);
-    if (!bucket) return false;
-    this.#entryCount -= bucket.size;
-    return this.#buckets.delete(routeIdentity);
-  }
-
   clear(): void {
     this.#buckets.clear();
     this.#entryCount = 0;

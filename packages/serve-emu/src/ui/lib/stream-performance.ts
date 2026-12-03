@@ -235,19 +235,9 @@ export class StreamClockSync {
       rtt > 5000
     )
       return;
-    let write = 0;
-    for (let i = 0; i < this.#samples.length; i++) {
-      const sample = this.#samples[i]!;
-      if (receivedMs - sample.at < 60_000) {
-        this.#samples[write++] = sample;
-      }
-    }
-    if (write > 11) {
-      const drop = write - 11;
-      for (let i = 0; i < 11; i++) this.#samples[i] = this.#samples[i + drop]!;
-      write = 11;
-    }
-    this.#samples.length = write;
+    this.#samples = this.#samples
+      .filter((sample) => receivedMs - sample.at < 60_000)
+      .slice(-11);
     this.#samples.push({
       at: receivedMs,
       offsetMs: serverMs - (sentMs + receivedMs) / 2,
@@ -261,12 +251,10 @@ export class StreamClockSync {
     if (now >= this.#cacheMinNow && now < this.#cacheValidUntil) {
       return this.#cachedBest;
     }
+    const recent = this.#samples.filter((sample) => now - sample.at < 60_000);
     let best: ClockSample | null = null;
-    for (let i = 0; i < this.#samples.length; i++) {
-      const sample = this.#samples[i]!;
-      if (now - sample.at < 60_000) {
-        if (!best || sample.uncertaintyMs < best.uncertaintyMs) best = sample;
-      }
+    for (const sample of recent) {
+      if (!best || sample.uncertaintyMs < best.uncertaintyMs) best = sample;
     }
     this.#cachedBest = best;
     this.#cacheMinNow = now;
