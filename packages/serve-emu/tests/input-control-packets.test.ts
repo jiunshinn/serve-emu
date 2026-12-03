@@ -142,44 +142,18 @@ describe("scrcpy control packet golden bytes", () => {
 });
 
 describe("text normalization", () => {
-  test("preserves an exact 300-byte UTF-8 prefix", () => {
-    const text = `${"a".repeat(298)}é`;
+  test.each([
+    [`${"a".repeat(298)}é`, `${"a".repeat(298)}é`],
+    [`${"a".repeat(299)}étrailing`, "a".repeat(299)],
+    [`${"😀".repeat(76)}`, "😀".repeat(75)],
+  ])("keeps the longest complete code-point prefix of %p", (text, expected) => {
     const compiled = compileGesture({ type: "text", text }, SCREEN);
-
-    expect(Buffer.byteLength(text, "utf8")).toBe(300);
-    expect(compiled.gesture).toEqual({ type: "text", text });
-    expect(compiled.steps).toHaveLength(1);
-    expect(compiled.steps[0]!.packet.readUInt32BE(1)).toBe(300);
-    expect(compiled.steps[0]!.packet.subarray(5).toString("utf8")).toBe(text);
-    expect(compiled.bytes).toBe(305);
-  });
-
-  test("truncates only at a complete code-point boundary", () => {
-    const text = `${"a".repeat(299)}étrailing`;
-    const expected = "a".repeat(299);
-    const compiled = compileGesture({ type: "text", text }, SCREEN);
+    const bytes = Buffer.byteLength(expected, "utf8");
 
     expect(compiled.gesture).toEqual({ type: "text", text: expected });
     expect(compiled.steps).toHaveLength(1);
-    expect(compiled.steps[0]!.packet.readUInt32BE(1)).toBe(299);
-    expect(compiled.steps[0]!.packet.subarray(5).toString("utf8")).toBe(
-      expected,
-    );
-    expect(compiled.bytes).toBe(304);
-  });
-
-  test("keeps exactly 75 four-byte characters", () => {
-    const expected = "😀".repeat(75);
-    const compiled = compileGesture(
-      { type: "text", text: `${expected}😀` },
-      SCREEN,
-    );
-
-    expect(Buffer.byteLength(expected, "utf8")).toBe(300);
-    expect(compiled.gesture).toEqual({ type: "text", text: expected });
-    expect(compiled.steps[0]!.packet.readUInt32BE(1)).toBe(300);
-    expect(compiled.steps[0]!.packet.subarray(5).toString("utf8")).toBe(
-      expected,
-    );
+    expect(compiled.steps[0]!.packet.readUInt32BE(1)).toBe(bytes);
+    expect(compiled.steps[0]!.packet.subarray(5).toString("utf8")).toBe(expected);
+    expect(compiled.bytes).toBe(5 + bytes);
   });
 });
