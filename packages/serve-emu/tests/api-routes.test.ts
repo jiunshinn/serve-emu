@@ -101,6 +101,20 @@ describe("production API routing", () => {
     }
   });
 
+  test("all paths return structured 405s with exact allowed methods", async () => {
+    const h = await createHarness();
+    const paths = new Set(EXPECTED_ROUTES.map(([, path]) => path));
+    for (const path of paths) {
+      const res = await response(h.request(path, { method: "PATCH" }));
+      const methods = EXPECTED_ROUTES.filter(([, p]) => p === path).map(
+        ([m]) => m,
+      );
+      expect(res.status, path).toBe(405);
+      expect(res.headers.get("allow"), path).toBe(methods.join(", "));
+      expect(await failureCode(res), path).toBe("method_not_allowed");
+    }
+  });
+
   test("keeps JSON limits and malformed-body errors on the production path", async () => {
     const h = await createHarness();
     for (const path of [

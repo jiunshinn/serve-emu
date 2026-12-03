@@ -260,14 +260,30 @@ export function parseAccessibilityXml(xml: string): AccessibilityNode[] {
       if (!isXmlWhitespace(tag[0].charCodeAt(attr.index - 1))) continue;
       const [, name, value] = attr;
       switch (name) {
-        case "text": text = decodeXml(value); break;
-        case "bounds": boundsValue = value; break;
-        case "class": className = decodeXml(value); break;
-        case "package": packageName = decodeXml(value); break;
-        case "clickable": clickable = value === "true"; break;
-        case "enabled": enabled = value === "true"; break;
-        case "resource-id": resourceId = decodeXml(value); break;
-        case "content-desc": contentDescription = decodeXml(value); break;
+        case "text":
+          text = decodeXml(value);
+          break;
+        case "bounds":
+          boundsValue = value;
+          break;
+        case "class":
+          className = decodeXml(value);
+          break;
+        case "package":
+          packageName = decodeXml(value);
+          break;
+        case "clickable":
+          clickable = value === "true";
+          break;
+        case "enabled":
+          enabled = value === "true";
+          break;
+        case "resource-id":
+          resourceId = decodeXml(value);
+          break;
+        case "content-desc":
+          contentDescription = decodeXml(value);
+          break;
       }
     }
     if (boundsValue !== undefined) {

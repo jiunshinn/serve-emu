@@ -8,6 +8,7 @@ import {
   parseVideoPreamble,
   readFrame,
 } from "../src/scrcpy.ts";
+import { SCRCPY_VERSION } from "../scripts/fetch-scrcpy.ts";
 import {
   goldenBytes,
 } from "./fixtures/protocol-golden.ts";
@@ -94,6 +95,10 @@ async function pumpErrorCodes(
 }
 
 describe("scrcpy protocol goldens", () => {
+  test("fixtures are pinned to the vendored scrcpy 4.0 protocol", () => {
+    expect(SCRCPY_VERSION).toBe("4.0");
+  });
+
   test("documented byte fixtures are accepted by the parser", () => {
     const name = Buffer.alloc(64);
     name.write("Pixel Golden", "utf8");

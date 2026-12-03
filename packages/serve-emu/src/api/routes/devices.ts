@@ -70,7 +70,12 @@ export function deviceRoutes(): ApiRoute<ApiDependencies>[] {
       method: "POST",
       path: "/api/devices/select",
       handler: jsonHandler(async (req, deps) => {
-        const { serial } = await readObject(req, deps, "select payload must be an object", false);
+        const { serial } = await readObject(
+          req,
+          deps,
+          "select payload must be an object",
+          false,
+        );
         if (typeof serial !== "string" || !serial.trim()) {
           throw new Error("serial is required");
         }
@@ -96,7 +101,12 @@ export function deviceRoutes(): ApiRoute<ApiDependencies>[] {
         try {
           deps.validateCameras(cameras);
         } catch (cause) {
-          throw new ApiError(400, "invalid_request", cause instanceof Error ? cause.message : "Invalid camera mode", { cause });
+          throw new ApiError(
+            400,
+            "invalid_request",
+            cause instanceof Error ? cause.message : "Invalid camera mode",
+            { cause },
+          );
         }
         const select = body.select !== false;
         // Refuse before a cold boot that the switch would only throw away.
@@ -177,7 +187,12 @@ export function deviceRoutes(): ApiRoute<ApiDependencies>[] {
       method: "POST",
       path: "/api/stream-quality",
       handler: jsonHandler(async (req, deps) => {
-        const payload = await readObject(req, deps, "stream quality payload must be an object", false);
+        const payload = await readObject(
+          req,
+          deps,
+          "stream quality payload must be an object",
+          false,
+        );
         return Response.json(
           await deps.setStreamQuality(
             deps.requestContext,
@@ -195,7 +210,12 @@ function settingRoutes<const Key extends string, Value>(
   key: Key,
   validate: (payload: Record<string, unknown>) => Value,
   get: (device: DeviceService, serial: string, signal: AbortSignal) => Promise<unknown>,
-  set: (device: DeviceService, serial: string, value: Value, signal: AbortSignal) => Promise<unknown>,
+  set: (
+    device: DeviceService,
+    serial: string,
+    value: Value,
+    signal: AbortSignal,
+  ) => Promise<unknown>,
 ): ApiRoute<ApiDependencies>[] {
   return [
     { method: "GET", path: `/api/${path}`, handler: deviceGet(key, get) },

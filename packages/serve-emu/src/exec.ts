@@ -514,7 +514,6 @@ export class ProcessExecutor {
     if (job.state !== "active") return;
     job.state = "settled";
     this.#active.delete(job.id);
-    this.#dispose(job);
 
     const stdoutBuffer = Buffer.concat(job.stdoutChunks);
     const result: ExecResult<ExecOutput> = {

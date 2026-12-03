@@ -55,7 +55,12 @@ type AppAction = (
 
 const APP_ACTIONS: readonly (readonly [string, AppAction])[] = [
   ["/api/apps/launch", (device, serial, body, signal) =>
-    device.launchApp(serial, String(body.packageName ?? ""), optionalText(body.activity), signal)],
+    device.launchApp(
+      serial,
+      String(body.packageName ?? ""),
+      optionalText(body.activity),
+      signal,
+    )],
   ["/api/deep-link", (device, serial, body, signal) =>
     device.openDeepLink(serial, String(body.url ?? ""), optionalText(body.packageName), signal)],
   ["/api/apps/clear", (device, serial, body, signal) =>
@@ -63,7 +68,12 @@ const APP_ACTIONS: readonly (readonly [string, AppAction])[] = [
   ["/api/apps/force-stop", (device, serial, body, signal) =>
     device.forceStopApp(serial, String(body.packageName ?? ""), signal)],
   ["/api/apps/grant", (device, serial, body, signal) =>
-    device.grantPermission(serial, String(body.packageName ?? ""), String(body.permission ?? ""), signal)],
+    device.grantPermission(
+      serial,
+      String(body.packageName ?? ""),
+      String(body.permission ?? ""),
+      signal,
+    )],
 ];
 
 export function applicationRoutes(): ApiRoute<ApiDependencies>[] {

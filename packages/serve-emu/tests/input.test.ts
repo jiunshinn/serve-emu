@@ -62,6 +62,7 @@ describe("text control packet parity", () => {
     [`${"a".repeat(298)}étail`, `${"a".repeat(298)}é`],
     [`${"a".repeat(296)}😀tail`, `${"a".repeat(296)}😀`],
     [`${"a".repeat(298)}😀tail`, "a".repeat(298)],
+    ["before\ud800after", "before�after"],
   ])("parsed and packet text match for %p", async (input, expected) => {
     await expectParsedPacketParity(input, expected);
   });
