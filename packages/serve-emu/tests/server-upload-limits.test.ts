@@ -437,7 +437,24 @@ describe("server request and upload limits", () => {
     expect(installs).toEqual(["device-old", "device-old"]);
   });
 
-  test("request abort cancels active work and cleans its staged file", async () => {
+  test.each([
+    {
+      name: "cancels active work and cleans its staged file",
+      cleanup: () => void 0,
+      status: 400,
+      code: "invalid_request",
+      reason: "upload-cancelled",
+    },
+    {
+      name: "reports a staging cleanup failure even when cancelled",
+      cleanup: () => {
+        throw new Error("temporary directory is still present");
+      },
+      status: 500,
+      code: "internal_error",
+      reason: "upload-cleanup-failed",
+    },
+  ])("request abort: $name", async ({ cleanup, status, code, reason }) => {
     const controller = new AbortController();
     let actionStarted = false;
     let cleanupCalls = 0;
@@ -445,6 +462,7 @@ describe("server request and upload limits", () => {
       stageMultipartUpload: async () =>
         stagedFile("aborted.apk", async () => {
           cleanupCalls++;
+          cleanup();
         }),
       installApk: async (_serial, _file, { signal } = {}) => {
         actionStarted = true;
@@ -466,47 +484,12 @@ describe("server request and upload limits", () => {
     controller.abort(new Error("client disconnected"));
     const res = await upload;
 
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(status);
     expect(await res.json()).toMatchObject({
       ok: false,
-      error: { code: "invalid_request", reason: "upload-cancelled" },
+      error: { code, reason },
     });
     expect(cleanupCalls).toBe(1);
-  });
-
-  test("reports a staging cleanup failure even when the request is cancelled", async () => {
-    const controller = new AbortController();
-    let actionStarted = false;
-    const harness = await createHarness(DEVICES, {
-      stageMultipartUpload: async () =>
-        stagedFile("cleanup-failure.apk", async () => {
-          throw new Error("temporary directory is still present");
-        }),
-      installApk: async (_serial, _file, { signal } = {}) => {
-        actionStarted = true;
-        return await new Promise((_resolve, reject) => {
-          const abort = () => reject(signal?.reason);
-          signal?.addEventListener("abort", abort, { once: true });
-          if (signal?.aborted) abort();
-        });
-      },
-    });
-
-    const upload = response(
-      harness.request(
-        "/api/apps/install",
-        fakeUploadRequest(controller.signal),
-      ),
-    );
-    await flushUntil(() => actionStarted);
-    controller.abort(new Error("client disconnected"));
-    const res = await upload;
-
-    expect(res.status).toBe(500);
-    expect(await res.json()).toMatchObject({
-      ok: false,
-      error: { code: "internal_error", reason: "upload-cleanup-failed" },
-    });
   });
 
   test("reports a remote partial cleanup failure after cancellation", async () => {

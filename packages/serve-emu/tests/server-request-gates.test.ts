@@ -8,10 +8,14 @@ import { startServer } from "../src/server.ts";
 import { parseFramePacket } from "../src/shared/frame-meta.ts";
 
 import {
+  call,
   createHarness,
   fakeScrcpy,
   fakeWebSocket,
+  health,
+  json,
   response,
+  text,
   waitFor,
   type FakeWebSocket,
 } from "./helpers/server-harness.ts";
@@ -19,72 +23,55 @@ import {
 describe("server request gates", () => {
   test("accepts bearer, cookie, and query credentials with explicit precedence", async () => {
     const harness = await createHarness({ token: "test-secret" });
-
-    const missing = await response(harness.request("/api"));
+    const missing = await json(harness, "/api");
     expect(missing.status).toBe(401);
     expect(missing.headers.get("www-authenticate")).toBe("Bearer");
-    expect(await missing.json()).toEqual({
+    expect(missing.body).toEqual({
       ok: false,
       error: { code: "unauthorized", message: "unauthorized" },
     });
 
-    const wrongLength = await response(
-      harness.request("/api", {
-        headers: { authorization: "Bearer short" },
-      }),
-    );
+    const wrongLength = await call(harness, "/api", {
+      headers: { authorization: "Bearer short" },
+    });
     expect(wrongLength.status).toBe(401);
 
-    const bearer = await response(
-      harness.request("/api", {
-        headers: { authorization: "Bearer   test-secret  " },
-      }),
-    );
+    const bearer = await call(harness, "/api", {
+      headers: { authorization: "Bearer   test-secret  " },
+    });
     expect(bearer.status).toBe(200);
 
-    const cookie = await response(
-      harness.request("/api", {
-        headers: {
-          cookie: "flag; =ignored; theme=dark; semu_session=test-secret",
-        },
-      }),
-    );
+    const cookie = await call(harness, "/api", {
+      headers: { cookie: "flag; =ignored; theme=dark; semu_session=test-secret" },
+    });
     expect(cookie.status).toBe(200);
 
-    const query = await response(harness.request("/api?token=test-secret"));
-    expect(query.status).toBe(200);
+    expect((await call(harness, "/api?token=test-secret")).status).toBe(200);
 
-    const invalidBearerWins = await response(
-      harness.request("/api?token=test-secret", {
-        headers: {
-          authorization: "Bearer wrong-secret",
-          cookie: "semu_session=test-secret",
-        },
-      }),
-    );
+    const invalidBearerWins = await call(harness, "/api?token=test-secret", {
+      headers: {
+        authorization: "Bearer wrong-secret",
+        cookie: "semu_session=test-secret",
+      },
+    });
     expect(invalidBearerWins.status).toBe(401);
     expect(await invalidBearerWins.text()).not.toContain("test-secret");
   });
 
   test("exchanges an HTML navigation token for a scoped cookie and clean URL", async () => {
     const harness = await createHarness({ token: "test-secret" });
-    const bootstrap = await response(
-      harness.request("/?token=test-secret&view=grid", {
-        headers: { accept: "text/html,application/xhtml+xml" },
-      }),
-    );
-
+    const bootstrap = await call(harness, "/?token=test-secret&view=grid", {
+      headers: { accept: "text/html,application/xhtml+xml" },
+    });
     expect(bootstrap.status).toBe(303);
     expect(bootstrap.headers.get("location")).toBe("/?view=grid");
     expect(bootstrap.headers.get("set-cookie")).toBe(
       "semu_session=test-secret; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400",
     );
 
-    const api = await response(
-      harness.request("/api?token=test-secret", {
-        headers: { accept: "application/json" },
-      }),
-    );
+    const api = await call(harness, "/api?token=test-secret", {
+      headers: { accept: "application/json" },
+    });
     expect(api.status).toBe(200);
     expect(api.headers.get("set-cookie")).toBeNull();
     expect(await api.json()).toMatchObject({
@@ -97,18 +84,16 @@ describe("server request gates", () => {
     const token = "AZaz09._~-";
     const harness = await createHarness({ token });
     const printed = new URL(startupUrl("http://127.0.0.1:3300", token));
-    const bootstrap = await response(
-      harness.request(`${printed.pathname}${printed.search}`, {
-        headers: { accept: "text/html" },
-      }),
-    );
+    const bootstrap = await call(harness, `${printed.pathname}${printed.search}`, {
+      headers: { accept: "text/html" },
+    });
     expect(bootstrap.status).toBe(303);
     // What a browser stores: the cookie value up to the first ';'.
     const stored = bootstrap.headers.get("set-cookie")!.split(";")[0]!;
     expect(stored).toBe(`semu_session=${token}`);
-    expect((await response(harness.request("/api", { headers: { cookie: stored } }))).status).toBe(200);
+    expect((await call(harness, "/api", { headers: { cookie: stored } })).status).toBe(200);
     expect(
-      (await response(harness.request("/api", { headers: { authorization: `Bearer ${token}` } }))).status,
+      (await call(harness, "/api", { headers: { authorization: `Bearer ${token}` } })).status,
     ).toBe(200);
   });
 
@@ -123,54 +108,40 @@ describe("server request gates", () => {
 
   test("rejects cross-origin mutations and upgrades before routing", async () => {
     const harness = await createHarness();
-
-    const crossOriginPost = await response(
-      harness.request("/api/tap", {
-        method: "POST",
-        headers: { origin: "https://attacker.example" },
-        body: "{",
-      }),
-    );
+    const crossOriginPost = await json(harness, "/api/tap", {
+      method: "POST",
+      headers: { origin: "https://attacker.example" },
+      body: "{",
+    });
     expect(crossOriginPost.status).toBe(403);
-    expect(await crossOriginPost.json()).toEqual({
+    expect(crossOriginPost.body).toEqual({
       ok: false,
       error: { code: "forbidden", message: "forbidden origin" },
     });
 
-    const malformedOrigin = await response(
-      harness.request("/api/tap", {
-        method: "POST",
-        headers: { origin: "not a valid origin" },
-        body: "{",
-      }),
-    );
+    const malformedOrigin = await call(harness, "/api/tap", {
+      method: "POST",
+      headers: { origin: "not a valid origin" },
+      body: "{",
+    });
     expect(malformedOrigin.status).toBe(403);
 
-    const sameOriginPost = await response(
-      harness.request("/api/tap", {
-        method: "POST",
-        headers: { origin: "http://127.0.0.1:33040" },
-        body: "{",
-      }),
-    );
+    const sameOriginPost = await json(harness, "/api/tap", {
+      method: "POST",
+      headers: { origin: "http://127.0.0.1:33040" },
+      body: "{",
+    });
     expect(sameOriginPost.status).toBe(400);
-    expect(await sameOriginPost.json()).toMatchObject({
+    expect(sameOriginPost.body).toMatchObject({
       ok: false,
       error: { code: "invalid_json" },
     });
 
-    const crossOriginRead = await response(
-      harness.request("/api", {
-        headers: { origin: "https://reader.example" },
-      }),
-    );
-    expect(crossOriginRead.status).toBe(200);
+    expect((await call(harness, "/api", { headers: { origin: "https://reader.example" } })).status).toBe(200);
 
-    const crossOriginUpgrade = await response(
-      harness.request("/ws", {
-        headers: { origin: "https://attacker.example" },
-      }),
-    );
+    const crossOriginUpgrade = await call(harness, "/ws", {
+      headers: { origin: "https://attacker.example" },
+    });
     expect(crossOriginUpgrade.status).toBe(403);
     expect(harness.server.upgrades).toHaveLength(0);
   });
@@ -180,27 +151,19 @@ describe("server request gates", () => {
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     try {
       // A rebound page is same-origin with itself, so Origin matches Host.
-      const rebound = {
-        host: "evil.example:33040",
-        origin: "http://evil.example:33040",
-      };
-      const mutation = await response(
-        harness.request("/api/tap", {
-          method: "POST",
-          headers: rebound,
-          body: "{",
-        }),
-      );
+      const rebound = { host: "evil.example:33040", origin: "http://evil.example:33040" };
+      const mutation = await json(harness, "/api/tap", {
+        method: "POST",
+        headers: rebound,
+        body: "{",
+      });
       expect(mutation.status).toBe(403);
-      expect(await mutation.json()).toEqual({
+      expect(mutation.body).toEqual({
         ok: false,
         error: { code: "forbidden", message: "forbidden host" },
       });
       for (const path of ["/api", "/health", "/", "/ws"]) {
-        const read = await response(
-          harness.request(path, { headers: rebound }),
-        );
-        expect(read.status).toBe(403);
+        expect((await call(harness, path, { headers: rebound })).status).toBe(403);
       }
       expect(harness.server.upgrades).toHaveLength(0);
       expect(warn).toHaveBeenCalledTimes(1);
@@ -210,60 +173,36 @@ describe("server request gates", () => {
     }
 
     // The Vite dev proxy keeps its own Host and Origin (changeOrigin: false).
-    const viteProxy = await response(
-      harness.request("/api/tap", {
-        method: "POST",
-        headers: { host: "localhost:5173", origin: "http://localhost:5173" },
-        body: "{",
-      }),
-    );
-    expect(viteProxy.status).toBe(400);
-    expect(await viteProxy.json()).toMatchObject({
-      ok: false,
-      error: { code: "invalid_json" },
+    const viteProxy = await json(harness, "/api/tap", {
+      method: "POST",
+      headers: { host: "localhost:5173", origin: "http://localhost:5173" },
+      body: "{",
     });
+    expect(viteProxy.status).toBe(400);
+    expect(viteProxy.body).toMatchObject({ ok: false, error: { code: "invalid_json" } });
 
     for (const host of ["localhost:33040", "[::1]:33040", "192.168.1.20:33040"]) {
-      const read = await response(harness.request("/api", { headers: { host } }));
-      expect(read.status).toBe(200);
+      expect((await call(harness, "/api", { headers: { host } })).status).toBe(200);
     }
   });
 
   test("serves configured host names and leaves rebinding to the token when set", async () => {
-    const configured = await createHarness({
-      host: "0.0.0.0",
-      allowedHosts: ["DevBox.lan"],
-    });
-    const named = await response(
-      configured.request("/api", { headers: { host: "devbox.lan:33040" } }),
-    );
-    expect(named.status).toBe(200);
+    const configured = await createHarness({ host: "0.0.0.0", allowedHosts: ["DevBox.lan"] });
+    expect((await call(configured, "/api", { headers: { host: "devbox.lan:33040" } })).status).toBe(200);
     const warn = spyOn(console, "warn").mockImplementation(() => {});
     try {
-      const other = await response(
-        configured.request("/api", { headers: { host: "other.lan:33040" } }),
-      );
-      expect(other.status).toBe(403);
+      expect((await call(configured, "/api", { headers: { host: "other.lan:33040" } })).status).toBe(403);
     } finally {
       warn.mockRestore();
     }
 
     const authenticated = await createHarness({ token: "test-secret" });
-    const withToken = await response(
-      authenticated.request("/api", {
-        headers: {
-          host: "serve-emu.example:443",
-          authorization: "Bearer test-secret",
-        },
-      }),
-    );
-    expect(withToken.status).toBe(200);
-    const withoutToken = await response(
-      authenticated.request("/api", {
-        headers: { host: "serve-emu.example:443" },
-      }),
-    );
-    expect(withoutToken.status).toBe(401);
+    const authed = {
+      host: "serve-emu.example:443",
+      authorization: "Bearer test-secret",
+    };
+    expect((await call(authenticated, "/api", { headers: authed })).status).toBe(200);
+    expect((await call(authenticated, "/api", { headers: { host: authed.host } })).status).toBe(401);
   });
 
   test("rejects malformed allowed host names at startup", async () => {
@@ -274,17 +213,15 @@ describe("server request gates", () => {
 
   test("rejects cross-site subresource requests and API navigations, but not UI navigations", async () => {
     const harness = await createHarness();
-    const image = await response(
-      harness.request("/api", {
-        headers: {
-          "sec-fetch-site": "cross-site",
-          "sec-fetch-mode": "no-cors",
-          "sec-fetch-dest": "image",
-        },
-      }),
-    );
+    const image = await json(harness, "/api", {
+      headers: {
+        "sec-fetch-site": "cross-site",
+        "sec-fetch-mode": "no-cors",
+        "sec-fetch-dest": "image",
+      },
+    });
     expect(image.status).toBe(403);
-    expect(await image.json()).toEqual({
+    expect(image.body).toEqual({
       ok: false,
       error: { code: "forbidden", message: "forbidden cross-site request" },
     });
@@ -294,19 +231,14 @@ describe("server request gates", () => {
       "sec-fetch-mode": "navigate",
       "sec-fetch-dest": "iframe",
     };
-    const apiNavigation = await response(
-      harness.request("/api", { headers: navigationHeaders }),
-    );
+    const apiNavigation = await json(harness, "/api", { headers: navigationHeaders });
     expect(apiNavigation.status).toBe(403);
-    expect(await apiNavigation.json()).toEqual({
+    expect(apiNavigation.body).toEqual({
       ok: false,
       error: { code: "forbidden", message: "forbidden cross-site request" },
     });
 
-    const uiNavigation = await response(
-      harness.request("/", { headers: navigationHeaders }),
-    );
-    expect(uiNavigation.status).not.toBe(403);
+    expect((await call(harness, "/", { headers: navigationHeaders })).status).not.toBe(403);
   });
 });
 
@@ -353,47 +285,33 @@ describe("server HTTP and WebSocket boundaries", () => {
     ];
 
     for (const [method, path] of mismatches) {
-      const result = await response(harness.request(path, { method }));
-      expect(result.status, `${method} ${path}`).toBe(405);
-      expect(await result.json(), `${method} ${path}`).toMatchObject({
-        ok: false,
-        error: { code: "method_not_allowed" },
-      });
-      expect(result.headers.get("allow")).not.toBeNull();
+      const result = await json(harness, path, { method });
+      const where = `${method} ${path}`;
+      expect(result.status, where).toBe(405);
+      expect(result.body, where).toMatchObject({ ok: false, error: { code: "method_not_allowed" } });
+      expect(result.headers.get("allow"), where).not.toBeNull();
     }
   });
 
   test("routes local state reads without invoking Android dependencies", async () => {
     const harness = await createHarness();
 
-    const location = await response(harness.request("/api/location"));
-    expect(await location.json()).toEqual({
+    expect((await json(harness, "/api/location")).body).toEqual({
       generation: 0,
       serial: "emulator-5554",
       emulator: true,
       location: null,
     });
-
-    const route = await response(harness.request("/api/route"));
-    expect(await route.json()).toMatchObject({ status: "idle" });
-
-    const sessionPage = await response(harness.request("/api/session"));
-    expect(await sessionPage.json()).toMatchObject({
+    expect((await json(harness, "/api/route")).body).toMatchObject({ status: "idle" });
+    expect((await json(harness, "/api/session")).body).toMatchObject({
       events: [],
       session: { eventCount: 0 },
     });
+    expect((await json(harness, "/api/session/export")).body).toMatchObject({ events: [] });
 
-    const sessionExport = await response(
-      harness.request("/api/session/export"),
-    );
-    expect(await sessionExport.json()).toMatchObject({ events: [] });
-
-    const unknownApi = await response(harness.request("/api/not-registered"));
+    const unknownApi = await json(harness, "/api/not-registered");
     expect(unknownApi.status).toBe(404);
-    expect(await unknownApi.json()).toMatchObject({
-      ok: false,
-      error: { code: "not_found" },
-    });
+    expect(unknownApi.body).toMatchObject({ ok: false, error: { code: "not_found" } });
   });
 
   test("merges physical devices, running emulators, and stopped AVDs", async () => {
@@ -405,18 +323,13 @@ describe("server HTTP and WebSocket boundaries", () => {
           { serial: "usb-device", state: "unauthorized" },
         ],
         listRunningAvds: async () => [
-          {
-            serial: "emulator-5554",
-            avd: "Pixel_Running",
-            state: "device",
-          },
+          { serial: "emulator-5554", avd: "Pixel_Running", state: "device" },
         ],
         listAvds: async () => ["Pixel_Running", "Pixel_Stopped"],
       },
     );
 
-    const devices = await response(harness.request("/api/devices"));
-    expect(await devices.json()).toMatchObject({
+    expect((await json(harness, "/api/devices")).body).toMatchObject({
       ok: true,
       currentSerial: "emulator-5554",
       devices: [
@@ -424,9 +337,7 @@ describe("server HTTP and WebSocket boundaries", () => {
         { serial: "usb-device", current: false },
       ],
     });
-
-    const grid = await response(harness.request("/api/device-grid"));
-    expect(await grid.json()).toMatchObject({
+    expect((await json(harness, "/api/device-grid")).body).toMatchObject({
       currentSerial: "emulator-5554",
       sessionStatus: "streaming",
       devices: [
@@ -489,15 +400,13 @@ describe("server HTTP and WebSocket boundaries", () => {
     ];
 
     for (const [path, payload] of invalidRequests) {
-      const result = await response(
-        harness.request(path, {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(payload),
-        }),
-      );
+      const result = await json(harness, path, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
       expect(result.status, path).toBe(400);
-      expect(await result.json(), path).toMatchObject({ ok: false });
+      expect(result.body, path).toMatchObject({ ok: false });
     }
   });
 
@@ -517,38 +426,36 @@ describe("server HTTP and WebSocket boundaries", () => {
       await writeFile(join(uiDir, "index.html"), "<!doctype html>fixture ui", "utf8");
       await writeFile(join(uiDir, "compact.html"), "<!doctype html>fixture compact ui", "utf8");
 
-      const index = await response(harness.request("/"));
+      const index = await text(harness, "/");
       expect(index.status).toBe(200);
-      expect(await index.text()).toBe("<!doctype html>fixture ui");
+      expect(index.body).toBe("<!doctype html>fixture ui");
       for (const page of ["/d/emulator-5556", "/d/emulator-5556/", "/d/emulator-5556/index.html"]) {
-        const ui = await response(harness.request(page));
+        const ui = await text(harness, page);
         expect(ui.status, page).toBe(200);
-        expect(await ui.text()).toBe("<!doctype html>fixture ui");
+        expect(ui.body, page).toBe("<!doctype html>fixture ui");
       }
       for (const page of ["/grid", "/grid/", "/?tile=1", "/d/emulator-5556/?tile=1", "/d/emulator-5556/index.html?tile"]) {
-        const ui = await response(harness.request(page));
+        const ui = await text(harness, page);
         expect(ui.status, page).toBe(200);
-        expect(await ui.text()).toBe("<!doctype html>fixture compact ui");
+        expect(ui.body, page).toBe("<!doctype html>fixture compact ui");
       }
 
-      const existing = await response(harness.request(`/${fixtureName}`));
+      const existing = await text(harness, `/${fixtureName}`);
       expect(existing.status).toBe(200);
-      expect(await existing.text()).toBe("static fixture\n");
+      expect(existing.body).toBe("static fixture\n");
 
-      const missing = await response(
-        harness.request("/__server-request-gates-missing__.txt"),
-      );
+      const missing = await text(harness, "/__server-request-gates-missing__.txt");
       expect(missing.status).toBe(404);
-      expect(await missing.text()).toBe("not found");
+      expect(missing.body).toBe("not found");
 
       // URL parsing already folds `/../` and `/%2e%2e/` into `/secret.txt`,
       // so those only prove the file stays outside the UI directory. The
       // encoded-slash form reaches the handler as-is and guards against a
       // future change that decodes the path before the `..` check.
       for (const traversal of ["/%2e%2e%2fsecret.txt", "/../secret.txt", "/%2e%2e/secret.txt"]) {
-        const escaped = await response(harness.request(traversal));
+        const escaped = await text(harness, traversal);
         expect(escaped.status, traversal).toBe(404);
-        expect(await escaped.text(), traversal).not.toContain("outside the UI");
+        expect(escaped.body, traversal).not.toContain("outside the UI");
       }
     } finally {
       await rm(base, { recursive: true, force: true });
@@ -559,13 +466,11 @@ describe("server HTTP and WebSocket boundaries", () => {
     const harness = await createHarness();
     harness.server.upgradeResult = false;
 
-    const failed = await response(
-      harness.request("/ws", {
-        headers: { origin: "http://127.0.0.1:33040" },
-      }),
-    );
+    const failed = await text(harness, "/ws", {
+      headers: { origin: "http://127.0.0.1:33040" },
+    });
     expect(failed.status).toBe(400);
-    expect(await failed.text()).toBe("upgrade failed");
+    expect(failed.body).toBe("upgrade failed");
 
     harness.server.upgradeResult = true;
     const accepted = await harness.request("/ws?frame-meta=1", {
@@ -573,32 +478,20 @@ describe("server HTTP and WebSocket boundaries", () => {
     });
     expect(accepted).toBeUndefined();
     expect(harness.server.upgrades).toHaveLength(2);
-    expect(harness.server.upgrades[0]).toMatchObject({
-      id: 1,
-      frameMeta: false,
-    });
-    expect(harness.server.upgrades[1]).toMatchObject({
-      id: 2,
-      frameMeta: true,
-    });
+    expect(harness.server.upgrades[0]).toMatchObject({ id: 1, frameMeta: false });
+    expect(harness.server.upgrades[1]).toMatchObject({ id: 2, frameMeta: true });
 
     const socket = fakeWebSocket(harness.server.upgrades[1]!);
     harness.handlers.websocket.open(socket);
-    expect(
-      await response(harness.request("/api")).then((result) => result.json()),
-    ).toMatchObject({ clients: 1 });
+    expect((await json(harness, "/api")).body).toMatchObject({ clients: 1 });
 
     harness.handlers.websocket.message(socket, Buffer.from([1, 2, 3]));
     expect(socket.closes).toEqual([]);
     harness.handlers.websocket.message(socket, "x".repeat(16 * 1024 + 1));
-    expect(socket.closes).toEqual([
-      { code: 1009, reason: "message too large" },
-    ]);
+    expect(socket.closes).toEqual([{ code: 1009, reason: "message too large" }]);
 
     harness.handlers.websocket.close(socket);
-    expect(
-      await response(harness.request("/api")).then((result) => result.json()),
-    ).toMatchObject({ clients: 0 });
+    expect((await json(harness, "/api")).body).toMatchObject({ clients: 0 });
   });
 
   test("broadcasts session changes, cached config, and framed keyframes", async () => {
@@ -641,19 +534,14 @@ describe("server HTTP and WebSocket boundaries", () => {
     });
     await waitFor(() => rawSocket.sent.some((value) => Buffer.isBuffer(value)));
 
-    const rawPacket = rawSocket.sent.find((value) =>
-      Buffer.isBuffer(value),
-    ) as Buffer;
+    const rawPacket = rawSocket.sent.find((value) => Buffer.isBuffer(value)) as Buffer;
     expect(rawPacket).toEqual(Buffer.concat([config, keyFrame]));
-    const framedPacket = framedSocket.sent.find((value) =>
-      Buffer.isBuffer(value),
-    ) as Buffer;
+    const framedPacket = framedSocket.sent.find((value) => Buffer.isBuffer(value)) as Buffer;
     const parsed = parseFramePacket(framedPacket);
     expect(parsed).toMatchObject({ isKey: true, timestamp: 9_001 });
     expect(Buffer.from(parsed.data)).toEqual(Buffer.concat([config, keyFrame]));
 
-    const health = await response(harness.request("/health"));
-    expect(await health.json()).toMatchObject({
+    expect((await health(harness)).body).toMatchObject({
       size: { width: 1080, height: 1920 },
       frames: 1,
       configPackets: 1,
@@ -696,16 +584,10 @@ describe("server HTTP and WebSocket boundaries", () => {
     });
     await waitFor(() => sockets[5]!.sent.length === 1);
 
-    expect(sockets[0]!.closes).toEqual([
-      { code: 1013, reason: "client too slow" },
-    ]);
-    expect(sockets[2]!.closes).toEqual([
-      { code: 1011, reason: "frame send failed" },
-    ]);
+    expect(sockets[0]!.closes).toEqual([{ code: 1013, reason: "client too slow" }]);
+    expect(sockets[2]!.closes).toEqual([{ code: 1011, reason: "frame send failed" }]);
     expect(sockets[5]!.sent).toHaveLength(1);
-
-    const health = await response(harness.request("/health"));
-    expect(await health.json()).toMatchObject({
+    expect((await health(harness)).body).toMatchObject({
       clients: 3,
       frames: 2,
       droppedFrames: 7,
@@ -717,17 +599,13 @@ describe("server HTTP and WebSocket boundaries", () => {
   test("returns terminal health instead of upgrading a stopped stream", async () => {
     const harness = await createHarness();
     harness.session.endFrames();
-    await waitFor(
-      async () => (await response(harness.request("/health"))).status === 503,
-    );
+    await waitFor(async () => (await health(harness)).status === 503);
 
-    const unavailable = await response(
-      harness.request("/ws", {
-        headers: { origin: "http://127.0.0.1:33040" },
-      }),
-    );
+    const unavailable = await json(harness, "/ws", {
+      headers: { origin: "http://127.0.0.1:33040" },
+    });
     expect(unavailable.status).toBe(503);
-    expect(await unavailable.json()).toMatchObject({
+    expect(unavailable.body).toMatchObject({
       ok: false,
       status: "stopped",
       lastError: "scrcpy video stream ended",
@@ -783,12 +661,9 @@ describe("server shutdown and errors", () => {
         received: 64,
       }),
     );
-    await waitFor(
-      async () => (await response(harness.request("/health"))).status === 503,
-    );
+    await waitFor(async () => (await health(harness)).status === 503);
 
-    const health = await response(harness.request("/health"));
-    expect(await health.json()).toMatchObject({
+    expect((await health(harness)).body).toMatchObject({
       ok: false,
       status: "error",
       lastError: "video payload ended early",
