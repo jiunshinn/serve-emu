@@ -2,8 +2,16 @@ import { describe, expect, test } from "bun:test";
 import { FrameStatWindow } from "../src/frame-stat-window.ts";
 
 describe("FrameStatWindow", () => {
-  test("summary is null before any frame", () => {
-    expect(new FrameStatWindow(4).summary()).toBeNull();
+  test("summary is null before any frame and after reset", () => {
+    const window = new FrameStatWindow(4);
+    expect(window.summary()).toBeNull();
+    window.record(10, false, 100);
+    window.record(10, false, 110);
+    window.reset();
+    expect(window.summary()).toBeNull();
+    // Reset also clears the interval baseline: the next frame has no predecessor.
+    window.record(10, false, 500);
+    expect(window.summary()!.intervalMs).toBeNull();
   });
 
   test("computes interval percentiles and per-kind average sizes", () => {
@@ -44,16 +52,5 @@ describe("FrameStatWindow", () => {
     expect(summary.windowFrames).toBe(3);
     expect(summary.keyFramesInWindow).toBe(0);
     expect(summary.avgDeltaFrameBytes).toBe(3);
-  });
-
-  test("reset clears the window and the interval baseline", () => {
-    const window = new FrameStatWindow(4);
-    window.record(10, false, 100);
-    window.record(10, false, 110);
-    window.reset();
-    expect(window.summary()).toBeNull();
-
-    window.record(10, false, 500);
-    expect(window.summary()!.intervalMs).toBeNull();
   });
 });

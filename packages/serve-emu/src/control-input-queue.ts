@@ -60,7 +60,6 @@ type WriteWaiter = {
   onAbort: () => void;
   callbackDone: boolean;
   drained: boolean;
-  needsDrain: boolean;
   writeReturned: boolean;
 };
 
@@ -98,7 +97,6 @@ export class SocketControlWriter implements ControlBinaryWriter {
         onAbort: () => {},
         callbackDone: false,
         drained: false,
-        needsDrain: false,
         writeReturned: false,
       };
       waiter.onAbort = () => {
@@ -130,7 +128,6 @@ export class SocketControlWriter implements ControlBinaryWriter {
             waiter.callbackDone = true;
             this.#finishWaiterIfReady(waiter);
           });
-          waiter.needsDrain = !writable;
           waiter.drained = writable;
           waiter.writeReturned = true;
           this.#finishWaiterIfReady(waiter);
@@ -199,7 +196,7 @@ export class SocketControlWriter implements ControlBinaryWriter {
     if (
       !waiter.writeReturned ||
       !waiter.callbackDone ||
-      (waiter.needsDrain && !waiter.drained)
+      !waiter.drained
     ) {
       return;
     }

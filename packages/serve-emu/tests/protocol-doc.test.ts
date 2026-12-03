@@ -31,7 +31,6 @@ describe("canonical protocol documentation", () => {
   });
 
   test("every parser golden is copied exactly into the protocol document", async () => {
-    expect(await PROTOCOL_DOC.exists()).toBe(true);
     const docs = await PROTOCOL_DOC.text();
     for (const [name, value] of Object.entries(PROTOCOL_GOLDEN_HEX)) {
       expect(
