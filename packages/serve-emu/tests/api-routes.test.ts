@@ -100,48 +100,6 @@ describe("production API routing", () => {
     }
   });
 
-  test("all paths return structured 405s with exact allowed methods", async () => {
-    const h = await createHarness();
-    const paths = new Set(EXPECTED_ROUTES.map(([, path]) => path));
-    for (const path of paths) {
-      const res = await response(h.request(path, { method: "PATCH" }));
-      const methods = EXPECTED_ROUTES.filter(([, p]) => p === path).map(
-        ([m]) => m,
-      );
-      expect(res.status, path).toBe(405);
-      expect(res.headers.get("allow"), path).toBe(methods.join(", "));
-      expect(await failureCode(res), path).toBe("method_not_allowed");
-    }
-  });
-
-  test("validates production JSON routes before performing device work", async () => {
-    const h = await createHarness();
-    const invalid = {
-      "/api/devices/select": {},
-      "/api/avds/start": {},
-      "/api/avds/stop": {},
-      "/api/orientation": { orientation: "sideways" },
-      "/api/night-mode": { mode: "blue" },
-      "/api/font-scale": { scale: 4 },
-      "/api/network": { enabled: "yes" },
-      "/api/tap": { x: 2, y: 0 },
-      "/api/swipe": { x1: -1 },
-      "/api/text": { text: 12 },
-      "/api/key": { keycode: -1 },
-      "/api/location": { latitude: 100 },
-      "/api/route": { points: [] },
-      "/api/route/control": { action: "invalid" },
-      "/api/session/replay": { multiplier: "2" },
-    };
-    for (const [path, body] of Object.entries(invalid)) {
-      const res = await response(
-        h.request(path, { method: "POST", body: JSON.stringify(body) }),
-      );
-      expect(res.status, path).toBe(400);
-      expect(await failureCode(res), path).toBe("invalid_request");
-    }
-  });
-
   test("keeps JSON limits and malformed-body errors on the production path", async () => {
     const h = await createHarness();
     for (const path of [

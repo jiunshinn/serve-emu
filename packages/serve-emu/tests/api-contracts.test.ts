@@ -11,25 +11,8 @@ import {
   type ApiPath,
   type ApiRequest,
   type ApiResponse,
-  type RoutePlaybackSnapshot,
 } from "../src/shared/api-contracts.ts";
-
-const routeSnapshot: RoutePlaybackSnapshot = {
-  status: "running",
-  waypointCount: 2,
-  totalMeters: 100,
-  progressMeters: 50,
-  speedKph: 30,
-  multiplier: 1,
-  intervalMs: 1000,
-  loop: false,
-  startedAt: "2026-01-01T00:00:00.000Z",
-  updatedAt: "2026-01-01T00:00:01.000Z",
-  pausedAt: null,
-  completedAt: null,
-  lastError: null,
-  currentLocation: null,
-};
+import { routeSnapshot, sessionSummary } from "./api-fixtures.ts";
 
 describe("API contracts", () => {
   test("accepts every stable failure code and rejects drift", () => {
@@ -103,21 +86,6 @@ describe("API contracts", () => {
   });
 
   test("validates health and logcat network boundaries without casts", () => {
-    const session = {
-      eventCount: 0,
-      retainedBytes: 0,
-      limits: { maxEvents: 2_000, maxBytes: 1_048_576 },
-      droppedEvents: 0,
-      oldestEventId: null,
-      newestEventId: null,
-      oldestEventAt: null,
-      newestEventAt: null,
-      recording: true,
-      replaying: false,
-      replayStartedAt: null,
-      replayCompletedAt: null,
-      lastError: null,
-    };
     const health = {
       stream: { capture: "scrcpy" },
       ok: true,
@@ -141,7 +109,7 @@ describe("API contracts", () => {
       contention: null,
       location: null,
       route: { ...routeSnapshot, status: "idle" },
-      session,
+      session: sessionSummary,
       clientsDetail: [],
       startedAt: "2026-01-01T00:00:00.000Z",
       stoppedAt: null,

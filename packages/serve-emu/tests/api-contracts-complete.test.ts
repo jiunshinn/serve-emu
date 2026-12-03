@@ -30,38 +30,24 @@ import {
   parseSessionPage,
   parseSessionSnapshot,
   parseSessionSummary,
-  type RoutePlaybackSnapshot,
   type SessionSnapshot,
-  type SessionSummary,
 } from "../src/shared/api-contracts.ts";
+import {
+  appliedLocation,
+  routeSnapshot,
+  sessionSummary,
+  timestamp,
+} from "./api-fixtures.ts";
 
-const timestamp = "2026-07-12T10:00:00.000Z";
+/** Asserts that a parser accepts `value` and returns it unchanged. */
+function expectRoundTrip<T>(parse: (value: unknown) => T, value: unknown): void {
+  expect(parse(value)).toEqual(value);
+}
 
-const appliedLocation = {
-  latitude: 51.5072,
-  longitude: -0.1276,
-  altitude: 35,
-  satellites: 7,
-  velocity: 2.5,
-  appliedAt: timestamp,
-};
-
-const routeSnapshot: RoutePlaybackSnapshot = {
-  status: "paused",
-  waypointCount: 2,
-  totalMeters: 125.5,
-  progressMeters: 25.5,
-  speedKph: 30,
-  multiplier: 2,
-  intervalMs: 500,
-  loop: true,
-  startedAt: timestamp,
-  updatedAt: timestamp,
-  pausedAt: timestamp,
-  completedAt: null,
-  lastError: null,
-  currentLocation: appliedLocation,
-};
+/** Asserts that running `parse` throws with `message`. */
+function expectRejects(parse: () => unknown, message: string): void {
+  expect(parse).toThrow(message);
+}
 
 const accessibilityNode = {
   id: "node-1",
@@ -91,13 +77,7 @@ const sessionSnapshot: SessionSnapshot = {
       delayMs: 500,
       source: "route",
       kind: "location",
-      location: {
-        latitude: 51.5,
-        longitude: -0.12,
-        altitude: 10,
-        satellites: 5,
-        velocity: 1,
-      },
+      location: { latitude: 51.5, longitude: -0.12, altitude: 10, satellites: 5, velocity: 1 },
     },
   ],
   recording: true,
@@ -109,34 +89,9 @@ const sessionSnapshot: SessionSnapshot = {
   lastError: null,
 };
 
-const sessionSummary: SessionSummary = {
-  eventCount: 2,
-  retainedBytes: 512,
-  limits: { maxEvents: 2_000, maxBytes: 1_048_576 },
-  droppedEvents: 0,
-  oldestEventId: 1,
-  newestEventId: 2,
-  oldestEventAt: timestamp,
-  newestEventAt: timestamp,
-  recording: true,
-  replaying: false,
-  replayStartedAt: timestamp,
-  replayCompletedAt: null,
-  lastError: null,
-};
-
 describe("complete API success contracts", () => {
   test("parses discovery and device mutation payloads", () => {
-    expect(
-      parseApiInfoResponse({
-        serial: "emulator-5554",
-        device: "Pixel 8",
-        codec: "h264",
-        size: { width: 1080, height: 1920 },
-        status: "streaming",
-        clients: 2,
-      }),
-    ).toEqual({
+    expectRoundTrip(parseApiInfoResponse, {
       serial: "emulator-5554",
       device: "Pixel 8",
       codec: "h264",
@@ -144,253 +99,188 @@ describe("complete API success contracts", () => {
       status: "streaming",
       clients: 2,
     });
-    expect(
-      parseDeviceListResponse({
-        ok: true,
-        currentSerial: "emulator-5554",
-        devices: [
-          { serial: "emulator-5554", state: "device", current: true },
-          { serial: "offline-device", state: "offline", current: false },
-        ],
-      }).devices,
-    ).toHaveLength(2);
-    expect(
-      parseDeviceSelectionResponse({
-        ok: true,
-        serial: "emulator-5554",
-        generation: 2,
-        device: "Pixel 8",
-      }),
-    ).toEqual({
+    expectRoundTrip(parseDeviceListResponse, {
+      ok: true,
+      currentSerial: "emulator-5554",
+      devices: [
+        { serial: "emulator-5554", state: "device", current: true },
+        { serial: "offline-device", state: "offline", current: false },
+      ],
+    });
+    expectRoundTrip(parseDeviceSelectionResponse, {
       ok: true,
       serial: "emulator-5554",
       generation: 2,
       device: "Pixel 8",
     });
-    expect(
-      parseAvdStartResponse({
-        ok: true,
-        serial: "emulator-5556",
-        avd: "Pixel_9",
-        device: "Pixel 9",
-      }),
-    ).toEqual({
+    expectRoundTrip(parseAvdStartResponse, {
       ok: true,
       serial: "emulator-5556",
       avd: "Pixel_9",
       device: "Pixel 9",
     });
-    expect(
-      parseAvdStartResponse({ ok: true, serial: "emulator-5556", avd: "Pixel_9" }),
-    ).toEqual({ ok: true, serial: "emulator-5556", avd: "Pixel_9" });
-    expect(parseAvdStopResponse({ ok: true, serial: "emulator-5556" })).toEqual({
+    expectRoundTrip(parseAvdStartResponse, {
       ok: true,
       serial: "emulator-5556",
+      avd: "Pixel_9",
     });
+    expectRoundTrip(parseAvdStopResponse, { ok: true, serial: "emulator-5556" });
   });
 
   test("parses orientation, appearance, and network status payloads", () => {
-    expect(
-      parseOrientationResponse({
-        ok: true,
-        orientation: {
-          mode: "lock",
-          rotation: 1,
-          orientation: "landscape",
-          raw: "1",
-        },
-      }).orientation,
-    ).toMatchObject({ mode: "lock", rotation: 1, orientation: "landscape" });
-    expect(
-      parseOrientationResponse({
-        ok: true,
-        orientation: {
-          mode: "unknown",
-          rotation: null,
-          orientation: "unknown",
-          raw: "",
-        },
-      }).orientation.rotation,
-    ).toBeNull();
-    expect(
-      parseNightModeResponse({
-        ok: true,
-        nightMode: { mode: "dark", raw: "yes" },
-      }).nightMode,
-    ).toEqual({ mode: "dark", raw: "yes" });
-    expect(
-      parseFontScaleResponse({
-        ok: true,
-        fontScale: { scale: 1.15, raw: "1.15" },
-      }).fontScale.scale,
-    ).toBe(1.15);
-    expect(
-      parseNetworkResponse({
-        ok: true,
-        network: {
-          enabled: null,
-          wifi: "enabled",
-          mobileData: "unknown",
-          raw: { wifi: "1", mobileData: "null" },
-        },
-      }).network,
-    ).toEqual({
-      enabled: null,
-      wifi: "enabled",
-      mobileData: "unknown",
-      raw: { wifi: "1", mobileData: "null" },
+    expectRoundTrip(parseOrientationResponse, {
+      ok: true,
+      orientation: { mode: "lock", rotation: 1, orientation: "landscape", raw: "1" },
+    });
+    expectRoundTrip(parseOrientationResponse, {
+      ok: true,
+      orientation: { mode: "unknown", rotation: null, orientation: "unknown", raw: "" },
+    });
+    expectRoundTrip(parseNightModeResponse, {
+      ok: true,
+      nightMode: { mode: "dark", raw: "yes" },
+    });
+    expectRoundTrip(parseFontScaleResponse, {
+      ok: true,
+      fontScale: { scale: 1.15, raw: "1.15" },
+    });
+    expectRoundTrip(parseNetworkResponse, {
+      ok: true,
+      network: {
+        enabled: null,
+        wifi: "enabled",
+        mobileData: "unknown",
+        raw: { wifi: "1", mobileData: "null" },
+      },
     });
   });
 
   test("parses foreground and accessibility inspection payloads", () => {
-    expect(
-      parseForegroundResponse({
-        ok: true,
-        app: {
-          packageName: "com.example",
-          activity: "com.example.MainActivity",
-          pid: 1234,
-          label: "Example",
-          versionName: "1.2.3",
-          versionCode: "42",
-          debuggable: false,
-        },
-      }).app,
-    ).toMatchObject({ packageName: "com.example", pid: 1234, debuggable: false });
-    expect(
-      parseForegroundResponse({
-        ok: true,
-        app: {
-          packageName: null,
-          activity: null,
-          pid: null,
-          label: null,
-          versionName: null,
-          versionCode: null,
-          debuggable: null,
-        },
-      }).app.packageName,
-    ).toBeNull();
-
-    const snapshot = parseAccessibilitySnapshot({
+    expectRoundTrip(parseForegroundResponse, {
+      ok: true,
+      app: {
+        packageName: "com.example",
+        activity: "com.example.MainActivity",
+        pid: 1234,
+        label: "Example",
+        versionName: "1.2.3",
+        versionCode: "42",
+        debuggable: false,
+      },
+    });
+    expectRoundTrip(parseForegroundResponse, {
+      ok: true,
+      app: {
+        packageName: null,
+        activity: null,
+        pid: null,
+        label: null,
+        versionName: null,
+        versionCode: null,
+        debuggable: null,
+      },
+    });
+    expectRoundTrip(parseAccessibilitySnapshot, {
       ok: true,
       capturedAt: timestamp,
       nodes: [accessibilityNode],
     });
-    expect(snapshot.nodes[0]).toEqual(accessibilityNode);
-    expect(
-      parseAccessibilityTapResponse({
-        ok: true,
-        capturedAt: timestamp,
-        node: accessibilityNode,
-      }).node.resourceId,
-    ).toBe(accessibilityNode.resourceId);
+    expectRoundTrip(parseAccessibilityTapResponse, {
+      ok: true,
+      capturedAt: timestamp,
+      node: accessibilityNode,
+    });
   });
 
   test("parses complete location and route payloads", () => {
-    expect(
-      parseLocationResponse({
-        serial: "emulator-5554",
-        emulator: true,
-        location: null,
-      }).location,
-    ).toBeNull();
-    expect(
-      parseLocationResponse({
-        serial: "emulator-5554",
-        emulator: true,
-        location: appliedLocation,
-      }).location,
-    ).toEqual(appliedLocation);
-    expect(
-      parseLocationUpdateResponse({ ok: true, location: appliedLocation }).location,
-    ).toEqual(appliedLocation);
-    expect(parseRoutePlaybackSnapshot(routeSnapshot)).toEqual(routeSnapshot);
-    expect(
-      parseRouteMutationResponse({ ok: true, route: routeSnapshot }).route,
-    ).toEqual(routeSnapshot);
+    expectRoundTrip(parseLocationResponse, {
+      serial: "emulator-5554",
+      emulator: true,
+      location: null,
+    });
+    expectRoundTrip(parseLocationResponse, {
+      serial: "emulator-5554",
+      emulator: true,
+      location: appliedLocation,
+    });
+    expectRoundTrip(parseLocationUpdateResponse, {
+      ok: true,
+      location: appliedLocation,
+    });
+    expectRoundTrip(parseRoutePlaybackSnapshot, routeSnapshot);
+    expectRoundTrip(parseRouteMutationResponse, { ok: true, route: routeSnapshot });
   });
 
   test("parses both recorded event variants and session mutations", () => {
-    const parsed = parseSessionSnapshot(sessionSnapshot);
-    expect(parsed.events).toHaveLength(2);
-    expect(parsed.events[0]).toMatchObject({ kind: "gesture", gesture: { type: "tap" } });
-    expect(parsed.events[1]).toEqual(sessionSnapshot.events[1]);
-    expect(
-      parseSessionMutationResponse({ ok: true, session: sessionSnapshot }).session,
-    ).toEqual(parsed);
-    expect(parseSessionSummary(sessionSummary)).toEqual(sessionSummary);
-    expect(
-      parseSessionClearResponse({ ok: true, session: sessionSummary }).session,
-    ).toEqual(sessionSummary);
-    const page = {
+    expectRoundTrip(parseSessionSnapshot, sessionSnapshot);
+    expectRoundTrip(parseSessionMutationResponse, {
+      ok: true,
+      session: sessionSnapshot,
+    });
+    expectRoundTrip(parseSessionSummary, sessionSummary);
+    expectRoundTrip(parseSessionClearResponse, { ok: true, session: sessionSummary });
+    expectRoundTrip(parseSessionPage, {
       session: sessionSummary,
       events: sessionSnapshot.events,
       nextBefore: 1,
       hasMore: true,
-    };
-    expect(parseSessionPage(page)).toEqual(page);
-    expect(
-      parseSessionExport({ session: sessionSummary, events: sessionSnapshot.events }).events,
-    ).toHaveLength(2);
+    });
+    expectRoundTrip(parseSessionExport, {
+      session: sessionSummary,
+      events: sessionSnapshot.events,
+    });
   });
 
   test("parses simple action, import, screenshot, and logcat payloads", () => {
-    expect(parseEmptyResponse({ ok: true })).toEqual({ ok: true });
-    expect(parseAppActionResponse({ ok: true, output: "started" })).toEqual({
+    expectRoundTrip(parseEmptyResponse, { ok: true });
+    expectRoundTrip(parseAppActionResponse, { ok: true, output: "started" });
+    expectRoundTrip(parseFileImportResponse, {
       ok: true,
-      output: "started",
+      output: "pushed",
+      path: "/sdcard/Download/photo.png",
+      kind: "image",
     });
-    expect(
-      parseFileImportResponse({
-        ok: true,
-        output: "pushed",
-        path: "/sdcard/Download/photo.png",
-        kind: "image",
-      }),
-    ).toMatchObject({ kind: "image", output: "pushed" });
-    expect(
-      parseScreenshotBase64Response({ ok: true, mimeType: "image/png", data: "iVBORw==" }),
-    ).toEqual({ ok: true, mimeType: "image/png", data: "iVBORw==" });
-
-    expect(
-      parseLogcatEvent("ready", {
-        serial: "emulator-5554",
-        package: null,
-        search: null,
-        batchIntervalMs: 100,
-      }),
-    ).toMatchObject({ serial: "emulator-5554", batchIntervalMs: 100 });
-    expect(
-      parseLogcatEvent("logs", {
+    expectRoundTrip(parseScreenshotBase64Response, {
+      ok: true,
+      mimeType: "image/png",
+      data: "iVBORw==",
+    });
+    expectRoundTrip(
+      (value) => parseLogcatEvent("ready", value),
+      { serial: "emulator-5554", package: null, search: null, batchIntervalMs: 100 },
+    );
+    expectRoundTrip(
+      (value) => parseLogcatEvent("logs", value),
+      {
         lines: [{ line: "I/Test: hello", at: timestamp }],
         dropped: 0,
         totalDropped: 3,
         sourceDropped: 1,
-      }),
-    ).toMatchObject({ lines: [{ line: "I/Test: hello" }], totalDropped: 3 });
-    expect(parseLogcatEvent("error", { error: "denied", at: timestamp })).toEqual({
-      error: "denied",
-      at: timestamp,
-    });
-    expect(parseLogcatEvent("close", { reason: "device session ended" })).toEqual({
-      reason: "device session ended",
-    });
-    expect(parseLogcatEvent("close", { code: null, signal: "SIGTERM" })).toEqual({
-      code: null,
-      signal: "SIGTERM",
-    });
-    expect(parseLogcatEvent("close", { code: 0, signal: null })).toEqual({
-      code: 0,
-      signal: null,
-    });
-    expect(() => parseLogcatEventJson("logs", "not-json")).toThrow("valid JSON");
+      },
+    );
+    expectRoundTrip(
+      (value) => parseLogcatEvent("error", value),
+      { error: "denied", at: timestamp },
+    );
+    expectRoundTrip(
+      (value) => parseLogcatEvent("close", value),
+      { reason: "device session ended" },
+    );
+    expectRoundTrip(
+      (value) => parseLogcatEvent("close", value),
+      { code: null, signal: "SIGTERM" },
+    );
+    expectRoundTrip(
+      (value) => parseLogcatEvent("close", value),
+      { code: 0, signal: null },
+    );
+    expectRejects(() => parseLogcatEventJson("logs", "not-json"), "valid JSON");
   });
 });
 
 describe("generic and detailed API contracts", () => {
   test("parses health diagnostics including frame stats, clients, and error metadata", () => {
-    const health = parseHealthResponse({
+    const health = {
       stream: { capture: "scrcpy" },
       ok: true,
       status: "streaming",
@@ -438,19 +328,15 @@ describe("generic and detailed API contracts", () => {
       lastErrorCode: "socket",
       lastErrorMeta: { attempt: 2, phase: "connect" },
       generation: 3,
-    });
-
-    expect(health.frameStats?.intervalMs?.p95).toBe(20.1);
-    expect(health.frameStats?.avgKeyFrameBytes).toBe(50_000);
-    expect(health.clientsDetail[0]).toMatchObject({ id: 7, frameMeta: true });
-    expect(health.lastErrorMeta).toEqual({ attempt: 2, phase: "connect" });
-    expect(health.generation).toBe(3);
+    };
+    expectRoundTrip(parseHealthResponse, health);
   });
 
   test("supports binary screenshots and rejects streaming JSON through the registry", () => {
     const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47);
     expect(parseApiSuccess("/api/screenshot", "GET", png)).toBe(png);
-    expect(() => parseApiSuccess("/api/logcat", "GET", {})).toThrow(
+    expectRejects(
+      () => parseApiSuccess("/api/logcat", "GET", {}),
       "streaming responses are not JSON API payloads",
     );
   });
@@ -458,27 +344,39 @@ describe("generic and detailed API contracts", () => {
 
 describe("API parser rejection boundaries", () => {
   test("rejects invalid primitives, dimensions, discriminants, and nested collections", () => {
-    expect(() => parseApiInfoResponse([])).toThrow("must be an object");
-    expect(() =>
-      parseApiInfoResponse({
-        serial: "a",
-        device: "d",
-        codec: "h264",
-        size: { width: 0, height: 1 },
-        status: "streaming",
-        clients: 0,
-      }),
-    ).toThrow("dimensions must be positive");
-    expect(() => parseDeviceListResponse({ ok: true, devices: {} })).toThrow("must be an array");
-    expect(() => parseAccessibilitySnapshot({ ok: true, nodes: {} })).toThrow("must be an array");
-    expect(() => parseSessionSnapshot({ ...sessionSnapshot, events: [{ ...sessionSnapshot.events[0], kind: "unknown" }] })).toThrow(
+    expectRejects(() => parseApiInfoResponse([]), "must be an object");
+    expectRejects(
+      () =>
+        parseApiInfoResponse({
+          serial: "a",
+          device: "d",
+          codec: "h264",
+          size: { width: 0, height: 1 },
+          status: "streaming",
+          clients: 0,
+        }),
+      "dimensions must be positive",
+    );
+    expectRejects(() => parseDeviceListResponse({ ok: true, devices: {} }), "must be an array");
+    expectRejects(
+      () => parseAccessibilitySnapshot({ ok: true, nodes: {} }),
+      "must be an array",
+    );
+    expectRejects(
+      () =>
+        parseSessionSnapshot({
+          ...sessionSnapshot,
+          events: [{ ...sessionSnapshot.events[0], kind: "unknown" }],
+        }),
       "kind is invalid",
     );
-    expect(() =>
-      parseFileImportResponse({ ok: true, output: "x", path: "/x", kind: "apk" }),
-    ).toThrow("kind is invalid");
-    expect(() =>
-      parseScreenshotBase64Response({ ok: true, mimeType: "image/jpeg", data: "x" }),
-    ).toThrow("must be image/png");
+    expectRejects(
+      () => parseFileImportResponse({ ok: true, output: "x", path: "/x", kind: "apk" }),
+      "kind is invalid",
+    );
+    expectRejects(
+      () => parseScreenshotBase64Response({ ok: true, mimeType: "image/jpeg", data: "x" }),
+      "must be image/png",
+    );
   });
 });
