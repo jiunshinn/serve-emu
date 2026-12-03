@@ -69,16 +69,10 @@ export function AppManagementPanel() {
     if (apkRef.current) apkRef.current.value = "";
   };
 
-  const onDrop = (event: DragEvent) => {
+  const onDrop = async (event: DragEvent) => {
     event.preventDefault();
     setDragOver(false);
-    const files = Array.from(event.dataTransfer.files);
-    if (files.length === 0) return;
-    void (async () => {
-      for (const file of files) {
-        await uploadFile(file);
-      }
-    })();
+    for (const file of event.dataTransfer.files) await uploadFile(file);
   };
 
   const packageBody = () => ({ packageName: packageName.trim() });
@@ -142,7 +136,7 @@ export function AppManagementPanel() {
           event.preventDefault();
           setDragOver(false);
         }}
-        onDrop={onDrop}
+        onDrop={(event) => void onDrop(event)}
       >
         <span>Drop APK, image, or video</span>
         <small>APK installs; media is pushed to device storage.</small>

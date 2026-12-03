@@ -4,22 +4,17 @@ const MAX_DECODE_WAIT_MS = 250;
 const HARD_DECODE_QUEUE_SIZE = 48;
 
 class Samples {
-  #values = new Float64Array(SAMPLE_CAPACITY);
-  #count = 0;
-  #cursor = 0;
+  #values: number[] = [];
   add(value: number): void {
     if (!Number.isFinite(value) || value < 0) return;
-    this.#values[this.#cursor] = value;
-    this.#cursor = (this.#cursor + 1) % SAMPLE_CAPACITY;
-    if (this.#count < SAMPLE_CAPACITY) this.#count++;
+    this.#values.push(value);
+    if (this.#values.length > SAMPLE_CAPACITY) this.#values.shift();
   }
   takeP95(): number | null {
-    const count = this.#count;
-    if (count === 0) return null;
-    const sorted = this.#values.subarray(0, count).sort();
-    const value = sorted[Math.ceil(count * 0.95) - 1]!;
-    this.#count = 0;
-    this.#cursor = 0;
+    if (this.#values.length === 0) return null;
+    const sorted = this.#values.sort((a, b) => a - b);
+    const value = sorted[Math.ceil(sorted.length * 0.95) - 1]!;
+    this.#values = [];
     return Math.round(value * 10) / 10;
   }
 }
