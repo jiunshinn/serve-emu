@@ -301,12 +301,8 @@ export class SessionRecoveryWatchdog<TClient extends RecoveryClientState> {
       this.#lastFpsSampleMs = now;
     }
 
-    let hasClient = false;
-    for (const _ of this.#clients()) {
-      hasClient = true;
-      break;
-    }
-    if (!hasClient) return;
+    const clients = Array.from(this.#clients());
+    if (clients.length === 0) return;
 
     if (
       this.#frameCount === 0 &&
@@ -339,7 +335,7 @@ export class SessionRecoveryWatchdog<TClient extends RecoveryClientState> {
       this.#lastFrameMs === null ||
       now - this.#lastFrameMs >= this.#sourceStallResetMs;
     let awaitingRetry = false;
-    for (const client of this.#clients()) {
+    for (const client of clients) {
       if (
         !client.awaitingKeyFrame ||
         client.awaitingKeyFrameSinceMs === null

@@ -16,18 +16,12 @@ import type {
 } from "./shared/api-contracts.ts";
 
 export class RoutePlaybackConflictError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "RoutePlaybackConflictError";
-  }
+  override name = "RoutePlaybackConflictError";
 }
 
 /** A location update failed while starting playback; `cause` is the failure. */
 export class RoutePlaybackApplyError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = "RoutePlaybackApplyError";
-  }
+  override name = "RoutePlaybackApplyError";
 }
 
 export type RoutePlaybackClock = {

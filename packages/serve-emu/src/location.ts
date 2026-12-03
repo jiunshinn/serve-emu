@@ -27,30 +27,25 @@ function geoFixArgs(serial: string, fix: GeoFix): string[] {
     throw new Error("location control is currently supported for Android Emulator serials only");
   }
 
-  const args = [
+  const tail: number[] = [];
+  if (fix.altitude !== undefined || fix.satellites !== undefined || fix.velocity !== undefined) {
+    tail.push(fix.altitude ?? 0);
+  }
+  if (fix.satellites !== undefined || fix.velocity !== undefined) tail.push(fix.satellites ?? 1);
+  if (fix.velocity !== undefined) tail.push(fix.velocity);
+  return [
     "emu",
     "geo",
     "fix",
     decimal(fix.longitude),
     decimal(fix.latitude),
+    ...tail.map(decimal),
   ];
-  if (fix.altitude !== undefined || fix.satellites !== undefined || fix.velocity !== undefined) {
-    args.push(decimal(fix.altitude ?? 0));
-  }
-  if (fix.satellites !== undefined || fix.velocity !== undefined) {
-    args.push(String(fix.satellites ?? 1));
-  }
-  if (fix.velocity !== undefined) args.push(decimal(fix.velocity));
-  return args;
 }
 
 function assertGeoFixOutput(status: number | null, output: string): void {
   if (status !== 0 || /^KO\b/.test(output)) {
-    throw new CommandFailureError(
-      "adb-failed",
-      "adb emu geo fix failed",
-      output || "unknown error",
-    );
+    throw new CommandFailureError("adb-failed", "adb emu geo fix failed", output || "unknown error");
   }
 }
 
