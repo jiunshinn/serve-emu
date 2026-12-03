@@ -8,6 +8,7 @@ import {
   type ApiErrorLogContext,
   type ApiLogger,
   type ApiRoute,
+  type ApiRouter,
 } from "../src/api/router.ts";
 import { CommandFailureError } from "../src/command-failure.ts";
 import { SessionChangedError } from "../src/device-session-context.ts";
@@ -74,6 +75,8 @@ describe("ApiError", () => {
 describe("createApiRouter", () => {
   type Deps = { value: string };
   const deps: Deps = { value: "injected" };
+  const handle = (router: ApiRouter<Deps>, path: string, method = "GET") =>
+    router.handle(new Request(url(path), { method }), deps);
 
   test("matches exact paths and methods and passes request-scoped context", async () => {
     const routes: ApiRoute<Deps>[] = [
@@ -90,25 +93,19 @@ describe("createApiRouter", () => {
     ];
     const router = createApiRouter(routes);
 
-    const response = await router.handle(
-      new Request(url("/api/example?q=search")),
-      deps,
-    );
+    const response = await handle(router, "/api/example?q=search");
     expect(await response!.json()).toEqual({
       method: "GET",
       query: "search",
       value: "injected",
     });
-    expect(await router.handle(new Request(url("/apiary")), deps)).toBeNull();
-    expect(await router.handle(new Request(url("/other")), deps)).toBeNull();
+    expect(await handle(router, "/apiary")).toBeNull();
+    expect(await handle(router, "/other")).toBeNull();
   });
 
   test("returns structured 404 only for claimed API paths", async () => {
     const router = createApiRouter<Deps>([]);
-    const response = await router.handle(
-      new Request(url("/api/missing")),
-      deps,
-    );
+    const response = await handle(router, "/api/missing");
 
     expect(response!.status).toBe(404);
     expect(await errorJson(response)).toEqual({
@@ -124,10 +121,7 @@ describe("createApiRouter", () => {
       { method: "POST", path: "/api/example", handler },
       { method: "GET", path: "/api/example", handler },
     ]);
-    const response = await router.handle(
-      new Request(url("/api/example"), { method: "PATCH" }),
-      deps,
-    );
+    const response = await handle(router, "/api/example", "PATCH");
 
     expect(response!.status).toBe(405);
     expect(response!.headers.get("allow")).toBe("GET, POST, DELETE");
@@ -160,19 +154,9 @@ describe("createApiRouter", () => {
     ];
 
     for (const error of errors) {
-      const router = createApiRouter<Deps>([
-        {
-          method: "POST",
-          path: "/api/example",
-          handler: () => {
-            throw error;
-          },
-        },
-      ]);
-      const response = await router.handle(
-        new Request(url("/api/example"), { method: "POST" }),
-        deps,
-      );
+      const handler = () => { throw error; };
+      const router = createApiRouter<Deps>([{ method: "POST", path: "/api/example", handler }]);
+      const response = await handle(router, "/api/example", "POST");
 
       expect(response!.status).toBe(error.status);
       expect(await errorJson(response)).toEqual({
@@ -196,21 +180,13 @@ describe("createApiRouter", () => {
           method: "GET",
           path: "/api/example",
           handler: () => {
-            throw new ApiError(
-              502,
-              "downstream_failure",
-              "Device command failed",
-              { cause },
-            );
+            throw new ApiError(502, "downstream_failure", "Device command failed", { cause });
           },
         },
       ],
       { logger },
     );
-    const response = await router.handle(
-      new Request(url("/api/example?token=do-not-log")),
-      deps,
-    );
+    const response = await handle(router, "/api/example?token=do-not-log");
     const text = await response!.text();
 
     expect(response!.status).toBe(502);
@@ -250,10 +226,7 @@ describe("createApiRouter", () => {
         },
       },
     );
-    const response = await router.handle(
-      new Request(url("/api/example?token=super-secret")),
-      deps,
-    );
+    const response = await handle(router, "/api/example?token=super-secret");
     const text = await response!.text();
 
     expect(response!.status).toBe(500);
@@ -287,13 +260,13 @@ describe("createApiRouter", () => {
       { logger: { error: (_message, context) => calls.push(context) } },
     );
 
-    const stale = await router.handle(new Request(url("/api/stale")), deps);
+    const stale = await handle(router, "/api/stale");
     expect(stale!.status).toBe(409);
     expect(await errorJson(stale)).toMatchObject({
       error: { code: "conflict", reason: "session_changed" },
     });
 
-    const adb = await router.handle(new Request(url("/api/adb")), deps);
+    const adb = await handle(router, "/api/adb");
     const adbText = await adb!.text();
     expect(adb!.status).toBe(504);
     expect(JSON.parse(adbText)).toEqual({
@@ -306,7 +279,7 @@ describe("createApiRouter", () => {
     });
     expect(adbText).not.toContain("SECRET-PATH");
 
-    const bug = await router.handle(new Request(url("/api/bug")), deps);
+    const bug = await handle(router, "/api/bug");
     expect(bug!.status).toBe(500);
     expect(await errorJson(bug)).toEqual({
       ok: false,
@@ -322,17 +295,11 @@ describe("createApiRouter", () => {
 
   test("can widen the claimed path set for composition routes", async () => {
     const router = createApiRouter<Deps>(
-      [
-        {
-          method: "GET",
-          path: "/health",
-          handler: () => Response.json({ ok: true }),
-        },
-      ],
+      [{ method: "GET", path: "/health", handler: () => Response.json({ ok: true }) }],
       { isApiPath: (pathname) => pathname === "/health" },
     );
 
-    const response = await router.handle(new Request(url("/health")), deps);
+    const response = await handle(router, "/health");
     expect(response!.status).toBe(200);
   });
 });

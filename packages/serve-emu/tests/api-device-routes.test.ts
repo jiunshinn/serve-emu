@@ -102,8 +102,7 @@ describe("device routes use the injected device service", () => {
       deviceService: device.service,
       openScrcpy: async (serial) => sessions.get(serial)! as never,
       listDevices: async () => [
-        { serial: "device-a", state: "device" },
-        { serial: "device-b", state: "device" },
+        { serial: "device-a", state: "device" }, { serial: "device-b", state: "device" },
       ],
     });
     const screenshot = response(h.request("/api/screenshot"));
@@ -150,9 +149,7 @@ describe("REST and replay apply a location through one helper", () => {
   test("REST records the fix; replay applies it without recording", async () => {
     const applied: Array<{ serial: string; fix: GeoFix }> = [];
     const h = await createHarness({}, {
-      setLocation: async (serial, fix) => {
-        applied.push({ serial, fix });
-      },
+      setLocation: async (serial, fix) => { applied.push({ serial, fix }); },
     });
     const set = await response(h.request("/api/location", post({ latitude: 35.17, longitude: 129.07 })));
     expect(set.status).toBe(200);
@@ -177,18 +174,14 @@ describe("POST /api/route", () => {
     const session = new AbortController();
     const playback = new RoutePlayback({ applyLocation: () => {}, onLocation: () => {} });
     const context = {
-      serial: "emulator-5554",
-      generation: 1,
-      signal: session.signal,
-      dispose: async () => {},
-      route: playback,
+      serial: "emulator-5554", generation: 1, signal: session.signal,
+      dispose: async () => {}, route: playback,
       // The device switches in the gap between the start resolving and the
       // handler resuming.
-      trackDrain: <T>(start: Promise<T>) =>
-        start.then((route) => {
-          session.abort();
-          return route;
-        }),
+      trackDrain: <T>(start: Promise<T>) => start.then((route) => {
+        session.abort();
+        return route;
+      }),
     } as unknown as DeviceContext;
     const handled: unknown[] = [];
     const answered = Response.json(
@@ -200,10 +193,7 @@ describe("POST /api/route", () => {
       sessions: new DeviceSessionManager(context),
       readJsonBody: (req: Request) => req.json(),
       MAX_ROUTE_BODY_BYTES: 1_024,
-      errorResponse: (err: unknown) => {
-        handled.push(err);
-        return answered;
-      },
+      errorResponse: (err: unknown) => { handled.push(err); return answered; },
     } as unknown as ApiDependencies;
     const route = locationRoutes().find((r) => r.method === "POST" && r.path === "/api/route")!;
     const request = new Request("http://127.0.0.1/api/route", post({ waypoints: [{ latitude: 51.5, longitude: -0.1 }] }));

@@ -14,38 +14,29 @@ import {
 import { createSessionReplayHandlers } from "../../session-replay-session.ts";
 import type { ApiDependencies } from "../dependencies.ts";
 import type { ApiRoute } from "../router.ts";
+import { jsonHandler } from "./device-route-helpers.ts";
 
 export function sessionRoutes(): ApiRoute<ApiDependencies>[] {
   return [
     {
       method: "GET",
       path: "/api/session",
-      handler: async ({ url, deps }) => {
-        const { responseMetrics, requestContext, errorResponse } = deps;
-        try {
-          return responseMetrics.response(
-            "sessionPage",
-            requestContext.recorder.page(
-              parseSessionPageQuery(url.searchParams),
-            ),
-          );
-        } catch (err) {
-          return errorResponse(err);
-        }
-      },
+      handler: jsonHandler(async (req, deps) =>
+        deps.responseMetrics.response(
+          "sessionPage",
+          deps.requestContext.recorder.page(
+            parseSessionPageQuery(new URL(req.url).searchParams),
+          ),
+        ),
+      ),
     },
     {
       method: "DELETE",
       path: "/api/session",
-      handler: async ({ deps }) => {
-        const { requestContext, errorResponse, sessions } = deps;
-        try {
-          sessions.assertCurrent(requestContext);
-          return clearSessionReplayResponse(requestContext.recorder);
-        } catch (err) {
-          return errorResponse(err);
-        }
-      },
+      handler: jsonHandler(async (_req, deps) => {
+        deps.sessions.assertCurrent(deps.requestContext);
+        return clearSessionReplayResponse(deps.requestContext.recorder);
+      }),
     },
     {
       method: "GET",
@@ -136,8 +127,9 @@ export function sessionRoutes(): ApiRoute<ApiDependencies>[] {
       path: "/api/session/replay/stop",
       handler: async ({ deps }) => {
         const { requestContext, sessions } = deps;
-        const stoppedRecorder = requestContext.recorder;
-        const response = await stopSessionReplayResponse(stoppedRecorder);
+        const response = await stopSessionReplayResponse(
+          requestContext.recorder,
+        );
         if (!sessions.isCurrent(requestContext)) {
           return sessionReplayErrorResponse(
             new SessionReplayConflictError(
