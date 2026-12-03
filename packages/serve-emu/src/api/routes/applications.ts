@@ -46,6 +46,34 @@ function deviceAction(
   });
 }
 
+const APP_ACTIONS = [
+  [
+    "/api/apps/launch",
+    (device: ApiDependencies["device"], serial: string, body: Record<string, unknown>, signal: AbortSignal) =>
+      device.launchApp(serial, String(body.packageName ?? ""), optionalText(body.activity), signal),
+  ],
+  [
+    "/api/deep-link",
+    (device: ApiDependencies["device"], serial: string, body: Record<string, unknown>, signal: AbortSignal) =>
+      device.openDeepLink(serial, String(body.url ?? ""), optionalText(body.packageName), signal),
+  ],
+  [
+    "/api/apps/clear",
+    (device: ApiDependencies["device"], serial: string, body: Record<string, unknown>, signal: AbortSignal) =>
+      device.clearAppData(serial, String(body.packageName ?? ""), signal),
+  ],
+  [
+    "/api/apps/force-stop",
+    (device: ApiDependencies["device"], serial: string, body: Record<string, unknown>, signal: AbortSignal) =>
+      device.forceStopApp(serial, String(body.packageName ?? ""), signal),
+  ],
+  [
+    "/api/apps/grant",
+    (device: ApiDependencies["device"], serial: string, body: Record<string, unknown>, signal: AbortSignal) =>
+      device.grantPermission(serial, String(body.packageName ?? ""), String(body.permission ?? ""), signal),
+  ],
+] as const;
+
 export function applicationRoutes(): ApiRoute<ApiDependencies>[] {
   return [
     {
@@ -60,55 +88,10 @@ export function applicationRoutes(): ApiRoute<ApiDependencies>[] {
       handler: ({ request: req, deps }) =>
         uploadResponse(deps, req, () => deps.uploads.importFile(deps.requestContext, req)),
     },
-    {
-      method: "POST",
-      path: "/api/apps/launch",
-      handler: deviceAction((device, serial, body, signal) =>
-        device.launchApp(
-          serial,
-          String(body.packageName ?? ""),
-          optionalText(body.activity),
-          signal,
-        ),
-      ),
-    },
-    {
-      method: "POST",
-      path: "/api/deep-link",
-      handler: deviceAction((device, serial, body, signal) =>
-        device.openDeepLink(
-          serial,
-          String(body.url ?? ""),
-          optionalText(body.packageName),
-          signal,
-        ),
-      ),
-    },
-    {
-      method: "POST",
-      path: "/api/apps/clear",
-      handler: deviceAction((device, serial, body, signal) =>
-        device.clearAppData(serial, String(body.packageName ?? ""), signal),
-      ),
-    },
-    {
-      method: "POST",
-      path: "/api/apps/force-stop",
-      handler: deviceAction((device, serial, body, signal) =>
-        device.forceStopApp(serial, String(body.packageName ?? ""), signal),
-      ),
-    },
-    {
-      method: "POST",
-      path: "/api/apps/grant",
-      handler: deviceAction((device, serial, body, signal) =>
-        device.grantPermission(
-          serial,
-          String(body.packageName ?? ""),
-          String(body.permission ?? ""),
-          signal,
-        ),
-      ),
-    },
+    ...APP_ACTIONS.map(([path, action]) => ({
+      method: "POST" as const,
+      path,
+      handler: deviceAction(action),
+    })),
   ];
 }
