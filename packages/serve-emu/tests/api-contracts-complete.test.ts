@@ -165,18 +165,13 @@ describe("complete API success contracts", () => {
 
   test("parses complete location and route payloads", () => {
     expectRoundTrip(parseLocationResponse, {
-      serial: "emulator-5554",
-      emulator: true,
-      location: null,
+      serial: "emulator-5554", emulator: true, location: null,
     });
     expectRoundTrip(parseLocationResponse, {
-      serial: "emulator-5554",
-      emulator: true,
-      location: appliedLocation,
+      serial: "emulator-5554", emulator: true, location: appliedLocation,
     });
     expectRoundTrip(parseLocationUpdateResponse, {
-      ok: true,
-      location: appliedLocation,
+      ok: true, location: appliedLocation,
     });
     expectRoundTrip(parseRoutePlaybackSnapshot, routeSnapshot);
     expectRoundTrip(parseRouteMutationResponse, { ok: true, route: routeSnapshot });
@@ -185,20 +180,16 @@ describe("complete API success contracts", () => {
   test("parses both recorded event variants and session mutations", () => {
     expectRoundTrip(parseSessionSnapshot, sessionSnapshot);
     expectRoundTrip(parseSessionMutationResponse, {
-      ok: true,
-      session: sessionSnapshot,
+      ok: true, session: sessionSnapshot,
     });
     expectRoundTrip(parseSessionSummary, sessionSummary);
     expectRoundTrip(parseSessionClearResponse, { ok: true, session: sessionSummary });
     expectRoundTrip(parseSessionPage, {
-      session: sessionSummary,
-      events: sessionSnapshot.events,
-      nextBefore: 1,
-      hasMore: true,
+      session: sessionSummary, events: sessionSnapshot.events,
+      nextBefore: 1, hasMore: true,
     });
     expectRoundTrip(parseSessionExport, {
-      session: sessionSummary,
-      events: sessionSnapshot.events,
+      session: sessionSummary, events: sessionSnapshot.events,
     });
   });
 
@@ -206,15 +197,11 @@ describe("complete API success contracts", () => {
     expectRoundTrip(parseEmptyResponse, { ok: true });
     expectRoundTrip(parseAppActionResponse, { ok: true, output: "started" });
     expectRoundTrip(parseFileImportResponse, {
-      ok: true,
-      output: "pushed",
-      path: "/sdcard/Download/photo.png",
+      ok: true, output: "pushed", path: "/sdcard/Download/photo.png",
       kind: "image",
     });
     expectRoundTrip(parseScreenshotBase64Response, {
-      ok: true,
-      mimeType: "image/png",
-      data: "iVBORw==",
+      ok: true, mimeType: "image/png", data: "iVBORw==",
     });
     expectRoundTrip((value) => parseLogcatEvent("ready", value),
       { serial: "emulator-5554", package: null, search: null, batchIntervalMs: 100 });
@@ -242,48 +229,27 @@ describe("generic and detailed API contracts", () => {
   test("supports binary screenshots and rejects streaming JSON through the registry", () => {
     const png = Uint8Array.of(0x89, 0x50, 0x4e, 0x47);
     expect(parseApiSuccess("/api/screenshot", "GET", png)).toBe(png);
-    expectRejects(
-      () => parseApiSuccess("/api/logcat", "GET", {}),
-      "streaming responses are not JSON API payloads",
-    );
+    expectRejects(() => parseApiSuccess("/api/logcat", "GET", {}),
+      "streaming responses are not JSON API payloads");
   });
 });
 
 describe("API parser rejection boundaries", () => {
   test("rejects invalid primitives, dimensions, discriminants, and nested collections", () => {
     expectRejects(() => parseApiInfoResponse([]), "must be an object");
-    expectRejects(
-      () =>
-        parseApiInfoResponse({
-          serial: "a",
-          device: "d",
-          codec: "h264",
-          size: { width: 0, height: 1 },
-          status: "streaming",
-          clients: 0,
-        }),
-      "dimensions must be positive",
-    );
+    expectRejects(() => parseApiInfoResponse({
+      serial: "a", device: "d", codec: "h264",
+      size: { width: 0, height: 1 }, status: "streaming", clients: 0,
+    }), "dimensions must be positive");
     expectRejects(() => parseDeviceListResponse({ ok: true, devices: {} }), "must be an array");
-    expectRejects(
-      () => parseAccessibilitySnapshot({ ok: true, nodes: {} }),
-      "must be an array",
-    );
-    expectRejects(
-      () =>
-        parseSessionSnapshot({
-          ...sessionSnapshot,
-          events: [{ ...sessionSnapshot.events[0], kind: "unknown" }],
-        }),
-      "kind is invalid",
-    );
-    expectRejects(
-      () => parseFileImportResponse({ ok: true, output: "x", path: "/x", kind: "apk" }),
-      "kind is invalid",
-    );
-    expectRejects(
-      () => parseScreenshotBase64Response({ ok: true, mimeType: "image/jpeg", data: "x" }),
-      "must be image/png",
-    );
+    expectRejects(() => parseAccessibilitySnapshot({ ok: true, nodes: {} }), "must be an array");
+    expectRejects(() => parseSessionSnapshot({
+      ...sessionSnapshot,
+      events: [{ ...sessionSnapshot.events[0], kind: "unknown" }],
+    }), "kind is invalid");
+    expectRejects(() => parseFileImportResponse({ ok: true, output: "x", path: "/x", kind: "apk" }),
+      "kind is invalid");
+    expectRejects(() => parseScreenshotBase64Response({ ok: true, mimeType: "image/jpeg", data: "x" }),
+      "must be image/png");
   });
 });
