@@ -6,14 +6,10 @@ import type { DeviceService } from "../src/device-service.ts";
 import type { GeoFix } from "../src/location.ts";
 import { RoutePlayback } from "../src/route-playback.ts";
 import type { DeviceContext } from "../src/server/types.ts";
-import { createHarness, fakeScrcpy, response, waitFor } from "./helpers/server-harness.ts";
+import { createHarness, fakeScrcpy, jsonInit, response, waitFor } from "./helpers/server-harness.ts";
 
 const ORIGIN = "http://127.0.0.1:33040";
-const post = (body: unknown): RequestInit => ({
-  method: "POST",
-  headers: { "content-type": "application/json", origin: ORIGIN },
-  body: JSON.stringify(body),
-});
+const post = (body: unknown): RequestInit => jsonInit(body, { headers: { origin: ORIGIN } });
 
 type Call = { method: string; serial: string; args: unknown[]; signal: AbortSignal };
 

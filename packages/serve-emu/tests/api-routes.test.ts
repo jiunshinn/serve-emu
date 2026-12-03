@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { ApiMethod } from "../src/api/router.ts";
 import { createApiRoutes } from "../src/api/routes/index.ts";
 import { CommandFailureError } from "../src/command-failure.ts";
@@ -6,7 +6,8 @@ import {
   parseApiFailure,
   type ApiErrorCode,
 } from "../src/shared/api-contracts.ts";
-import { createHarness, response } from "./helpers/server-harness.ts";
+import { createHarness, jsonInit as json, response } from "./helpers/server-harness.ts";
+import { withConsoleSpy } from "./helpers/console.ts";
 
 const EXPECTED_ROUTES = [
   ["GET", "/api"],
@@ -66,12 +67,6 @@ const EXPECTED_ROUTES = [
 async function failureCode(res: Response): Promise<ApiErrorCode> {
   return parseApiFailure(await res.json()).error.code;
 }
-
-const json = (body: unknown): RequestInit => ({
-  method: "POST",
-  headers: { "content-type": "application/json" },
-  body: JSON.stringify(body),
-});
 
 describe("production API routing", () => {
   test("registers every production route including paginated session export", () => {
@@ -168,8 +163,7 @@ describe("production API routing", () => {
         );
       },
     });
-    const errorLog = spyOn(console, "error").mockImplementation(() => {});
-    try {
+    await withConsoleSpy("error", async (errorLog) => {
       const location = await response(
         h.request("/api/location", json({ latitude: 37.5, longitude: 127 })),
       );
@@ -221,9 +215,7 @@ describe("production API routing", () => {
       const statusBody = await status.text();
       expect(statusBody).toContain('"lastError":"adb emu geo fix failed"');
       expect(statusBody).not.toContain("emulator_console_auth_token");
-    } finally {
-      errorLog.mockRestore();
-    }
+    });
   });
 
   test("POST /api/location honors record:false like every other action", async () => {

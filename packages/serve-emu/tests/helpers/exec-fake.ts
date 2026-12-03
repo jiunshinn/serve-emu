@@ -2,23 +2,30 @@ import { EventEmitter } from "node:events";
 import type { ChildProcess, spawn } from "node:child_process";
 import type { ExecResult, execText } from "../../src/exec.ts";
 
+type ExecResultOverrides<T extends string | Buffer> = Partial<
+  Omit<ExecResult<T>, "stdout">
+>;
+
 /** Builds a successful `ExecResult` with the given stdout and failure bits. */
 export function execResult<T extends string | Buffer = string>(
   stdout: T = "" as T,
-  options: {
-    status?: number | null;
-    stderr?: string;
-    error?: Error | null;
-  } = {},
+  options: ExecResultOverrides<T> = {},
 ): ExecResult<T> {
   return {
-    status: options.status ?? 0,
-    signal: null,
+    status: options.status === undefined ? 0 : options.status,
+    signal: options.signal ?? null,
     stdout,
     stderr: options.stderr ?? "",
-    timedOut: false,
+    timedOut: options.timedOut ?? false,
     error: options.error ?? null,
   };
+}
+
+/** Builds an `ExecResult` from field overrides, with empty stdout by default. */
+export function execResultOf<T extends string | Buffer = string>(
+  overrides: Partial<ExecResult<T>> = {},
+): ExecResult<T> {
+  return execResult((overrides.stdout ?? "") as T, overrides);
 }
 
 /** A fake emulator/child process that records kill signals and can exit on demand. */

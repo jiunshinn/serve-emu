@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { AccessibilitySnapshot } from "../src/accessibility.ts";
 import {
   ActiveDeviceSession,
@@ -12,6 +12,7 @@ import type { GeoFix } from "../src/location.ts";
 import type { ScrcpySession } from "../src/scrcpy.ts";
 import { deferred, type Deferred } from "./helpers/deferred.ts";
 import { fakeScrcpy, type FakeScrcpy } from "./helpers/server-harness.ts";
+import { withConsoleSpy } from "./helpers/console.ts";
 
 function snapshot(capturedAt: string): AccessibilitySnapshot {
   return { ok: true, capturedAt, nodes: [] };
@@ -190,33 +191,32 @@ describe("ActiveDeviceSession disposal", () => {
       unhandled.push(reason);
     };
     process.on("unhandledRejection", onUnhandled);
-    const errorLog = spyOn(console, "error").mockImplementation(() => {});
     try {
-      const disposed = context.dispose("device switched");
-      const beforeCleanup = await Promise.race([
-        disposed.then(() => "disposed" as const),
-        Bun.sleep(10).then(() => "pending" as const),
-      ]);
-      expect(beforeCleanup).toBe("pending");
+      await withConsoleSpy("error", async (errorLog) => {
+        const disposed = context.dispose("device switched");
+        const beforeCleanup = await Promise.race([
+          disposed.then(() => "disposed" as const),
+          Bun.sleep(10).then(() => "pending" as const),
+        ]);
+        expect(beforeCleanup).toBe("pending");
 
-      closeGate.reject(cleanupError);
-      await disposed;
-      await Bun.sleep(0);
-      expect(unhandled).toEqual([]);
-      expect(errorLog).toHaveBeenCalledTimes(1);
-      expect(errorLog).toHaveBeenCalledWith(
-        "[scrcpy] cleanup failed for device-a:",
-        cleanupError,
-      );
+        closeGate.reject(cleanupError);
+        await disposed;
+        await Bun.sleep(0);
+        expect(unhandled).toEqual([]);
+        expect(errorLog).toHaveBeenCalledTimes(1);
+        expect(errorLog).toHaveBeenCalledWith(
+          "[scrcpy] cleanup failed for device-a:",
+          cleanupError,
+        );
+      });
     } finally {
-      errorLog.mockRestore();
       process.off("unhandledRejection", onUnhandled);
     }
   });
 
   test("survives a scrcpy session whose close throws synchronously", async () => {
-    const errorLog = spyOn(console, "error").mockImplementation(() => {});
-    try {
+    await withConsoleSpy("error", async (errorLog) => {
       const context = activeSession(
         "device-a",
         10,
@@ -226,9 +226,7 @@ describe("ActiveDeviceSession disposal", () => {
       );
       await context.dispose("server stopped");
       expect(errorLog).toHaveBeenCalledTimes(1);
-    } finally {
-      errorLog.mockRestore();
-    }
+    });
   });
 
   test("publishes its dispose promise before abort listeners can re-enter", async () => {

@@ -10,12 +10,11 @@ import { createApiRouter } from "./api/router.ts";
 import type { ApiDependencies } from "./api/dependencies.ts";
 import { avdManager, type AvdManager } from "./avd-manager.ts";
 import { createDeviceService, type DeviceService } from "./device-service.ts";
-import { ApiError, apiErrorResponse } from "./api/api-error.ts";
-import { toApiError, type ApiErrorFallback } from "./api/error-mapping.ts";
+import { ApiError } from "./api/api-error.ts";
+import { apiFailureResponse, type ApiErrorFallback } from "./api/error-mapping.ts";
 import { MAX_ROUTE_BODY_BYTES } from "./shared/route-limits.ts";
 import { createApiRoutes } from "./api/routes/index.ts";
 import { importMediaFile, installApk } from "./app-management.ts";
-import { logApiFailure } from "./command-failure.ts";
 import { ControlInputQueue } from "./control-input-queue.ts";
 import {
   ActiveDeviceSession,
@@ -185,22 +184,6 @@ export type ServerDependencies = {
   uiDir?: string;
 };
 
-/**
- * Every handled /api failure, in the documented shape via toApiError.
- * Server-side failures are logged with the request's method and path and
- * the original error; the response carries only the public message.
- */
-function errorResponse(
-  err: unknown,
-  req: Request,
-  fallback: ApiErrorFallback = "invalid_request",
-) {
-  const error = toApiError(err, fallback);
-  if (error.status >= 500) {
-    logApiFailure(req, error.status, error.message, err);
-  }
-  return apiErrorResponse(error);
-}
 
 export async function startServer(
   opts: ServerOpts,
@@ -765,7 +748,7 @@ export async function startServer(
           requestContext,
           srv,
           errorResponse: (err: unknown, fallback?: ApiErrorFallback) =>
-            errorResponse(err, req, fallback),
+            apiFailureResponse(err, fallback, req),
         },
         path === url.pathname ? url : undefined,
       );
@@ -820,7 +803,7 @@ export async function startServer(
           });
         }
       } catch (err) {
-        return errorResponse(err, req, "internal_error");
+        return apiFailureResponse(err, "internal_error", req);
       }
       slot.inFlight++;
       try {

@@ -6,6 +6,7 @@ import {
 } from "../src/control-input-queue.ts";
 import {
   createHarness,
+  postJson as post,
   response,
   waitFor,
   type FakeWebSocket,
@@ -150,20 +151,6 @@ async function createInputHarness(options: {
     },
   );
   return { harness, writers, queues };
-}
-
-function post(
-  harness: Harness,
-  path: string,
-  body: unknown,
-): Promise<Response> {
-  return response(
-    harness.request(path, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }),
-  );
 }
 
 async function json(

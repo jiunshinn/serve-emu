@@ -1,12 +1,9 @@
 import { expect, test } from "bun:test";
 import { createDeviceService } from "../src/device-service.ts";
-import type { ExecOpts, ExecResult } from "../src/exec.ts";
+import type { ExecOpts } from "../src/exec.ts";
+import { execResult as result } from "./helpers/exec-fake.ts";
 
 type Call = { args: string[]; opts: ExecOpts };
-
-function result<T extends string | Buffer>(stdout: T): ExecResult<T> {
-  return { status: 0, signal: null, stdout, stderr: "", timedOut: false, error: null };
-}
 
 test("every device command runs its adb processes with the caller's signal", async () => {
   const calls: Call[] = [];

@@ -1,6 +1,6 @@
 import { AvdManagerError } from "../avd-manager.ts";
 import { CameraImageError } from "../camera-images.ts";
-import { commandFailureOf } from "../command-failure.ts";
+import { commandFailureOf, logApiFailure } from "../command-failure.ts";
 import { ControlInputError } from "../control-input-queue.ts";
 import { SessionChangedError } from "../device-session-context.ts";
 import { FoldableError } from "../foldable.ts";
@@ -20,6 +20,7 @@ import { UploadManagerError } from "../upload-manager.ts";
 import {
   API_ERROR_STATUS,
   ApiError,
+  apiErrorResponse,
   internalApiError,
   type ApiErrorCode,
 } from "./api-error.ts";
@@ -161,4 +162,22 @@ export function toApiError(
   return fallback === "internal_error"
     ? internalApiError(err)
     : api("invalid_request", message(err), err);
+}
+
+/**
+ * The documented failure response for any caught error. Server failures are
+ * logged with the request's method and path when given, otherwise with the
+ * public message; the response body carries neither.
+ */
+export function apiFailureResponse(
+  err: unknown,
+  fallback: ApiErrorFallback = "invalid_request",
+  request?: Pick<Request, "method" | "url">,
+): Response {
+  const error = toApiError(err, fallback);
+  if (error.status >= 500) {
+    if (request) logApiFailure(request, error.status, error.message, err);
+    else console.error(`[api] ${error.message}:`, err);
+  }
+  return apiErrorResponse(error);
 }

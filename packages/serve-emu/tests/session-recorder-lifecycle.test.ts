@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import {
   SessionRecorder,
   SessionReplayValidationError,
@@ -6,6 +6,7 @@ import {
   type ReplayHandlers,
   type SessionReplayClock,
 } from "../src/session-recorder.ts";
+import { withConsoleSpy } from "./helpers/console.ts";
 
 const noopHandlers: ReplayHandlers = {
   dispatchGesture: () => {},
@@ -262,9 +263,8 @@ describe("SessionRecorder asynchronous replay lifecycle", () => {
       clock: immediateClock(() => now),
     });
     recorder.recordGesture({ type: "home" }, "test");
-    const errorLog = spyOn(console, "error").mockImplementation(() => {});
     const gestureFailure = new Error("gesture failed");
-    try {
+    await withConsoleSpy("error", async (errorLog) => {
       const first = await recorder.startReplay(withHandlers(() => {
         throw gestureFailure;
       })).completion;
@@ -297,9 +297,7 @@ describe("SessionRecorder asynchronous replay lifecycle", () => {
         ["[session] replay failed:", gestureFailure],
         ["[session] replay failed:", "string failure"],
       ]);
-    } finally {
-      errorLog.mockRestore();
-    }
+    });
   });
 
   test("uses the default abortable clock when only now is overridden", async () => {

@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { CommandFailureError } from "../src/command-failure.ts";
 import { SessionChangedError } from "../src/device-session-context.ts";
 import {
@@ -13,6 +13,7 @@ import {
 } from "../src/route-playback-api.ts";
 import { deferred } from "./helpers/deferred.ts";
 import { ManualClock } from "./helpers/manual-clock.ts";
+import { withConsoleSpy } from "./helpers/console.ts";
 
 const request: RoutePlaybackRequest = {
   waypoints: [
@@ -311,8 +312,7 @@ describe("RoutePlayback lifecycle", () => {
 
   test("command failures are downstream failures or timeouts without their output", async () => {
     const output = "KO: /home/me/.emulator_console_auth_token";
-    const errorLog = spyOn(console, "error").mockImplementation(() => {});
-    try {
+    await withConsoleSpy("error", async (errorLog) => {
       for (const [failure, status, code] of [
         [
           new CommandFailureError("adb-failed", "adb emu geo fix failed", output),
@@ -357,9 +357,7 @@ describe("RoutePlayback lifecycle", () => {
         expect((error as Error).cause).toBe(failure);
       }
       expect(String(errorLog.mock.calls)).not.toContain("secret-token");
-    } finally {
-      errorLog.mockRestore();
-    }
+    });
   });
 
   test("periodic apply failure stops the owned timer", async () => {
@@ -370,8 +368,7 @@ describe("RoutePlayback lifecycle", () => {
       if (applyCount === 2) throw failure;
     });
 
-    const errorLog = spyOn(console, "error").mockImplementation(() => {});
-    try {
+    await withConsoleSpy("error", async (errorLog) => {
       await playback.start(request);
       clock.advance(250);
       clock.fireActive();
@@ -387,9 +384,7 @@ describe("RoutePlayback lifecycle", () => {
         "[route] playback stopped: could not apply location:",
         failure,
       );
-    } finally {
-      errorLog.mockRestore();
-    }
+    });
   });
 
   test("close during a periodic apply suppresses the late location callback", async () => {

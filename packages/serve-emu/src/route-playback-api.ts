@@ -1,6 +1,4 @@
-import { apiErrorResponse } from "./api/api-error.ts";
-import { toApiError, type ApiErrorFallback } from "./api/error-mapping.ts";
-import { logApiFailure } from "./command-failure.ts";
+import { apiFailureResponse, type ApiErrorFallback } from "./api/error-mapping.ts";
 import { SessionChangedError } from "./device-session-context.ts";
 import type {
   RoutePlayback,
@@ -21,11 +19,7 @@ export function routePlaybackErrorResponse(
   fallback: ApiErrorFallback = "internal_error",
   request?: Pick<Request, "method" | "url">,
 ): Response {
-  const apiError = toApiError(error, fallback);
-  if (request && apiError.status >= 500) {
-    logApiFailure(request, apiError.status, apiError.message, error);
-  }
-  return apiErrorResponse(apiError);
+  return apiFailureResponse(error, fallback, request);
 }
 
 export type StartRoutePlaybackOptions = {
