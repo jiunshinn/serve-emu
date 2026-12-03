@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { EventEmitter, getEventListeners } from "node:events";
+import { getEventListeners } from "node:events";
 import type { ChildProcess, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,80 +13,12 @@ import {
   resolveRunningAvds,
   startEmulator,
   stopEmulator,
+  type EmulatorLaunch,
   type EmulatorRuntimeDependencies,
+  type StartEmulatorOpts,
 } from "../src/emulator.ts";
 import type { execText } from "../src/exec.ts";
-
-type ResultOptions = {
-  status?: number | null;
-  stderr?: string;
-  error?: Error | null;
-};
-
-function result(
-  stdout = "",
-  { status = 0, stderr = "", error = null }: ResultOptions = {},
-) {
-  return {
-    status,
-    signal: null,
-    stdout,
-    stderr,
-    timedOut: false,
-    error,
-  };
-}
-
-function fakeProcess(options: {
-  exitCode?: number | null;
-  signalCode?: NodeJS.Signals | null;
-  throwOnKill?: boolean;
-  /** Signals the fake exits on; an emulator that ignores SIGTERM uses ["SIGKILL"]. */
-  exitOn?: NodeJS.Signals[];
-} = {}) {
-  const killSignals: Array<NodeJS.Signals | number | undefined> = [];
-  const exitOn = options.exitOn ?? ["SIGTERM", "SIGKILL"];
-  const proc = Object.assign(new EventEmitter(), {
-    exitCode: options.exitCode ?? null,
-    signalCode: options.signalCode ?? null,
-    kill(this: EventEmitter & { signalCode: NodeJS.Signals | null }, signal?: NodeJS.Signals | number) {
-      killSignals.push(signal);
-      if (options.throwOnKill) throw new Error("kill failed");
-      if (typeof signal === "string" && exitOn.includes(signal)) {
-        queueMicrotask(() => {
-          this.signalCode = signal;
-          this.emit("exit", null, signal);
-        });
-      }
-      return true;
-    },
-  }) as unknown as ChildProcess;
-  /** The emulator exiting on its own, as when the user closes its window. */
-  const exit = (code = 0) => {
-    Object.assign(proc, { exitCode: code });
-    proc.emit("exit", code, null);
-  };
-  return { proc, killSignals, exit };
-}
-
-function bootedExec(adbCalls: string[] = []) {
-  return (async (command, args) => {
-    if (command === "/sdk/emulator") return result("Pixel_8\n");
-    const adbCommand = args.slice(2).join(" ");
-    adbCalls.push(adbCommand);
-    if (adbCommand === "get-state") return result("device\n");
-    if (adbCommand === "shell getprop sys.boot_completed") return result("1\n");
-    if (adbCommand === "emu avd name") return result("Pixel_8\nOK\n");
-    return result("");
-  }) as typeof execText;
-}
-
-function spawnWith(proc: ChildProcess, calls: unknown[][] = []) {
-  return ((command: string, args: string[], options: unknown) => {
-    calls.push([command, args, options]);
-    return proc;
-  }) as unknown as typeof spawn;
-}
+import { bootedExec, execResult as result, fakeProcess, spawnWith } from "./helpers/exec-fake.ts";
 
 afterEach(() => clearEmulatorResolutionCache());
 
@@ -101,6 +33,30 @@ function cameraFile() {
   const path = join(directory, "qr code.png");
   writeFileSync(path, "camera fixture");
   return { directory, path };
+}
+
+const SDK = { avd: "Pixel_8", emulatorPath: "/sdk/emulator" };
+
+/** Boots Pixel_8 against fake emulator/adb commands and no listed devices. */
+function boot(
+  opts: Partial<StartEmulatorOpts> = {},
+  dependencies: Partial<EmulatorRuntimeDependencies> = {},
+): Promise<EmulatorLaunch> {
+  return startEmulator(
+    { ...SDK, ...opts },
+    { execText: bootedExec(), listAllDevices: async () => [], ...dependencies },
+  );
+}
+
+/** A clock whose sleeps advance time at once, so waits finish without delay. */
+function fakeClock() {
+  let time = 0;
+  return {
+    now: () => time,
+    sleep: async (delay: number) => {
+      time += delay;
+    },
+  };
 }
 
 describe("emulator resolution and listing", () => {
@@ -222,16 +178,7 @@ describe("emulator lifecycle", () => {
 
   test("chooses a free even port, boots with GPU arguments, and stops idempotently", async () => {
     const adbCalls: string[] = [];
-    const runExec = (async (command, args) => {
-      if (command === "/sdk/emulator") return result("Pixel_8\n");
-      const adbCommand = args.slice(2).join(" ");
-      adbCalls.push(adbCommand);
-      if (adbCommand === "get-state") return result("device\n");
-      if (adbCommand === "shell getprop sys.boot_completed") return result("1\n");
-      if (adbCommand === "emu avd name") return result("Pixel_8\nOK\n");
-      if (adbCommand === "emu kill") return result("");
-      throw new Error(`unexpected adb command: ${adbCommand}`);
-    }) as typeof execText;
+    const runExec = bootedExec(adbCalls);
     let deviceReads = 0;
     const readDevices = async () => {
       deviceReads++;
@@ -245,13 +192,9 @@ describe("emulator lifecycle", () => {
     const { proc, killSignals } = fakeProcess();
     const spawnCalls: unknown[][] = [];
     const { signal } = new AbortController();
-    const launch = await startEmulator(
-      { avd: "Pixel_8", emulatorPath: "/sdk/emulator", gpu: "host", signal },
-      {
-        execText: runExec,
-        listAllDevices: readDevices,
-        spawn: spawnWith(proc, spawnCalls),
-      },
+    const launch = await boot(
+      { gpu: "host", signal },
+      { execText: runExec, listAllDevices: readDevices, spawn: spawnWith(proc, spawnCalls) },
     );
 
     expect(launch.serial).toBe("emulator-5558");
@@ -284,13 +227,8 @@ describe("emulator lifecycle", () => {
     }) as typeof execText;
     let deviceReads = 0;
     const { proc } = fakeProcess();
-    const launch = await startEmulator(
-      {
-        avd: "Pixel_8",
-        emulatorPath: "/sdk/emulator",
-        port: 5560,
-        restartAvd: true,
-      },
+    const launch = await boot(
+      { port: 5560, restartAvd: true },
       {
         execText: runExec,
         listAllDevices: async () => {
@@ -314,25 +252,17 @@ describe("emulator lifecycle", () => {
       if (args.includes("name")) return result("Pixel_8\nOK\n");
       return result("");
     }) as typeof execText;
-    let now = 0;
     let spawns = 0;
 
     await expect(
-      startEmulator(
-        {
-          avd: "Pixel_8",
-          emulatorPath: "/sdk/emulator",
-          restartAvd: true,
-        },
+      boot(
+        { restartAvd: true },
         {
           execText: runExec,
           listAllDevices: async () => [
             { serial: "emulator-5554", state: "device" },
           ],
-          now: () => now,
-          sleep: async (delay) => {
-            now += delay;
-          },
+          ...fakeClock(),
           spawn: (() => {
             spawns++;
             throw new Error("should not spawn");
@@ -399,26 +329,11 @@ describe("emulator lifecycle", () => {
   });
 
   test("cleans up when boot times out or the emulator exits early", async () => {
-    const runFailure = async (proc: ChildProcess, runExec: typeof execText) => {
-      let now = 0;
-      return startEmulator(
-        {
-          avd: "Pixel_8",
-          emulatorPath: "/sdk/emulator",
-          port: 5554,
-          bootTimeoutMs: 2,
-        },
-        {
-          execText: runExec,
-          listAllDevices: async () => [],
-          spawn: spawnWith(proc),
-          now: () => now,
-          sleep: async (delay) => {
-            now += delay;
-          },
-        },
+    const runFailure = async (proc: ChildProcess, runExec: typeof execText) =>
+      boot(
+        { port: 5554, bootTimeoutMs: 2 },
+        { execText: runExec, spawn: spawnWith(proc), ...fakeClock() },
       );
-    };
 
     const timeoutProcess = fakeProcess();
     const timeoutAdbCalls: string[] = [];
@@ -455,19 +370,13 @@ describe("emulator lifecycle", () => {
   test("reports a failed spawn as an emulator failure that names no host path", async () => {
     const { proc } = fakeProcess();
     const spawnFailure = new Error("spawn /home/me/sdk/emulator ENOENT");
-    const failure = await startEmulator(
-      {
-        avd: "Pixel_8",
-        emulatorPath: "/sdk/emulator",
-        port: 5554,
-        bootTimeoutMs: 1_000,
-      },
+    const failure = await boot(
+      { port: 5554, bootTimeoutMs: 1_000 },
       {
         execText: (async (command) =>
           command === "/sdk/emulator"
             ? result("Pixel_8\n")
             : result("offline\n")) as typeof execText,
-        listAllDevices: async () => [],
         spawn: (() => {
           setTimeout(() => proc.emit("error", spawnFailure), 0);
           return proc;
@@ -497,8 +406,8 @@ describe("emulator lifecycle", () => {
     }) as typeof execText;
     let spawns = 0;
     await expect(
-      startEmulator(
-        { avd: "Pixel_8", emulatorPath: "/sdk/emulator", port: 5554 },
+      boot(
+        { port: 5554 },
         {
           execText: runExec,
           listAllDevices: async () => [{ serial: "emulator-5554", state: "device" }],
@@ -527,8 +436,8 @@ describe("emulator lifecycle", () => {
     const { proc, killSignals } = fakeProcess();
     let reads = 0;
     await expect(
-      startEmulator(
-        { avd: "Pixel_8", emulatorPath: "/sdk/emulator", port: 5556 },
+      boot(
+        { port: 5556 },
         {
           execText: runExec,
           // The other emulator registers with adb only after the port check.
@@ -560,18 +469,9 @@ describe("emulator lifecycle", () => {
       return result("", { status: null, error: new Error("timed out") });
     }) as typeof execText;
     const { proc, killSignals } = fakeProcess();
-    let now = 0;
-    const launch = await startEmulator(
-      { avd: "Pixel_8", emulatorPath: "/sdk/emulator", port: 5554 },
-      {
-        execText: runExec,
-        listAllDevices: async () => [],
-        spawn: spawnWith(proc),
-        now: () => now,
-        sleep: async (delay) => {
-          now += delay;
-        },
-      },
+    const launch = await boot(
+      { port: 5554 },
+      { execText: runExec, spawn: spawnWith(proc), ...fakeClock() },
     );
     expect(launch.serial).toBe("emulator-5554");
     expect(launch.ownsProcess).toBe(true);
@@ -590,24 +490,10 @@ describe("emulator lifecycle", () => {
       return result("", { status: null, error: new Error("timed out") });
     }) as typeof execText;
     const { proc, killSignals } = fakeProcess();
-    let now = 0;
     await expect(
-      startEmulator(
-        {
-          avd: "Pixel_8",
-          emulatorPath: "/sdk/emulator",
-          port: 5554,
-          bootTimeoutMs: 3_000,
-        },
-        {
-          execText: runExec,
-          listAllDevices: async () => [],
-          spawn: spawnWith(proc),
-          now: () => now,
-          sleep: async (delay) => {
-            now += delay;
-          },
-        },
+      boot(
+        { port: 5554, bootTimeoutMs: 3_000 },
+        { execText: runExec, spawn: spawnWith(proc), ...fakeClock() },
       ),
     ).rejects.toThrow(
       'Timed out waiting for emulator-5554 to report AVD "Pixel_8": it booted, but its AVD name could not be read.',
@@ -665,14 +551,9 @@ describe("emulator lifecycle", () => {
     }) as typeof execText;
     const { proc, killSignals } = fakeProcess();
     const controller = new AbortController();
-    const launching = startEmulator(
-      { avd: "Pixel_8", emulatorPath: "/sdk/emulator", signal: controller.signal },
-      {
-        execText: runExec,
-        listAllDevices: async () => [],
-        spawn: spawnWith(proc),
-        sleep: () => new Promise((resolve) => setTimeout(resolve, 5)),
-      },
+    const launching = boot(
+      { signal: controller.signal },
+      { execText: runExec, spawn: spawnWith(proc), sleep: () => new Promise((resolve) => setTimeout(resolve, 5)) },
     );
     await new Promise((resolve) => setTimeout(resolve, 20));
     controller.abort(new Error("serve-emu stopping"));
@@ -682,26 +563,11 @@ describe("emulator lifecycle", () => {
   });
 
   test("escalates to SIGKILL when the emulator ignores SIGTERM", async () => {
-    const runExec = (async (command, args) => {
-      if (command === "/sdk/emulator") return result("Pixel_8\n");
-      const adbCommand = args.slice(2).join(" ");
-      if (adbCommand === "get-state") return result("device\n");
-      if (adbCommand === "shell getprop sys.boot_completed") return result("1\n");
-      if (adbCommand === "emu avd name") return result("Pixel_8\nOK\n");
-      return result("");
-    }) as typeof execText;
     const { proc, killSignals } = fakeProcess({ exitOn: ["SIGKILL"] });
     const pauses: number[] = [];
-    const launch = await startEmulator(
-      { avd: "Pixel_8", emulatorPath: "/sdk/emulator" },
-      {
-        execText: runExec,
-        listAllDevices: async () => [],
-        spawn: spawnWith(proc),
-        sleep: async (delay) => {
-          pauses.push(delay);
-        },
-      },
+    const launch = await boot(
+      {},
+      { spawn: spawnWith(proc), sleep: async (delay) => { pauses.push(delay); } },
     );
     await launch.stop();
     expect(killSignals).toEqual(["SIGTERM", "SIGKILL"]);
@@ -711,13 +577,9 @@ describe("emulator lifecycle", () => {
   test("does not emu kill a launched emulator that already exited", async () => {
     const adbCalls: string[] = [];
     const { proc, killSignals, exit } = fakeProcess();
-    const launch = await startEmulator(
-      { avd: "Pixel_8", emulatorPath: "/sdk/emulator", port: 5556 },
-      {
-        execText: bootedExec(adbCalls),
-        listAllDevices: async () => [],
-        spawn: spawnWith(proc),
-      },
+    const launch = await boot(
+      { port: 5556 },
+      { execText: bootedExec(adbCalls), spawn: spawnWith(proc) },
     );
     // The user closed it; another AVD may own emulator-5556 by now.
     exit(0);
@@ -729,11 +591,9 @@ describe("emulator lifecycle", () => {
   test("cancels the grace-period timer once the emulator exits", async () => {
     const { proc, killSignals } = fakeProcess();
     const waits: Array<{ delay: number; signal?: AbortSignal }> = [];
-    const launch = await startEmulator(
-      { avd: "Pixel_8", emulatorPath: "/sdk/emulator" },
+    const launch = await boot(
+      {},
       {
-        execText: bootedExec(),
-        listAllDevices: async () => [],
         spawn: spawnWith(proc),
         // Like a real timer, it settles only when the delay ends or is aborted.
         sleep: (delay, _value, options) => {
@@ -832,8 +692,7 @@ describe("emulator cameras", () => {
     for (const fail of [false, true]) {
       const paths: string[] = [];
       const fake = fakeProcess();
-      const launch = startEmulator({ avd: "Pixel_8", emulatorPath: "/sdk/emulator", port: 5554, cameraBack: "uploaded", cameraFront: "uploaded" }, {
-        execText: bootedExec(), listAllDevices: async () => [],
+      const launch = boot({ port: 5554, cameraBack: "uploaded", cameraFront: "uploaded" }, {
         spawn: ((command: string, args: string[], opts: unknown) => {
           for (const flag of ["-camera-back", "-camera-front"]) {
             const mode = args[args.indexOf(flag) + 1]!;
@@ -894,20 +753,9 @@ describe("emulator cameras", () => {
   test("boots with camera arguments after checking the requested webcam", async () => {
     const { runExec, emulatorCalls } = cameraExec();
     const spawnCalls: unknown[][] = [];
-    await startEmulator(
-      {
-        avd: "Pixel_8",
-        emulatorPath: "/sdk/emulator",
-        port: 5554,
-        gpu: "host",
-        cameraBack: "webcam1",
-        cameraFront: "emulated",
-      },
-      {
-        execText: runExec,
-        listAllDevices: async () => [],
-        spawn: spawnWith(fakeProcess().proc, spawnCalls),
-      },
+    await boot(
+      { port: 5554, gpu: "host", cameraBack: "webcam1", cameraFront: "emulated" },
+      { execText: runExec, spawn: spawnWith(fakeProcess().proc, spawnCalls) },
     );
     expect(emulatorCalls).toEqual([["-list-avds"], ["-webcam-list"]]);
     expect(spawnCalls[0]?.[1]).toEqual([
@@ -927,19 +775,9 @@ describe("emulator cameras", () => {
     const { path } = cameraFile();
     const { runExec, emulatorCalls } = cameraExec();
     const spawnCalls: unknown[][] = [];
-    await startEmulator(
-      {
-        avd: "Pixel_8",
-        emulatorPath: "/sdk/emulator",
-        port: 5554,
-        cameraBack: `imagefile:${path}`,
-        cameraFront: "none",
-      },
-      {
-        execText: runExec,
-        listAllDevices: async () => [],
-        spawn: spawnWith(fakeProcess().proc, spawnCalls),
-      },
+    await boot(
+      { port: 5554, cameraBack: `imagefile:${path}`, cameraFront: "none" },
+      { execText: runExec, spawn: spawnWith(fakeProcess().proc, spawnCalls) },
     );
     expect(emulatorCalls).toEqual([["-list-avds"]]);
     expect(spawnCalls[0]?.[1]).toEqual([
@@ -959,9 +797,9 @@ describe("emulator cameras", () => {
       for (const direction of ["cameraBack", "cameraFront"] as const) {
         const { runExec, emulatorCalls } = cameraExec();
         const spawnCalls: unknown[][] = [];
-        await startEmulator(
-          { avd: "Pixel_8", emulatorPath: "/sdk/emulator", port: 5554, [direction]: `${mode}:${relative(process.cwd(), path)}` },
-          { execText: runExec, listAllDevices: async () => [], spawn: spawnWith(fakeProcess().proc, spawnCalls) },
+        await boot(
+          { port: 5554, [direction]: `${mode}:${relative(process.cwd(), path)}` },
+          { execText: runExec, spawn: spawnWith(fakeProcess().proc, spawnCalls) },
         );
         expect(emulatorCalls).toEqual([["-list-avds"]]);
         expect(spawnCalls[0]?.[1]).toEqual([
@@ -1017,12 +855,7 @@ describe("emulator cameras", () => {
       ],
     ] as const;
     for (const [camera, message] of cases) {
-      await expect(
-        startEmulator(
-          { avd: "Pixel_8", emulatorPath: "/sdk/emulator", ...camera },
-          { execText: runExec, spawn: refuseSpawn },
-        ),
-      ).rejects.toThrow(message);
+      await expect(boot(camera, { execText: runExec, spawn: refuseSpawn })).rejects.toThrow(message);
     }
   });
 
@@ -1030,13 +863,8 @@ describe("emulator cameras", () => {
     const running = async () => [{ serial: "emulator-5554", state: "device" }];
     const empty = cameraExec("List of web cameras connected to the computer:\n");
     await expect(
-      startEmulator(
-        {
-          avd: "Pixel_8",
-          emulatorPath: "/sdk/emulator",
-          restartAvd: true,
-          cameraBack: "webcam0",
-        },
+      boot(
+        { restartAvd: true, cameraBack: "webcam0" },
         { execText: empty.runExec, listAllDevices: running, spawn: refuseSpawn },
       ),
     ).rejects.toThrow('Unknown webcam "webcam0". Available webcams: (none)');
@@ -1044,13 +872,8 @@ describe("emulator cameras", () => {
 
     const two = cameraExec();
     await expect(
-      startEmulator(
-        {
-          avd: "Pixel_8",
-          emulatorPath: "/sdk/emulator",
-          cameraBack: "webcam0",
-          cameraFront: "webcam2",
-        },
+      boot(
+        { cameraBack: "webcam0", cameraFront: "webcam2" },
         { execText: two.runExec, listAllDevices: running, spawn: refuseSpawn },
       ),
     ).rejects.toThrow(
@@ -1062,13 +885,11 @@ describe("emulator cameras", () => {
   test("requires a restart to change the camera of a running AVD", async () => {
     const attach = cameraExec();
     await expect(
-      startEmulator(
-        { avd: "Pixel_8", emulatorPath: "/sdk/emulator", cameraBack: "webcam0" },
+      boot(
+        { cameraBack: "webcam0" },
         {
           execText: attach.runExec,
-          listAllDevices: async () => [
-            { serial: "emulator-5554", state: "device" },
-          ],
+          listAllDevices: async () => [{ serial: "emulator-5554", state: "device" }],
           spawn: refuseSpawn,
         },
       ),
@@ -1080,14 +901,8 @@ describe("emulator cameras", () => {
     const restart = cameraExec();
     let deviceReads = 0;
     const spawnCalls: unknown[][] = [];
-    const launch = await startEmulator(
-      {
-        avd: "Pixel_8",
-        emulatorPath: "/sdk/emulator",
-        port: 5556,
-        restartAvd: true,
-        cameraBack: "webcam0",
-      },
+    const launch = await boot(
+      { port: 5556, restartAvd: true, cameraBack: "webcam0" },
       {
         execText: restart.runExec,
         listAllDevices: async () => {
