@@ -93,37 +93,24 @@ const sessionSnapshot: SessionSnapshot = {
 describe("complete API success contracts", () => {
   test("parses discovery and device mutation payloads", () => {
     expectRoundTrip(parseApiInfoResponse, {
-      serial: "emulator-5554",
-      device: "Pixel 8",
-      codec: "h264",
-      size: { width: 1080, height: 1920 },
-      status: "streaming",
-      clients: 2,
+      serial: "emulator-5554", device: "Pixel 8", codec: "h264",
+      size: { width: 1080, height: 1920 }, status: "streaming", clients: 2,
     });
     expectRoundTrip(parseDeviceListResponse, {
-      ok: true,
-      currentSerial: "emulator-5554",
+      ok: true, currentSerial: "emulator-5554",
       devices: [
         { serial: "emulator-5554", state: "device", current: true },
         { serial: "offline-device", state: "offline", current: false },
       ],
     });
     expectRoundTrip(parseDeviceSelectionResponse, {
-      ok: true,
-      serial: "emulator-5554",
-      generation: 2,
-      device: "Pixel 8",
+      ok: true, serial: "emulator-5554", generation: 2, device: "Pixel 8",
     });
     expectRoundTrip(parseAvdStartResponse, {
-      ok: true,
-      serial: "emulator-5556",
-      avd: "Pixel_9",
-      device: "Pixel 9",
+      ok: true, serial: "emulator-5556", avd: "Pixel_9", device: "Pixel 9",
     });
     expectRoundTrip(parseAvdStartResponse, {
-      ok: true,
-      serial: "emulator-5556",
-      avd: "Pixel_9",
+      ok: true, serial: "emulator-5556", avd: "Pixel_9",
     });
     expectRoundTrip(parseAvdStopResponse, { ok: true, serial: "emulator-5556" });
   });
@@ -138,19 +125,15 @@ describe("complete API success contracts", () => {
       orientation: { mode: "unknown", rotation: null, orientation: "unknown", raw: "" },
     });
     expectRoundTrip(parseNightModeResponse, {
-      ok: true,
-      nightMode: { mode: "dark", raw: "yes" },
+      ok: true, nightMode: { mode: "dark", raw: "yes" },
     });
     expectRoundTrip(parseFontScaleResponse, {
-      ok: true,
-      fontScale: { scale: 1.15, raw: "1.15" },
+      ok: true, fontScale: { scale: 1.15, raw: "1.15" },
     });
     expectRoundTrip(parseNetworkResponse, {
       ok: true,
       network: {
-        enabled: null,
-        wifi: "enabled",
-        mobileData: "unknown",
+        enabled: null, wifi: "enabled", mobileData: "unknown",
         raw: { wifi: "1", mobileData: "null" },
       },
     });
@@ -160,36 +143,23 @@ describe("complete API success contracts", () => {
     expectRoundTrip(parseForegroundResponse, {
       ok: true,
       app: {
-        packageName: "com.example",
-        activity: "com.example.MainActivity",
-        pid: 1234,
-        label: "Example",
-        versionName: "1.2.3",
-        versionCode: "42",
+        packageName: "com.example", activity: "com.example.MainActivity",
+        pid: 1234, label: "Example", versionName: "1.2.3", versionCode: "42",
         debuggable: false,
       },
     });
     expectRoundTrip(parseForegroundResponse, {
       ok: true,
       app: {
-        packageName: null,
-        activity: null,
-        pid: null,
-        label: null,
-        versionName: null,
-        versionCode: null,
-        debuggable: null,
+        packageName: null, activity: null, pid: null, label: null,
+        versionName: null, versionCode: null, debuggable: null,
       },
     });
     expectRoundTrip(parseAccessibilitySnapshot, {
-      ok: true,
-      capturedAt: timestamp,
-      nodes: [accessibilityNode],
+      ok: true, capturedAt: timestamp, nodes: [accessibilityNode],
     });
     expectRoundTrip(parseAccessibilityTapResponse, {
-      ok: true,
-      capturedAt: timestamp,
-      node: accessibilityNode,
+      ok: true, capturedAt: timestamp, node: accessibilityNode,
     });
   });
 
@@ -246,35 +216,20 @@ describe("complete API success contracts", () => {
       mimeType: "image/png",
       data: "iVBORw==",
     });
-    expectRoundTrip(
-      (value) => parseLogcatEvent("ready", value),
-      { serial: "emulator-5554", package: null, search: null, batchIntervalMs: 100 },
-    );
-    expectRoundTrip(
-      (value) => parseLogcatEvent("logs", value),
-      {
-        lines: [{ line: "I/Test: hello", at: timestamp }],
-        dropped: 0,
-        totalDropped: 3,
-        sourceDropped: 1,
-      },
-    );
-    expectRoundTrip(
-      (value) => parseLogcatEvent("error", value),
-      { error: "denied", at: timestamp },
-    );
-    expectRoundTrip(
-      (value) => parseLogcatEvent("close", value),
-      { reason: "device session ended" },
-    );
-    expectRoundTrip(
-      (value) => parseLogcatEvent("close", value),
-      { code: null, signal: "SIGTERM" },
-    );
-    expectRoundTrip(
-      (value) => parseLogcatEvent("close", value),
-      { code: 0, signal: null },
-    );
+    expectRoundTrip((value) => parseLogcatEvent("ready", value),
+      { serial: "emulator-5554", package: null, search: null, batchIntervalMs: 100 });
+    expectRoundTrip((value) => parseLogcatEvent("logs", value), {
+      lines: [{ line: "I/Test: hello", at: timestamp }],
+      dropped: 0, totalDropped: 3, sourceDropped: 1,
+    });
+    expectRoundTrip((value) => parseLogcatEvent("error", value),
+      { error: "denied", at: timestamp });
+    expectRoundTrip((value) => parseLogcatEvent("close", value),
+      { reason: "device session ended" });
+    expectRoundTrip((value) => parseLogcatEvent("close", value),
+      { code: null, signal: "SIGTERM" });
+    expectRoundTrip((value) => parseLogcatEvent("close", value),
+      { code: 0, signal: null });
     expectRejects(() => parseLogcatEventJson("logs", "not-json"), "valid JSON");
   });
 });
