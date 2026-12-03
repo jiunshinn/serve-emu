@@ -41,7 +41,7 @@ import {
 
 /** Asserts that a parser accepts `value` and returns it unchanged. */
 function expectRoundTrip<T>(parse: (value: unknown) => T, value: unknown): void {
-  expect(parse(value)).toEqual(value);
+  expect(parse(value)).toEqual(value as T);
 }
 
 /** Asserts that running `parse` throws with `message`. */
