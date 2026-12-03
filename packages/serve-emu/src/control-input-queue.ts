@@ -224,7 +224,6 @@ type CompletionWaiter = {
 type QueueEntry = {
   steps: ControlStep[];
   bytes: number;
-  gesture: Gesture | null;
   moveKey: string | null;
   coalesceKey: string | null;
   waiters: CompletionWaiter[];
@@ -311,7 +310,6 @@ export class ControlInputQueue {
       if (previous) previous.status = "coalesced";
       tail.steps = compiled.steps;
       tail.bytes = compiled.bytes;
-      tail.gesture = compiled.gesture;
       tail.waiters.push(waiter.waiter);
       return { gesture: compiled.gesture, completion: waiter.promise };
     }
@@ -322,7 +320,6 @@ export class ControlInputQueue {
     this.#pending.push({
       steps: compiled.steps,
       bytes: compiled.bytes,
-      gesture: compiled.gesture,
       moveKey,
       coalesceKey: null,
       waiters: [waiter.waiter],
@@ -378,7 +375,6 @@ export class ControlInputQueue {
       this.#priority.push({
         steps: [{ delayMs: 0, packet: Buffer.from(packet) }],
         bytes,
-        gesture: null,
         moveKey: null,
         coalesceKey,
         waiters: [waiter.waiter],
@@ -405,7 +401,6 @@ export class ControlInputQueue {
     this.#pending.push({
       steps: [{ delayMs: 0, packet: Buffer.from(packet) }],
       bytes,
-      gesture: null,
       moveKey: null,
       coalesceKey,
       waiters: [waiter.waiter],

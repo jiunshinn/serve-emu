@@ -11,74 +11,23 @@ describe("H.264 access-unit helpers", () => {
     );
   });
 
-  test("detects SPS and IDR NAL units with mixed Annex-B start codes", () => {
-    const accessUnit = Uint8Array.of(
-      0,
-      0,
-      0,
-      1,
-      0x67,
-      0x64,
-      0,
-      0x29,
-      0,
-      0,
-      1,
-      0x68,
-      0xaa,
-      0,
-      0,
-      1,
-      0x65,
-      0xbb,
-    );
-
-    const result = scanAU(accessUnit);
-
-    expect(result.isKey).toBe(true);
-    expect(result.spsBytes).not.toBeNull();
-    expect(Array.from(result.spsBytes!.subarray(0, 4))).toEqual([
-      0x67,
-      0x64,
-      0,
-      0x29,
-    ]);
-  });
-
-  test("keeps the first SPS and distinguishes non-IDR access units", () => {
-    const accessUnit = Uint8Array.of(
-      9,
-      0,
-      0,
-      1,
-      0x67,
-      0x42,
-      0,
-      0x1e,
-      0,
-      0,
-      0,
-      1,
-      0x67,
-      0x64,
-      0,
-      0x29,
-      0,
-      0,
-      1,
-      0x41,
-      1,
-    );
-
-    const result = scanAU(accessUnit);
-
-    expect(result.isKey).toBe(false);
-    expect(Array.from(result.spsBytes!.subarray(0, 4))).toEqual([
-      0x67,
-      0x42,
-      0,
-      0x1e,
-    ]);
+  test.each<[string, number[], boolean, number[]]>([
+    [
+      "SPS and IDR NAL units with mixed Annex-B start codes",
+      [0, 0, 0, 1, 0x67, 0x64, 0, 0x29, 0, 0, 1, 0x68, 0xaa, 0, 0, 1, 0x65, 0xbb],
+      true,
+      [0x67, 0x64, 0, 0x29],
+    ],
+    [
+      "the first SPS of non-IDR access units",
+      [9, 0, 0, 1, 0x67, 0x42, 0, 0x1e, 0, 0, 0, 1, 0x67, 0x64, 0, 0x29, 0, 0, 1, 0x41, 1],
+      false,
+      [0x67, 0x42, 0, 0x1e],
+    ],
+  ])("detects %s", (_, bytes, isKey, sps) => {
+    const result = scanAU(Uint8Array.of(...bytes));
+    expect(result.isKey).toBe(isKey);
+    expect(Array.from(result.spsBytes!.subarray(0, 4))).toEqual(sps);
   });
 
   test("returns an empty result for padding, short, and truncated start codes", () => {
