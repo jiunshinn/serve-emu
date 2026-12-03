@@ -169,6 +169,9 @@ export function unprojectLocation(point: WorldPoint, zoom: number): LocationPoin
   };
 }
 
+const DEG_TO_RAD = Math.PI / 180;
+const INV_4PI = 1 / (4 * Math.PI);
+
 function segmentFor(
   xs: Float64Array,
   ys: Float64Array,
@@ -288,21 +291,57 @@ function projectRoutePoints(
   let minimumX = Number.POSITIVE_INFINITY;
   let maximumX = Number.NEGATIVE_INFINITY;
 
-  for (let sourceIndex = 0; sourceIndex < len; sourceIndex += 1) {
-    const projected = project(sourcePoints[sourceIndex]!, zoom);
-    if (!Number.isFinite(projected.x) || !Number.isFinite(projected.y)) {
-      throw new Error(`route projection returned a non-finite coordinate at index ${sourceIndex}`);
+  if (project === projectLocation) {
+    const invSize = 1 / size;
+    const inv360Size = size / 360;
+    for (let sourceIndex = 0; sourceIndex < len; sourceIndex += 1) {
+      const loc = sourcePoints[sourceIndex]!;
+      const rawLat = loc.latitude;
+      const rawLon = loc.longitude;
+      if (!Number.isFinite(rawLat)) throw new Error("latitude must be finite");
+      if (!Number.isFinite(rawLon)) throw new Error("longitude must be finite");
+      const lon =
+        rawLon >= -180 && rawLon < 180
+          ? rawLon
+          : ((((rawLon + 180) % 360) + 360) % 360) - 180;
+      const lat =
+        rawLat < -WEB_MERCATOR_MAX_LATITUDE
+          ? -WEB_MERCATOR_MAX_LATITUDE
+          : rawLat > WEB_MERCATOR_MAX_LATITUDE
+            ? WEB_MERCATOR_MAX_LATITUDE
+            : rawLat;
+      const sinLat = Math.sin(lat * DEG_TO_RAD);
+      const projX = (lon + 180) * inv360Size;
+      const projY = (0.5 - Math.log((1 + sinLat) / (1 - sinLat)) * INV_4PI) * size;
+      const x = !hasPrevious
+        ? projX
+        : projX + Math.round((previousX - projX) * invSize) * size;
+      xs[sourceIndex] = x;
+      ys[sourceIndex] = projY;
+      previousX = x;
+      hasPrevious = true;
+      if (x < minimumX) minimumX = x;
+      if (x > maximumX) maximumX = x;
     }
+  } else {
+    for (let sourceIndex = 0; sourceIndex < len; sourceIndex += 1) {
+      const projected = project(sourcePoints[sourceIndex]!, zoom);
+      if (!Number.isFinite(projected.x) || !Number.isFinite(projected.y)) {
+        throw new Error(`route projection returned a non-finite coordinate at index ${sourceIndex}`);
+      }
 
-    // Use the nearest copy of the wrapped world to the previous waypoint. A route
-    // from +179° to -179° therefore crosses two degrees, not the whole map.
-    const x = !hasPrevious ? projected.x : nearestWrappedWorldX(projected.x, previousX, size);
-    xs[sourceIndex] = x;
-    ys[sourceIndex] = projected.y;
-    previousX = x;
-    hasPrevious = true;
-    if (x < minimumX) minimumX = x;
-    if (x > maximumX) maximumX = x;
+      // Use the nearest copy of the wrapped world to the previous waypoint. A route
+      // from +179° to -179° therefore crosses two degrees, not the whole map.
+      const x = !hasPrevious
+        ? projected.x
+        : nearestWrappedWorldX(projected.x, previousX, size);
+      xs[sourceIndex] = x;
+      ys[sourceIndex] = projected.y;
+      previousX = x;
+      hasPrevious = true;
+      if (x < minimumX) minimumX = x;
+      if (x > maximumX) maximumX = x;
+    }
   }
 
   return {
