@@ -106,7 +106,6 @@ const findPids = (pattern: RegExp) =>
 /** One device's endpoints; with --single-server every device shares one proc. */
 type Server = {
   serial: string;
-  port: number;
   /** Base URL for /health, /api, and /ws: `/d/<serial>` with --single-server. */
   base: string;
   proc: ReturnType<typeof Bun.spawn>;
@@ -125,7 +124,6 @@ async function startServer(devices: string[], port: number): Promise<void> {
   );
   const started = devices.map((serial) => ({
     serial,
-    port,
     base: singleServer ? `${origin}/d/${encodeURIComponent(serial)}` : origin,
     proc,
   }));
@@ -219,13 +217,14 @@ async function runStep(servers: Server[], clientsPerServer: number) {
   const adbPids = findPids(process.platform === "darwin" ? /(?:^|\/)adb .*fork-server/ : /^adb .*fork-server/);
   const emuPids = findPids(/qemu-system/);
   const ticks = (pids: number[]) => pids.reduce((sum, pid) => sum + cpuTicks(pid), 0);
-  const before = {
+  const snapshot = async (bench?: ReturnType<typeof process.cpuUsage>) => ({
     servers: trees.map(ticks),
     adb: ticks(adbPids),
     emulators: ticks(emuPids),
-    bench: process.cpuUsage(),
+    bench: bench ? process.cpuUsage(bench) : process.cpuUsage(),
     health: await Promise.all(servers.map(health)),
-  };
+  });
+  const before = await snapshot();
   const rssSamples: number[][] = servers.map(() => []);
   for (const g of groups) g.window.counting = true;
   const started = performance.now();
@@ -242,13 +241,7 @@ async function runStep(servers: Server[], clientsPerServer: number) {
   for (const g of groups) g.window.counting = false;
   const elapsedS = (performance.now() - started) / 1000;
   refreshProcesses();
-  const after = {
-    servers: trees.map(ticks),
-    adb: ticks(adbPids),
-    emulators: ticks(emuPids),
-    bench: process.cpuUsage(before.bench),
-    health: await Promise.all(servers.map(health)),
-  };
+  const after = await snapshot(before.bench);
   const closedDuringRun = groups.map((g) => g.stats.filter((s) => s.closed).length);
   for (const g of groups) g.close();
   await Promise.all(motion);

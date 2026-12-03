@@ -8,6 +8,25 @@ async function streaming(page: Page) {
   );
 }
 
+const otherSerial = (serial: string) =>
+  serial === "device-a" ? "device-b" : "device-a";
+
+const getSerial = async (request: import("@playwright/test").APIRequestContext) =>
+  (await (await request.get("/health")).json()).serial;
+
+async function open(page: Page) {
+  await page.goto("/");
+  await streaming(page);
+}
+
+async function switchDevice(page: Page, target: string) {
+  await page
+    .locator(".device-row")
+    .filter({ has: page.locator(".device-name", { hasText: target }) })
+    .locator(".device-row-main")
+    .click();
+}
+
 const runtimeErrors: string[] = [];
 test.beforeEach(async ({ context }) => {
   runtimeErrors.length = 0;
@@ -24,15 +43,14 @@ test.afterEach(() => expect(runtimeErrors).toEqual([]));
 
 test.beforeEach(async ({ request }) => {
   await request.post("/__test/control", { data: { clear: true } });
-  const health = await (await request.get("/health")).json();
-  const serial = health.serial === "device-a" ? "device-b" : "device-a";
+  const serial = otherSerial(await getSerial(request));
   expect(
     (await request.post("/api/devices/select", { data: { serial } })).ok(),
   ).toBe(true);
 });
 
 test("opening the grid leaves devices already at the tile preset alone", async ({ page, request }) => {
-  const serial = (await (await request.get("/health")).json()).serial;
+  const serial = await getSerial(request);
   const response = await request.post("/api/stream-quality", {
     data: { maxSize: 480, maxFps: 15, bitRate: 1_000_000 },
   });
@@ -125,9 +143,9 @@ async function decodedKeyframes(request: import("@playwright/test").APIRequestCo
 }
 
 async function encoderStats(request: import("@playwright/test").APIRequestContext) {
-  const health = await (await request.get("/health")).json();
+  const serial = await getSerial(request);
   const all = await (await request.get("/__test/encoder")).json();
-  return all[health.serial] as {
+  return all[serial] as {
     sessions: number;
     configs: number;
     keyframes: number;
@@ -141,8 +159,7 @@ test("built worker decodes delta frames and presents pixels after refresh", asyn
 }) => {
   // The GOP's IDR is red and the color only turns green in later P frames,
   // so seeing green proves delta frames decode, not just key frames.
-  await page.goto("/");
-  await streaming(page);
+  await open(page);
   await expect.poll(async () => isGreen(await centerColor(page)), { timeout: 10_000 }).toBe(true);
   await expect.poll(async () => isRed(await centerColor(page)), { timeout: 10_000 }).toBe(true);
   await page.reload();
@@ -161,8 +178,7 @@ test("a late-joining tab renders from the server's cached SPS/PPS", async ({
   await request.post("/__test/control", {
     data: { encoder: { answerResets: false, keyframeIntervalFrames: 20 } },
   });
-  await page.goto("/");
-  await streaming(page);
+  await open(page);
   const configsBefore = (await encoderStats(request)).configs;
   const resetsBefore = (await (await request.get("/health")).json()).videoResetRequests;
   const late = await context.newPage();
@@ -183,13 +199,8 @@ test("another tab's device switch refreshes both device lists", async ({
   await other.goto("/");
   await streaming(page);
   await streaming(other);
-  const health = await (await request.get("/health")).json();
-  const target = health.serial === "device-a" ? "device-b" : "device-a";
-  await other
-    .locator(".device-row")
-    .filter({ has: other.locator(".device-name", { hasText: target }) })
-    .locator(".device-row-main")
-    .click();
+  const target = otherSerial(await getSerial(request));
+  await switchDevice(other, target);
   await streaming(other);
   await streaming(page);
   for (const tab of [page, other]) {
@@ -245,8 +256,7 @@ test("server input failures survive the worker-to-React boundary", async ({
   page,
   request,
 }) => {
-  await page.goto("/");
-  await streaming(page);
+  await open(page);
   await request.post("/__test/control", { data: { reject: true } });
   await page.getByRole("button", { name: "Home", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText(
@@ -333,8 +343,7 @@ test("structured API errors render as text and keep the stream mounted", async (
       }),
     }),
   );
-  await page.goto("/");
-  await streaming(page);
+  await open(page);
   await page.getByRole("button", { name: "Orientation" }).click();
   await expect(page.locator(".orientation-panel .location-status")).toHaveText(
     "API route not found",
@@ -344,8 +353,7 @@ test("structured API errors render as text and keep the stream mounted", async (
 });
 
 test("a device switch keeps open tool sections open", async ({ page, request }) => {
-  await page.goto("/");
-  await streaming(page);
+  await open(page);
   const session = page.getByRole("button", { name: "Session", exact: true });
   const location = page.getByRole("button", { name: "Location", exact: true });
   await session.click();
@@ -353,13 +361,8 @@ test("a device switch keeps open tool sections open", async ({ page, request }) 
   await expect(session).toHaveAttribute("aria-expanded", "true");
   await expect(location).toHaveAttribute("aria-expanded", "true");
 
-  const health = await (await request.get("/health")).json();
-  const target = health.serial === "device-a" ? "device-b" : "device-a";
-  await page
-    .locator(".device-row")
-    .filter({ has: page.locator(".device-name", { hasText: target }) })
-    .locator(".device-row-main")
-    .click();
+  const target = otherSerial(await getSerial(request));
+  await switchDevice(page, target);
   await expect(page.locator(".device-row.current")).toContainText(target);
   await streaming(page);
 
@@ -388,8 +391,7 @@ test("a hidden tab stops polling and refreshes as soon as it is visible again", 
     const path = new URL(request.url()).pathname;
     if (path === "/health" || path.startsWith("/api/")) polled.push(path);
   });
-  await page.goto("/");
-  await streaming(page);
+  await open(page);
   // Network loads once when opened; Location and Session poll every second.
   for (const name of ["Network", "Location", "Session"]) {
     await page.getByRole("button", { name, exact: true }).click();
@@ -410,8 +412,7 @@ test("a hidden tab stops polling and refreshes as soon as it is visible again", 
 });
 
 test("a route error keeps its own line and leaves the location status alone", async ({ page, request }) => {
-  await page.goto("/");
-  await streaming(page);
+  await open(page);
   await page.getByRole("button", { name: "Location", exact: true }).click();
   // The fixture has no emulator, so applying the route's first fix fails.
   await request.post("/api/route", {
@@ -431,8 +432,7 @@ test("a route error keeps its own line and leaves the location status alone", as
 });
 
 test("a device switch clears the previous session's route state at once", async ({ page, request }) => {
-  await page.goto("/");
-  await streaming(page);
+  await open(page);
   const locationToggle = page.getByRole("button", { name: "Location", exact: true });
   // Tool panels stay mounted across a switch (#96), so the section is still
   // open afterwards; reopening it only if needed keeps the test independent
@@ -443,8 +443,7 @@ test("a device switch clears the previous session's route state at once", async 
   await openLocation();
   const routeError = page.locator(".route-error");
   const routeLine = page.locator(".route-panel .location-status");
-  const otherDevice = async () =>
-    (await (await request.get("/health")).json()).serial === "device-a" ? "device-b" : "device-a";
+  const otherDevice = async () => otherSerial(await getSerial(request));
   // The fixture has no emulator, so the route's first fix fails.
   const failRoute = async () => {
     await request.post("/api/route", {
@@ -475,11 +474,7 @@ test("a device switch clears the previous session's route state at once", async 
   await failRoute();
   await holdRoutePolls();
   const target = await otherDevice();
-  await page
-    .locator(".device-row")
-    .filter({ has: page.locator(".device-name", { hasText: target }) })
-    .locator(".device-row-main")
-    .click();
+  await switchDevice(page, target);
   await expect(page.locator(".device-row.current")).toContainText(target);
   await openLocation();
   await expect(routeError).toHaveCount(0);
