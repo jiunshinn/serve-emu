@@ -29,6 +29,15 @@ async function flushMicrotasks(): Promise<void> {
   await Promise.resolve();
 }
 
+function makePlayback(
+  applyLocation: ConstructorParameters<typeof RoutePlayback>[0]["applyLocation"],
+  onLocation: ConstructorParameters<typeof RoutePlayback>[0]["onLocation"] = () => {},
+): { clock: ManualClock; playback: RoutePlayback } {
+  const clock = new ManualClock(Date.UTC(2026, 0, 1));
+  const playback = new RoutePlayback({ clock, applyLocation, onLocation });
+  return { clock, playback };
+}
+
 describe("RoutePlayback lifecycle", () => {
   test("applies finite locations and reaches the destination on an antipodal route", async () => {
     const clock = new ManualClock();
@@ -98,13 +107,8 @@ describe("RoutePlayback lifecycle", () => {
   });
 
   test("rejects a concurrent start and owns at most one timer", async () => {
-    const clock = new ManualClock(Date.UTC(2026, 0, 1));
     const applying = deferred<void>();
-    const playback = new RoutePlayback({
-      clock,
-      applyLocation: () => applying.promise,
-      onLocation: () => {},
-    });
+    const { clock, playback } = makePlayback(() => applying.promise);
 
     const first = playback.start(request);
     const second = playback.start(request);
@@ -123,12 +127,7 @@ describe("RoutePlayback lifecycle", () => {
   });
 
   test("stop is reusable while close is terminal", async () => {
-    const clock = new ManualClock(Date.UTC(2026, 0, 1));
-    const playback = new RoutePlayback({
-      clock,
-      applyLocation: () => {},
-      onLocation: () => {},
-    });
+    const { clock, playback } = makePlayback(async () => {});
 
     await playback.start(request);
     expect(clock.activeIntervals).toBe(1);
@@ -185,13 +184,8 @@ describe("RoutePlayback lifecycle", () => {
   });
 
   test("pause and resume during startup defer timer ownership to start", async () => {
-    const clock = new ManualClock(Date.UTC(2026, 0, 1));
     const applying = deferred<void>();
-    const playback = new RoutePlayback({
-      clock,
-      applyLocation: () => applying.promise,
-      onLocation: () => {},
-    });
+    const { clock, playback } = makePlayback(() => applying.promise);
 
     const starting = playback.start(request);
     expect(playback.pause().status).toBe("paused");
@@ -205,12 +199,8 @@ describe("RoutePlayback lifecycle", () => {
   });
 
   test("initial apply failures reject and map to a non-success API status", async () => {
-    const playback = new RoutePlayback({
-      clock: new ManualClock(Date.UTC(2026, 0, 1)),
-      applyLocation: () => {
-        throw new Error("geo fix failed");
-      },
-      onLocation: () => {},
+    const { playback } = makePlayback(() => {
+      throw new Error("geo fix failed");
     });
 
     const response = await startRoutePlaybackResponse(playback, request);
@@ -227,11 +217,7 @@ describe("RoutePlayback lifecycle", () => {
   });
 
   test("successful starts return the running route API response", async () => {
-    const playback = new RoutePlayback({
-      clock: new ManualClock(Date.UTC(2026, 0, 1)),
-      applyLocation: () => {},
-      onLocation: () => {},
-    });
+    const { playback } = makePlayback(async () => {});
 
     const response = await startRoutePlaybackResponse(playback, request);
     expect(response.status).toBe(200);
@@ -256,11 +242,7 @@ describe("RoutePlayback lifecycle", () => {
 
   test("concurrent and disposed starts map to conflict responses", async () => {
     const applying = deferred<void>();
-    const playback = new RoutePlayback({
-      clock: new ManualClock(Date.UTC(2026, 0, 1)),
-      applyLocation: () => applying.promise,
-      onLocation: () => {},
-    });
+    const { playback } = makePlayback(() => applying.promise);
     const first = playback.start(request);
 
     const response = await startRoutePlaybackResponse(playback, request);
@@ -287,12 +269,8 @@ describe("RoutePlayback lifecycle", () => {
 
   test("a stale device session is rethrown before starting a route", async () => {
     let applies = 0;
-    const playback = new RoutePlayback({
-      clock: new ManualClock(Date.UTC(2026, 0, 1)),
-      applyLocation: () => {
-        applies++;
-      },
-      onLocation: () => {},
+    const { playback } = makePlayback(() => {
+      applies++;
     });
     const stale = new SessionChangedError(1, 2);
 

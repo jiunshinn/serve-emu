@@ -104,7 +104,7 @@ function cloneEvent(event: RecordedEvent): RecordedEvent {
   return { ...event };
 }
 
-function abortReason(signal: AbortSignal): Error {
+export function abortReason(signal: AbortSignal): Error {
   return signal.reason instanceof Error
     ? signal.reason
     : new DOMException("session replay cancelled", "AbortError");

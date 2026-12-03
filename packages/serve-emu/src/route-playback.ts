@@ -21,13 +21,6 @@ export class RoutePlaybackConflictError extends Error {
   }
 }
 
-class RoutePlaybackDisposedError extends RoutePlaybackConflictError {
-  constructor(message: string) {
-    super(message);
-    this.name = "RoutePlaybackDisposedError";
-  }
-}
-
 /** A location update failed while starting playback; `cause` is the failure. */
 export class RoutePlaybackApplyError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -400,11 +393,6 @@ export class RoutePlayback {
       return true;
     } catch (err) {
       if (this.#isRunActive(runId) && this.#route === route) {
-        if (err instanceof RoutePlaybackDisposedError) {
-          this.close();
-          if (propagateError) throw err;
-          return false;
-        }
         const message = publicErrorMessage(err);
         this.#status = "error";
         this.#lastError = message;

@@ -2,6 +2,7 @@ import type { Gesture } from "./input.ts";
 import type { GeoFix } from "./location.ts";
 import type { FoldPosture } from "./shared/foldable-contracts.ts";
 import {
+  abortReason,
   SessionReplayConflictError,
   type ReplayHandlers,
 } from "./session-recorder.ts";
@@ -16,12 +17,6 @@ type SessionReplayHandlersOpts = {
   setLocation: (fix: GeoFix, signal: AbortSignal) => Promise<void> | void;
   setPosture?: (posture: FoldPosture, signal: AbortSignal) => Promise<void> | void;
 };
-
-function abortReason(signal: AbortSignal): Error {
-  return signal.reason instanceof Error
-    ? signal.reason
-    : new DOMException("session replay cancelled", "AbortError");
-}
 
 export function createSessionReplayHandlers(
   opts: SessionReplayHandlersOpts,
