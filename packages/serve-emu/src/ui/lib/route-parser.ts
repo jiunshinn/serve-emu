@@ -1,7 +1,6 @@
 import type { RouteWaypoint } from "../../shared/api-contracts";
 import { MAX_ROUTE_FILE_BYTES, MAX_ROUTE_WAYPOINTS } from "../../shared/route-limits";
 
-/** A parsed waypoint, sent as-is in a route playback request. */
 export type RoutePoint = RouteWaypoint;
 
 export type RouteFormat = "gpx" | "kml" | "json";

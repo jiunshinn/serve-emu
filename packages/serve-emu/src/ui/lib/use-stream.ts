@@ -47,7 +47,6 @@ export type Sender = (
 
 type ApiInfo = StreamHealth;
 
-/** postMessage, checked against the worker's command contract. */
 function postCommand(
   worker: Worker,
   command: WorkerCommand<OffscreenCanvas>,

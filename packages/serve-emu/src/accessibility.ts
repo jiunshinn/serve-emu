@@ -308,7 +308,6 @@ export async function getAccessibilitySnapshot(
   };
 }
 
-/** Parse a uiautomator XML dump without requiring a live Android device. */
 export function parseAccessibilityXml(xml: string): AccessibilityNode[] {
   const nodes: AccessibilityNode[] = [];
   const xmlLen = xml.length;

@@ -17,7 +17,6 @@ export class ManualClock {
   nowMs: number;
   /** Every timer handed out, in creation order. */
   readonly timers: ManualTimer[] = [];
-  /** The most intervals that were active at the same time. */
   maxActiveIntervals = 0;
   #cleared: ManualTimer[] = [];
 

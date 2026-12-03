@@ -110,10 +110,7 @@ export type ServerOpts = {
   maxActiveUploads?: number;
   maxQueuedUploads?: number;
   uploadQueueTimeoutMs?: number;
-  /**
-   * Launch settings for emulators started through /api/avds/start, the same
-   * ones the CLI uses for --avd: the emulator binary, `-gpu`, and the window.
-   */
+  /** Launch settings shared with the CLI's --avd options. */
   emulator?: Pick<StartEmulatorOpts, "emulatorPath" | "gpu" | "window" | "hostCapture">;
   initialEmulatorLaunch?: EmulatorLaunch;
   /**
@@ -159,9 +156,7 @@ export type ServerDependencies = {
   listRunningAvds?: typeof listRunningAvds;
   listAvds?: typeof listAvds;
   listWebcams?: typeof listWebcams;
-  /** Device commands used by the API routes (screenshot, settings, apps). */
   deviceService?: DeviceService;
-  /** Host AVD catalog and creation used by the Add emulator dialog. */
   avds?: AvdManager;
   /** Startup and session lines ("scrcpy ready: …"); console.log by default. */
   log?: (line: string) => void;
@@ -225,8 +220,6 @@ export async function startServer(
   const serve = dependencies.serve ?? Bun.serve;
   const log = dependencies.log ?? ((line: string) => console.log(line));
   const listDevices = dependencies.listDevices ?? listAllDevices;
-  // The CLI's emulator settings, for launches through /api/avds/start and
-  // the AVD list (the same binary as --avd).
   const emulatorSettings = opts.emulator ?? {};
   const emulators = createEmulatorRegistry({
     startEmulator: dependencies.startEmulator ?? startEmulator,
@@ -299,7 +292,6 @@ export async function startServer(
   // Every session this server opened, kept after it closes: a closing
   // session's socket can outlive it on the device.
   const ownScrcpySockets = new Set<string>();
-  /** Opens scrcpy and wraps it in a session; scrcpy closes if that fails. */
   const openContext = async (
     serial: string,
     generation: number,
@@ -386,7 +378,6 @@ export async function startServer(
       isStopping: () => stopRequested || closing,
       onTerminated: deviceRecovery.start,
     });
-    // Activation starts a session's video and, for the CLI, its contention probe.
     const activate = (context: DeviceContext) => {
       video.activate(context);
       if (opts.probeDeviceContention) {
@@ -635,7 +626,6 @@ export async function startServer(
     return slot;
   };
 
-  /** The slot streaming `serial`, opening one on first use. */
   const resolveSlot = (serial: string): Promise<DeviceSlot> => {
     if (primary.sessions.current.serial === serial) return Promise.resolve(primary);
     const existing = pinned.get(serial);
@@ -903,7 +893,6 @@ export async function startServer(
   };
 }
 
-/** `req` with `path` as its pathname, keeping body, headers, and signal. */
 function withPathname(req: Request, url: URL, path: string): Request {
   if (url.pathname === path) return req;
   const rewritten = new URL(url);
