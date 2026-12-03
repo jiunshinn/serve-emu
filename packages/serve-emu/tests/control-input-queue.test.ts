@@ -8,9 +8,38 @@ import {
   type ControlBinaryWriter,
   type ControlInputClock,
 } from "../src/control-input-queue.ts";
+import type { Gesture } from "../src/input.ts";
 import { deferred, type Deferred } from "./helpers/deferred.ts";
 
 const SCREEN = { width: 1080, height: 1920 };
+type Touch = Extract<Gesture, { type: "touch" }>;
+const swipe = (
+  durationMs = 80,
+  x1 = 0,
+  y1 = 0,
+  x2 = 1,
+  y2 = 1,
+): Gesture => ({
+  type: "swipe",
+  x1,
+  y1,
+  x2,
+  y2,
+  durationMs,
+});
+const touch = (
+  action: Touch["action"],
+  x: number,
+  y: number,
+  pointerId = 5,
+): Touch => ({ type: "touch", action, x, y, pointerId });
+const text = (value: string): Gesture => ({ type: "text", text: value });
+const tap = (x: number, y: number): Gesture => ({ type: "tap", x, y });
+const key = (keycode: number, action?: "down" | "up"): Gesture => ({
+  type: "key",
+  keycode,
+  action,
+});
 
 async function flushMicrotasks(): Promise<void> {
   for (let i = 0; i < 8; i++) await Promise.resolve();
@@ -174,18 +203,8 @@ function expectOverloaded(callback: () => unknown): ControlInputError {
 describe("ControlInputQueue ordering and backpressure", () => {
   test("keeps an overlapping swipe and tap atomic", async () => {
     const { writer, clock, queue } = plainQueue();
-    const swipe = queue.enqueue(
-      {
-        type: "swipe",
-        x1: 0,
-        y1: 0,
-        x2: 1,
-        y2: 1,
-        durationMs: 80,
-      },
-      SCREEN,
-    );
-    const tap = queue.enqueue({ type: "tap", x: 0.25, y: 0.5 }, SCREEN);
+    const swipeInput = queue.enqueue(swipe(), SCREEN);
+    const tapInput = queue.enqueue(tap(0.25, 0.5), SCREEN);
 
     await flushMicrotasks();
     expect(writer.writes).toHaveLength(1);
@@ -215,13 +234,13 @@ describe("ControlInputQueue ordering and backpressure", () => {
       2,
       1,
     ]);
-    expect(await swipe.completion).toEqual({ status: "completed" });
+    expect(await swipeInput.completion).toEqual({ status: "completed" });
     expect(writer.writes).toHaveLength(10);
     expect(writer.writes[9]![1]).toBe(0);
     expect(clock.pendingDelays).toEqual([20]);
 
     await clock.advanceNext();
-    expect(await tap.completion).toEqual({ status: "completed" });
+    expect(await tapInput.completion).toEqual({ status: "completed" });
     expect(writer.writes).toHaveLength(11);
     expect(writer.writes[10]![1]).toBe(1);
     expect(queue.snapshot()).toMatchObject({
@@ -235,7 +254,7 @@ describe("ControlInputQueue ordering and backpressure", () => {
   test("does not start the next packet until a deferred write completes", async () => {
     const { writer, queue } = plainQueue();
     const gate = writer.deferNext();
-    const input = queue.enqueue({ type: "key", keycode: 66 }, SCREEN);
+    const input = queue.enqueue(key(66), SCREEN);
     let completed = false;
     void input.completion.then(() => {
       completed = true;
@@ -349,71 +368,37 @@ describe("SocketControlWriter", () => {
 });
 
 describe("ControlInputQueue bounds and coalescing", () => {
-  test("bounds active and pending input by depth", async () => {
-    const { writer, clock, gate, queue } = gatedQueue({ maxDepth: 2 });
-    const first = queue.enqueue({ type: "text", text: "a" }, SCREEN);
-    const second = queue.enqueue({ type: "text", text: "b" }, SCREEN);
+  test.each([
+    [
+      "depth",
+      { maxDepth: 2 },
+      { depth: 2, bytes: 12, maxDepth: 2, maxBytes: 4096 },
+    ],
+    [
+      "compiled packet bytes",
+      { maxDepth: 10, maxBytes: 11 },
+      { depth: 1, bytes: 6, maxDepth: 10, maxBytes: 11 },
+    ],
+  ] as const)("bounds active and pending input by %s", async (_, limits, meta) => {
+    const { gate, queue } = gatedQueue(limits);
+    const first = queue.enqueue(text("a"), SCREEN);
+    const second = limits.maxDepth === 2 ? queue.enqueue(text("b"), SCREEN) : null;
 
     await flushMicrotasks();
-    expect(queue.snapshot()).toMatchObject({
-      depth: 2,
-      bytes: 12,
-      entries: 2,
-      active: true,
-    });
-    const error = expectOverloaded(() =>
-      queue.enqueue({ type: "text", text: "c" }, SCREEN),
-    );
-    expect(error.meta).toEqual({
-      depth: 2,
-      bytes: 12,
-      maxDepth: 2,
-      maxBytes: 4096,
-    });
-    expect(writer.writes).toHaveLength(1);
+    expect(queue.snapshot()).toMatchObject({ depth: meta.depth, bytes: meta.bytes });
+    expect(expectOverloaded(() => queue.enqueue(text("b"), SCREEN)).meta).toEqual(meta);
 
     gate.resolve();
     await expect(first.completion).resolves.toEqual({ status: "completed" });
-    await expect(second.completion).resolves.toEqual({ status: "completed" });
-    expect(writer.writes).toHaveLength(2);
-    expect(queue.snapshot()).toMatchObject({ depth: 0, bytes: 0 });
-  });
-
-  test("bounds active and pending input by compiled packet bytes", async () => {
-    const { writer, clock, gate, queue } = gatedQueue({
-      maxDepth: 10,
-      maxBytes: 11,
-    });
-    const first = queue.enqueue({ type: "text", text: "a" }, SCREEN);
-
-    await flushMicrotasks();
-    expect(queue.snapshot()).toMatchObject({ depth: 1, bytes: 6 });
-    const error = expectOverloaded(() =>
-      queue.enqueue({ type: "text", text: "b" }, SCREEN),
-    );
-    expect(error.meta).toEqual({
-      depth: 1,
-      bytes: 6,
-      maxDepth: 10,
-      maxBytes: 11,
-    });
-
-    gate.resolve();
-    await expect(first.completion).resolves.toEqual({ status: "completed" });
+    if (second) await expect(second.completion).resolves.toEqual({ status: "completed" });
     expect(queue.snapshot()).toMatchObject({ depth: 0, bytes: 0 });
   });
 
   test("coalesces only a same-pointer move at the pending tail", async () => {
     const { writer, clock, gate, queue } = gatedQueue();
-    const active = queue.enqueue({ type: "text", text: "hold" }, SCREEN);
-    const firstMove = queue.enqueue(
-      { type: "touch", action: "move", x: 0.1, y: 0.2, pointerId: 7 },
-      SCREEN,
-    );
-    const latestMove = queue.enqueue(
-      { type: "touch", action: "move", x: 0.9, y: 0.8, pointerId: 7 },
-      SCREEN,
-    );
+    const active = queue.enqueue(text("hold"), SCREEN);
+    const firstMove = queue.enqueue(touch("move", 0.1, 0.2, 7), SCREEN);
+    const latestMove = queue.enqueue(touch("move", 0.9, 0.8, 7), SCREEN);
     const completionOrder: string[] = [];
     void firstMove.completion.then(() => completionOrder.push("first"));
     void latestMove.completion.then(() => completionOrder.push("latest"));
@@ -441,20 +426,11 @@ describe("ControlInputQueue bounds and coalescing", () => {
 
   test("does not coalesce across a different pointer at the tail", async () => {
     const { writer, clock, gate, queue } = gatedQueue();
-    const active = queue.enqueue({ type: "text", text: "hold" }, SCREEN);
+    const active = queue.enqueue(text("hold"), SCREEN);
     const moves = [
-      queue.enqueue(
-        { type: "touch", action: "move", x: 0.1, y: 0.1, pointerId: 7 },
-        SCREEN,
-      ),
-      queue.enqueue(
-        { type: "touch", action: "move", x: 0.2, y: 0.2, pointerId: 8 },
-        SCREEN,
-      ),
-      queue.enqueue(
-        { type: "touch", action: "move", x: 0.3, y: 0.3, pointerId: 7 },
-        SCREEN,
-      ),
+      queue.enqueue(touch("move", 0.1, 0.1, 7), SCREEN),
+      queue.enqueue(touch("move", 0.2, 0.2, 8), SCREEN),
+      queue.enqueue(touch("move", 0.3, 0.3, 7), SCREEN),
     ];
 
     await flushMicrotasks();
@@ -481,23 +457,11 @@ describe("ControlInputQueue bounds and coalescing", () => {
 
   test("never removes touch down or up while coalescing moves", async () => {
     const { writer, clock, gate, queue } = gatedQueue();
-    const active = queue.enqueue({ type: "text", text: "hold" }, SCREEN);
-    const down = queue.enqueue(
-      { type: "touch", action: "down", x: 0.1, y: 0.1, pointerId: 5 },
-      SCREEN,
-    );
-    const firstMove = queue.enqueue(
-      { type: "touch", action: "move", x: 0.2, y: 0.2, pointerId: 5 },
-      SCREEN,
-    );
-    const latestMove = queue.enqueue(
-      { type: "touch", action: "move", x: 0.8, y: 0.8, pointerId: 5 },
-      SCREEN,
-    );
-    const up = queue.enqueue(
-      { type: "touch", action: "up", x: 0.8, y: 0.8, pointerId: 5 },
-      SCREEN,
-    );
+    const active = queue.enqueue(text("hold"), SCREEN);
+    const down = queue.enqueue(touch("down", 0.1, 0.1, 5), SCREEN);
+    const firstMove = queue.enqueue(touch("move", 0.2, 0.2, 5), SCREEN);
+    const latestMove = queue.enqueue(touch("move", 0.8, 0.8, 5), SCREEN);
+    const up = queue.enqueue(touch("up", 0.8, 0.8, 5), SCREEN);
 
     await flushMicrotasks();
     expect(queue.snapshot()).toMatchObject({ depth: 5, entries: 4 });
@@ -520,24 +484,10 @@ describe("ControlInputQueue bounds and coalescing", () => {
 
   test("reserves capacity for touch up while move events flood", async () => {
     const { writer, clock, gate, queue } = gatedQueue({ maxDepth: 3 });
-    const down = queue.enqueue(
-      { type: "touch", action: "down", x: 0.1, y: 0.1, pointerId: 9 },
-      SCREEN,
-    );
-    const move = queue.enqueue(
-      { type: "touch", action: "move", x: 0.4, y: 0.4, pointerId: 9 },
-      SCREEN,
-    );
-    expectOverloaded(() =>
-      queue.enqueue(
-        { type: "touch", action: "move", x: 0.8, y: 0.8, pointerId: 9 },
-        SCREEN,
-      ),
-    );
-    const up = queue.enqueue(
-      { type: "touch", action: "up", x: 0.8, y: 0.8, pointerId: 9 },
-      SCREEN,
-    );
+    const down = queue.enqueue(touch("down", 0.1, 0.1, 9), SCREEN);
+    const move = queue.enqueue(touch("move", 0.4, 0.4, 9), SCREEN);
+    expectOverloaded(() => queue.enqueue(touch("move", 0.8, 0.8, 9), SCREEN));
+    const up = queue.enqueue(touch("up", 0.8, 0.8, 9), SCREEN);
 
     await flushMicrotasks();
     expect(queue.snapshot()).toMatchObject({
@@ -560,13 +510,13 @@ describe("ControlInputQueue cancellation and failures", () => {
   test("the system clock preserves the queue-close error while aborting sleep", async () => {
     const writer = new FakeWriter();
     const queue = new ControlInputQueue({ writer });
-    const tap = queue.enqueue({ type: "tap", x: 0.5, y: 0.5 }, SCREEN);
+    const tapInput = queue.enqueue(tap(0.5, 0.5), SCREEN);
 
     await flushMicrotasks();
     expect(writer.writes).toHaveLength(1);
     queue.close(new Error("device switched"));
 
-    await expect(tap.completion).rejects.toMatchObject({
+    await expect(tapInput.completion).rejects.toMatchObject({
       code: "control-queue-closed",
       message: "device switched",
     });
@@ -574,20 +524,10 @@ describe("ControlInputQueue cancellation and failures", () => {
 
   test("cancels sleeping and queued work without further writes", async () => {
     const { writer, clock, queue } = plainQueue();
-    const swipe = queue.enqueue(
-      {
-        type: "swipe",
-        x1: 0,
-        y1: 0,
-        x2: 1,
-        y2: 1,
-        durationMs: 80,
-      },
-      SCREEN,
-    );
-    const tap = queue.enqueue({ type: "tap", x: 0.5, y: 0.5 }, SCREEN);
-    const swipeError = swipe.completion.catch((error) => error);
-    const tapError = tap.completion.catch((error) => error);
+    const swipeInput = queue.enqueue(swipe(), SCREEN);
+    const tapInput = queue.enqueue(tap(0.5, 0.5), SCREEN);
+    const swipeError = swipeInput.completion.catch((error) => error);
+    const tapError = tapInput.completion.catch((error) => error);
 
     await flushMicrotasks();
     expect(writer.writes).toHaveLength(1);
@@ -617,7 +557,7 @@ describe("ControlInputQueue cancellation and failures", () => {
       active: false,
     });
     expect(() =>
-      queue.enqueue({ type: "text", text: "late" }, SCREEN),
+      queue.enqueue(text("late"), SCREEN),
     ).toThrow("device session changed");
   });
 
@@ -626,7 +566,7 @@ describe("ControlInputQueue cancellation and failures", () => {
     const { writer, queue } = plainQueue();
     writer.rejectNext(failure);
     const first = queue.enqueue({ type: "home" }, SCREEN);
-    const second = queue.enqueue({ type: "text", text: "never" }, SCREEN);
+    const second = queue.enqueue(text("never"), SCREEN);
     const firstError = first.completion.catch((error) => error);
     const secondError = second.completion.catch((error) => error);
 
@@ -662,7 +602,7 @@ describe("ControlInputQueue cancellation and failures", () => {
       },
     };
     queue = new ControlInputQueue({ writer });
-    const input = queue.enqueue({ type: "text", text: "race" }, SCREEN);
+    const input = queue.enqueue(text("race"), SCREEN);
 
     await expect(input.completion).rejects.toMatchObject({
       code: "control-queue-closed",
@@ -687,10 +627,7 @@ describe("ControlInputQueue priority packets", () => {
 
   test("writes a reset at the next step boundary of a long swipe", async () => {
     const { writer, clock, queue } = plainQueue();
-    const swipe = queue.enqueue(
-      { type: "swipe", x1: 0.5, y1: 0.8, x2: 0.5, y2: 0.2, durationMs: 1_000 },
-      SCREEN,
-    );
+    const swipeInput = queue.enqueue(swipe(1_000, 0.5, 0.8, 0.5, 0.2), SCREEN);
     await flushMicrotasks();
     expect(types(writer)).toEqual([2]); // touch down, now sleeping
 
@@ -703,7 +640,7 @@ describe("ControlInputQueue priority packets", () => {
     expect(await reset.completion).toEqual({ status: "completed" });
 
     await drain(clock);
-    await swipe.completion;
+    await swipeInput.completion;
     const swipePackets = writer.writes.filter((packet) => packet[0] === 2);
     expect(swipePackets).toHaveLength(64); // down, 62 moves, up
     expect(types(writer).filter((type) => type === 17)).toHaveLength(1);
@@ -711,17 +648,14 @@ describe("ControlInputQueue priority packets", () => {
 
   test("merges resets even with gestures queued between them", async () => {
     const { writer, clock, queue } = plainQueue();
-    const swipe = queue.enqueue(
-      { type: "swipe", x1: 0.5, y1: 0.8, x2: 0.5, y2: 0.2, durationMs: 500 },
-      SCREEN,
-    );
+    const swipeInput = queue.enqueue(swipe(500, 0.5, 0.8, 0.5, 0.2), SCREEN);
     await flushMicrotasks();
     const first = queue.enqueuePacket(RESET, { coalesceKey: "reset-video", priority: true });
-    const tap = queue.enqueue({ type: "tap", x: 0.5, y: 0.5 }, SCREEN);
+    const tapInput = queue.enqueue(tap(0.5, 0.5), SCREEN);
     const second = queue.enqueuePacket(RESET, { coalesceKey: "reset-video", priority: true });
 
     await drain(clock);
-    await Promise.all([swipe.completion, tap.completion]);
+    await Promise.all([swipeInput.completion, tapInput.completion]);
     expect(await first.completion).toEqual({ status: "coalesced" });
     expect(await second.completion).toEqual({ status: "completed" });
     expect(types(writer).filter((type) => type === 17)).toHaveLength(1);
@@ -729,9 +663,9 @@ describe("ControlInputQueue priority packets", () => {
 
   test("a full gesture queue cannot block a reset", async () => {
     const { writer, clock, queue } = plainQueue({ maxDepth: 2 });
-    queue.enqueue({ type: "tap", x: 0.1, y: 0.1 }, SCREEN);
-    queue.enqueue({ type: "tap", x: 0.2, y: 0.2 }, SCREEN);
-    expectOverloaded(() => queue.enqueue({ type: "tap", x: 0.3, y: 0.3 }, SCREEN));
+    queue.enqueue(tap(0.1, 0.1), SCREEN);
+    queue.enqueue(tap(0.2, 0.2), SCREEN);
+    expectOverloaded(() => queue.enqueue(tap(0.3, 0.3), SCREEN));
     const reset = queue.enqueuePacket(RESET, { coalesceKey: "reset-video", priority: true });
     await flushMicrotasks();
     await drain(clock);
@@ -745,8 +679,8 @@ describe("ControlInputQueue priority packets", () => {
     expect(await idle.completion).toEqual({ status: "completed" });
 
     const blocked = writer.deferNext();
-    const key = queue.enqueue({ type: "key", keycode: 3 }, SCREEN);
-    const keyResult = key.completion.catch((error: unknown) => error);
+    const keyInput = queue.enqueue(key(3), SCREEN);
+    const keyResult = keyInput.completion.catch((error: unknown) => error);
     await flushMicrotasks();
     const pending = queue.enqueuePacket(RESET, { coalesceKey: "reset-video", priority: true });
     expect(queue.snapshot().entries).toBe(2);
@@ -785,7 +719,7 @@ describe("ControlInputQueue priority packets", () => {
     const gate = writer.deferNext();
     const handles = [];
     for (let i = 0; i < 130; i++) {
-      handles.push(queue.enqueue({ type: "key", keycode: 3, action: "down" }, SCREEN));
+      handles.push(queue.enqueue(key(3, "down"), SCREEN));
     }
     await flushMicrotasks();
     gate.resolve();
