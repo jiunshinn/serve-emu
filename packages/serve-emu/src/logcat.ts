@@ -14,7 +14,6 @@ const DEFAULT_LOGCAT_MAX_LINE_BYTES = 16 * 1024;
 const DEFAULT_LOGCAT_PID_REFRESH_MS = 5_000;
 const DEFAULT_LOGCAT_TERMINATION_GRACE_MS = 1_000;
 
-export type { LogcatLine } from "./shared/api-contracts.ts";
 import type { LogcatEventMap, LogcatLine } from "./shared/api-contracts.ts";
 
 export type LogcatSubscriptionOptions = {
@@ -143,22 +142,9 @@ function encodeEvent<Event extends keyof LogcatEventMap>(
   );
 }
 
-function isAsciiWs(code: number): boolean {
-  return code === 32 || (code >= 9 && code <= 13);
-}
-
+/** Threadtime's third field is the PID: date, time, then pid. */
 function extractThreadtimePid(line: string): string | undefined {
-  const len = line.length;
-  let i = 0;
-  // Skip leading whitespace and first 2 tokens (date, time), then return token 2 (pid).
-  for (let token = 0; token < 3; token++) {
-    while (i < len && isAsciiWs(line.charCodeAt(i))) i++;
-    if (i >= len) return undefined;
-    const start = i;
-    while (i < len && !isAsciiWs(line.charCodeAt(i))) i++;
-    if (token === 2) return line.slice(start, i);
-  }
-  return undefined;
+  return line.trimStart().split(/\s+/, 3)[2];
 }
 
 class BoundedLineQueue {
