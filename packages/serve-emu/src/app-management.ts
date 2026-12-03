@@ -101,6 +101,15 @@ async function adb(
   return { ok: true, output: text };
 }
 
+/** Runs one device shell command with the standard 30 s action timeout. */
+function shellAdb(
+  serial: string,
+  args: string[],
+  deps: AdbDeps,
+): Promise<AppActionResult> {
+  return adb(serial, ["shell", ...args], 30_000, deps);
+}
+
 function validate(value: unknown, name: string, pattern: RegExp): string {
   if (typeof value !== "string" || !pattern.test(value.trim())) {
     throw new Error(`${name} is invalid`);
@@ -168,29 +177,15 @@ export async function importMediaFile(
   let committed = false;
   let operationFailure: unknown;
   try {
-    await adb(
-      serial,
-      ["shell", "mkdir", "-p", shellQuote(remoteDir)],
-      30_000,
-      dependencies,
-    );
+    await shellAdb(serial, ["mkdir", "-p", shellQuote(remoteDir)], dependencies);
     await adb(serial, ["push", file.path, partialPath], 120_000, dependencies);
-    await adb(
-      serial,
-      ["shell", "mv", "-f", shellQuote(partialPath), shellQuote(remotePath)],
-      30_000,
-      dependencies,
-    );
+    await shellAdb(
+      serial, ["mv", "-f", shellQuote(partialPath), shellQuote(remotePath)], dependencies);
     committed = true;
-    await adb(serial, [
-      "shell",
-      "am",
-      "broadcast",
-      "-a",
-      "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
-      "-d",
-      shellQuote(`file://${remotePath}`),
-    ], 30_000, dependencies);
+    await shellAdb(serial, [
+      "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+      "-d", shellQuote(`file://${remotePath}`),
+    ], dependencies);
     return {
       ok: true,
       output: `Imported ${file.filename} to ${remotePath}`,
@@ -238,27 +233,12 @@ export function launchApp(
   if (activity) {
     const act = activityName(activity);
     const component = act.includes("/") ? act : `${pkg}/${act}`;
-    return adb(
-      serial,
-      ["shell", "am", "start", "-n", shellQuote(component)],
-      30_000,
-      dependencies,
-    );
+    return shellAdb(
+      serial, ["am", "start", "-n", shellQuote(component)], dependencies);
   }
-  return adb(
-    serial,
-    [
-      "shell",
-      "monkey",
-      "-p",
-      shellQuote(pkg),
-      "-c",
-      "android.intent.category.LAUNCHER",
-      "1",
-    ],
-    30_000,
-    dependencies,
-  );
+  return shellAdb(serial, [
+    "monkey", "-p", shellQuote(pkg), "-c", "android.intent.category.LAUNCHER", "1",
+  ], dependencies);
 }
 
 /** A failed VIEW intent; a link no activity takes gets its own public message. */
@@ -321,12 +301,8 @@ export function clearAppData(
   packageNameValue: string,
   dependencies: AppManagementDependencies = {},
 ): Promise<AppActionResult> {
-  return adb(
-    serial,
-    ["shell", "pm", "clear", shellQuote(packageName(packageNameValue))],
-    30_000,
-    dependencies,
-  );
+  return shellAdb(
+    serial, ["pm", "clear", shellQuote(packageName(packageNameValue))], dependencies);
 }
 
 export function forceStopApp(
@@ -334,12 +310,8 @@ export function forceStopApp(
   packageNameValue: string,
   dependencies: AppManagementDependencies = {},
 ): Promise<AppActionResult> {
-  return adb(
-    serial,
-    ["shell", "am", "force-stop", shellQuote(packageName(packageNameValue))],
-    30_000,
-    dependencies,
-  );
+  return shellAdb(
+    serial, ["am", "force-stop", shellQuote(packageName(packageNameValue))], dependencies);
 }
 
 export function grantPermission(
@@ -348,16 +320,8 @@ export function grantPermission(
   permissionValue: string,
   dependencies: AppManagementDependencies = {},
 ): Promise<AppActionResult> {
-  return adb(
-    serial,
-    [
-      "shell",
-      "pm",
-      "grant",
-      shellQuote(packageName(packageNameValue)),
-      shellQuote(permissionName(permissionValue)),
-    ],
-    30_000,
-    dependencies,
-  );
+  return shellAdb(serial, [
+    "pm", "grant", shellQuote(packageName(packageNameValue)),
+    shellQuote(permissionName(permissionValue)),
+  ], dependencies);
 }

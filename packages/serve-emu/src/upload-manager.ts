@@ -130,21 +130,22 @@ function positiveInteger(value: number, name: string): number {
   return value;
 }
 
+const CONTEXT_MESSAGES = {
+  "queue-full": "upload queue is full",
+  "queue-timeout": "upload queue deadline exceeded",
+  "upload-cancelled": "upload request was cancelled",
+  closed: "upload manager is closed",
+} as const;
+
 function contextError(
   code: UploadManagerErrorCode,
   context: UploadContext,
   cause?: unknown,
 ): UploadManagerError {
   const message =
-    code === "queue-full"
-      ? "upload queue is full"
-      : code === "queue-timeout"
-        ? "upload queue deadline exceeded"
-        : code === "upload-cancelled"
-          ? "upload request was cancelled"
-          : code === "device-session-changed"
-            ? `device session ${context.generation} is no longer active`
-            : "upload manager is closed";
+    code === "device-session-changed"
+      ? `device session ${context.generation} is no longer active`
+      : CONTEXT_MESSAGES[code];
   return new UploadManagerError(code, message, context, { cause });
 }
 
@@ -301,24 +302,10 @@ export class UploadManager {
       const [oldest] = this.#cancelledGenerations;
       this.#cancelledGenerations.delete(oldest!);
     }
-    const cleanups: Promise<void>[] = [];
-
-    for (const job of [...this.#queue]) {
-      if (job.context.generation !== generation) continue;
-      this.#cancel(
-        job,
-        contextError("device-session-changed", job.context, cause),
-      );
-    }
-    for (const job of this.#active.values()) {
-      if (job.context.generation !== generation) continue;
-      this.#cancel(
-        job,
-        contextError("device-session-changed", job.context, cause),
-      );
-      if (job.cleanup) cleanups.push(job.cleanup);
-    }
-
+    const cleanups = this.#cancelJobs(
+      (job) => job.context.generation === generation,
+      (job) => contextError("device-session-changed", job.context, cause),
+    );
     await Promise.allSettled(cleanups);
   }
 
@@ -331,14 +318,10 @@ export class UploadManager {
     });
     this.#closed = true;
 
-    const cleanups: Promise<void>[] = [];
-    for (const job of [...this.#queue]) {
-      this.#cancel(job, contextError("closed", job.context, cause));
-    }
-    for (const job of this.#active.values()) {
-      this.#cancel(job, contextError("closed", job.context, cause));
-      if (job.cleanup) cleanups.push(job.cleanup);
-    }
+    const cleanups = this.#cancelJobs(
+      () => true,
+      (job) => contextError("closed", job.context, cause),
+    );
     void Promise.allSettled(cleanups).then(() => finish());
     return this.#closePromise;
   }
@@ -451,6 +434,22 @@ export class UploadManager {
       job.deferred.resolve(value);
     }
     this.#drain();
+  }
+
+  #cancelJobs(
+    match: (job: UploadJob<unknown>) => boolean,
+    errorOf: (job: UploadJob<unknown>) => UploadManagerError,
+  ): Promise<void>[] {
+    const cleanups: Promise<void>[] = [];
+    for (const job of [...this.#queue]) {
+      if (match(job)) this.#cancel(job, errorOf(job));
+    }
+    for (const job of this.#active.values()) {
+      if (!match(job)) continue;
+      this.#cancel(job, errorOf(job));
+      if (job.cleanup) cleanups.push(job.cleanup);
+    }
+    return cleanups;
   }
 
   #cancel<T>(job: UploadJob<T>, error: UploadManagerError): void {

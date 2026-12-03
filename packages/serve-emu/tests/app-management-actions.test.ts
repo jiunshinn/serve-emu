@@ -126,9 +126,9 @@ describe("app management actions", () => {
       ],
     ]);
     expect(calls.every((call) => call.cmd === "adb")).toBe(true);
-    expect(calls.every((call) => call.opts.timeout === 30_000)).toBe(true);
-    expect(calls.every((call) => call.opts.lane === "background")).toBe(true);
-    expect(calls.every((call) => call.opts.signal === undefined)).toBe(true);
+    expect(calls.every((call) => call.opts?.timeout === 30_000)).toBe(true);
+    expect(calls.every((call) => call.opts?.lane === "background")).toBe(true);
+    expect(calls.every((call) => call.opts?.signal === undefined)).toBe(true);
   });
 
   test("quotes nested-class activities so the device shell keeps the $ suffix", async () => {
@@ -288,8 +288,8 @@ describe("deep links", () => {
       ["-s", "device-a", ...VIEW, "'https://example.com/p/7'", "'com.example.app'"],
       ["-s", "device-a", ...VIEW, "'tel:+15551234'"],
     ]);
-    expect(calls.every((call) => call.opts.timeout === 30_000)).toBe(true);
-    expect(calls.every((call) => call.opts.lane === "background")).toBe(true);
+    expect(calls.every((call) => call.opts?.timeout === 30_000)).toBe(true);
+    expect(calls.every((call) => call.opts?.lane === "background")).toBe(true);
   });
 
   test("quotes the URL so the device shell passes it through unchanged", async () => {
@@ -518,7 +518,7 @@ describe("app management install and import boundaries", () => {
       "-f",
       "'/sdcard/Movies/.serve-emu-cancelled-clip.mp4.part'",
     ]);
-    expect(calls.at(-1)?.opts.signal).toBeUndefined();
+    expect(calls.at(-1)?.opts?.signal).toBeUndefined();
   });
 
   test("exposes structured application errors with their original cause", () => {
