@@ -21,20 +21,11 @@ describe("createBackendProxy", () => {
     };
   }
 
-  test("keeps the existing Vite development port", () => {
+  test("derives the dev port and default, custom, and secure proxy targets", () => {
     expect(DEFAULT_UI_PORT).toBe(5173);
-  });
-
-  test("uses the default local backend", () => {
     expect(createBackendProxy()).toEqual(expectedProxy(DEFAULT_BACKEND_ORIGIN));
-  });
-
-  test("uses a custom HTTP backend for all proxy routes", () => {
     expect(createBackendProxy("http://127.0.0.1:4300/"))
       .toEqual(expectedProxy("http://127.0.0.1:4300"));
-  });
-
-  test("derives a secure WebSocket target from HTTPS", () => {
     expect(createBackendProxy("https://device.example:8443")["/ws"])
       .toEqual(expectedProxy("https://device.example:8443")["/ws"]);
   });

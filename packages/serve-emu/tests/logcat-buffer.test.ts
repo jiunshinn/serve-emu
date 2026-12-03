@@ -147,25 +147,19 @@ describe("LogcatBatchPublisher", () => {
     expect(published[0].text).toBe("");
   });
 
-  test("flush cancels pending work and dispose prevents future work", () => {
+  test("dispose cancels pending work and prevents future work", () => {
     const canceled: number[] = [];
     const { publisher, published, callbacks, buffer } = publisherFixture(canceled);
 
     publisher.append([log("line")]);
-    publisher.flush();
-    expect(canceled).toEqual([1]);
-    expect(callbacks.size).toBe(0);
-    expect(published.map((snapshot) => snapshot.text)).toEqual(["line"]);
-
     publisher.append([log("later")]);
     publisher.dispose();
-    expect(canceled).toEqual([1, 2]);
+    expect(canceled).toEqual([1]);
     publisher.append([log("ignored")]);
     publisher.clear();
-    publisher.flush();
 
     expect(callbacks.size).toBe(0);
-    expect(published).toHaveLength(1);
+    expect(published).toHaveLength(0);
     expect(buffer.snapshot().text).toBe("line\nlater");
   });
 });

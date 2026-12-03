@@ -29,8 +29,6 @@ export type { DeviceSize, StreamStats };
 export type StreamState = {
   controlError: string | null;
   status: string;
-  generation: number;
-  lastRenderedAt: number | null;
   fps: number;
   deviceSize: DeviceSize | null;
   stats: StreamStats | null;
@@ -57,8 +55,6 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
   const [state, setState] = useState<StreamState>({
     status: "connecting…",
     controlError: null,
-    generation: 0,
-    lastRenderedAt: null,
     fps: 0,
     deviceSize: null,
     stats: null,
@@ -189,22 +185,8 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
 
       setState((prev) => {
         let next: StreamState = isNewGeneration
-          ? {
-              ...prev,
-              status: displayStatus(),
-              generation: currentGeneration,
-              lastRenderedAt,
-              fps: 0,
-              stats: null,
-            }
+          ? { ...prev, status: displayStatus(), fps: 0, stats: null }
           : prev;
-
-        if (
-          next.generation !== currentGeneration ||
-          next.lastRenderedAt !== lastRenderedAt
-        ) {
-          next = { ...next, generation: currentGeneration, lastRenderedAt };
-        }
 
         if (msg.type === "control-error") {
           next = { ...next, controlError: msg.error };
@@ -250,7 +232,6 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
       setState((prev) => ({
         ...prev,
         status: "connecting",
-        lastRenderedAt: null,
         fps: 0,
         stats: null,
       }));

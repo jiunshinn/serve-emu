@@ -17,15 +17,6 @@ export type PollControllerOptions<Result, Key> = {
   scheduler?: PollScheduler;
 };
 
-export type PollControllerSnapshot<Key> = Readonly<{
-  active: boolean;
-  visible: boolean;
-  running: boolean;
-  scheduled: boolean;
-  generation: number;
-  key: Key | undefined;
-}>;
-
 export type PollController<Key> = {
   start: (key: Key) => void;
   restart: (key: Key) => void;
@@ -33,7 +24,6 @@ export type PollController<Key> = {
   stop: () => void;
   setVisible: (visible: boolean) => void;
   setIntervalMs: (intervalMs: number | null) => void;
-  snapshot: () => PollControllerSnapshot<Key>;
 };
 
 export type VisibilitySource = {
@@ -178,16 +168,6 @@ export function createPollController<Result, Key>(
           void run();
         }, intervalMs);
       }
-    },
-    snapshot() {
-      return {
-        active,
-        visible,
-        running: abortController !== null,
-        scheduled: timer !== null,
-        generation,
-        key,
-      };
     },
   };
 }

@@ -150,63 +150,18 @@ describe("API client", () => {
     });
   });
 
-  test("throws typed errors for structured failures even when HTTP status is successful", async () => {
-    const request = createApiClient(async () =>
-      jsonResponse({
-        ok: false,
-        error: { code: "invalid_request", message: "orientation is required" },
-      }),
-    );
-
-    const promise = request("/api/orientation", { method: "GET" });
-    await expect(promise).rejects.toBeInstanceOf(ApiClientError);
-    await expect(promise).rejects.toMatchObject({
-      status: 200,
-      code: "invalid_request",
-      message: "orientation is required",
-    });
-  });
-
-  test("preserves status and server error details for non-2xx failures", async () => {
-    const request = createApiClient(async () =>
-      jsonResponse(
-        { ok: false, error: { code: "service_unavailable", message: "device offline" } },
-        { status: 503 },
-      ),
-    );
-
-    await expect(request("/api/device-grid", { method: "GET" })).rejects.toMatchObject({
-      status: 503,
-      code: "service_unavailable",
-      message: "device offline",
-    });
-  });
-
-  test("treats the retired string failure shape as an invalid response", async () => {
-    const request = createApiClient(async () =>
-      jsonResponse({ ok: false, error: "old server failure" }, { status: 400 }),
-    );
-
-    await expect(request("/api/device-grid", { method: "GET" })).rejects.toMatchObject({
-      status: 400,
-      code: "invalid_response",
-    });
-  });
-
-  test("keeps a failure's reason in its payload", async () => {
-    const request = createApiClient(async () =>
-      jsonResponse(
-        { ok: false, error: { code: "rate_limited", message: "upload queue is full", reason: "upload-queue-full" } },
-        { status: 429 },
-      ),
-    );
-
-    await expect(request("/api/device-grid", { method: "GET" })).rejects.toMatchObject({
-      status: 429,
-      code: "rate_limited",
-      message: "upload queue is full",
-      payload: { error: { reason: "upload-queue-full" } },
-    });
+  test.each([
+    ["/api/orientation", { ok: false, error: { code: "invalid_request", message: "orientation is required" } }, 200, { status: 200, code: "invalid_request", message: "orientation is required" }, true],
+    ["/api/device-grid", { ok: false, error: { code: "service_unavailable", message: "device offline" } }, 503, { status: 503, code: "service_unavailable", message: "device offline" }, false],
+    ["/api/device-grid", { ok: false, error: "old server failure" }, 400, { status: 400, code: "invalid_response" }, false],
+    ["/api/device-grid", { ok: false, error: { code: "rate_limited", message: "upload queue is full", reason: "upload-queue-full" } }, 429, { status: 429, code: "rate_limited", message: "upload queue is full", payload: { error: { reason: "upload-queue-full" } } }, false],
+    ["/api/device-grid", { ok: false, error: { code: "made_up", message: "bad envelope" } }, 200, { status: 200, code: "invalid_response" }, false],
+    ["/api/session", { ok: false, error: { code: "made_up", message: "bad envelope" }, events: [], recording: true, replaying: false, replayStartedAt: null, replayCompletedAt: null, lastError: null }, 200, { status: 200, code: "invalid_response" }, false],
+  ] as const)("maps a structured failure at %s", async (path, payload, status, expected, typed) => {
+    const request = createApiClient(async () => jsonResponse(payload, { status }));
+    const error = await request(path, { method: "GET" }).catch((err: unknown) => err);
+    if (typed) expect(error).toBeInstanceOf(ApiClientError);
+    expect(error).toMatchObject(expected);
   });
 
   test("rejects invalid JSON and non-object success payloads", async () => {
@@ -218,37 +173,6 @@ describe("API client", () => {
       code: "invalid_response",
     });
     await expect(primitiveJson("/api/device-grid", { method: "GET" })).rejects.toMatchObject({
-      status: 200,
-      code: "invalid_response",
-    });
-  });
-
-  test("rejects malformed failure discriminants instead of returning them as success", async () => {
-    const request = createApiClient(async () =>
-      jsonResponse({ ok: false, error: { code: "made_up", message: "bad envelope" } }),
-    );
-
-    await expect(request("/api/device-grid", { method: "GET" })).rejects.toMatchObject({
-      status: 200,
-      code: "invalid_response",
-    });
-  });
-
-  test("rejects malformed failures on success shapes without an ok field", async () => {
-    const request = createApiClient(async () =>
-      jsonResponse({
-        ok: false,
-        error: { code: "made_up", message: "bad envelope" },
-        events: [],
-        recording: true,
-        replaying: false,
-        replayStartedAt: null,
-        replayCompletedAt: null,
-        lastError: null,
-      }),
-    );
-
-    await expect(request("/api/session", { method: "GET" })).rejects.toMatchObject({
       status: 200,
       code: "invalid_response",
     });

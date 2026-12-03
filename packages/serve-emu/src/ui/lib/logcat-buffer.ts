@@ -219,12 +219,6 @@ export class LogcatBatchPublisher<Handle = number> {
     this.#requestPublish();
   }
 
-  flush(): void {
-    if (this.#disposed) return;
-    this.#cancelScheduled();
-    this.#publish(this.buffer.snapshot());
-  }
-
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
