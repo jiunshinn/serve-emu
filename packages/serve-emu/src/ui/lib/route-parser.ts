@@ -122,7 +122,7 @@ class ParseBudget {
     });
   }
 
-  async checkpoint(): Promise<void> {
+  checkpoint(): void | Promise<void> {
     this.throwIfCancelled();
     if (this.complexity >= this.limits.maxComplexity) {
       throw new RouteParseError(
@@ -135,8 +135,9 @@ class ParseBudget {
     if (this.#sinceYield < this.yieldEvery) return;
     this.#sinceYield = 0;
     this.report();
-    await this.yieldControl();
-    this.throwIfCancelled();
+    return this.yieldControl().then(() => {
+      this.throwIfCancelled();
+    });
   }
 
   checkDepth(depth: number): void {
@@ -221,7 +222,8 @@ async function parseWaypointArray(
   points: RoutePoint[],
 ): Promise<void> {
   for (let i = 0; i < values.length; i++) {
-    await budget.checkpoint();
+    const maybeYield = budget.checkpoint();
+    if (maybeYield) await maybeYield;
     budget.addPoint(points, pointFromRecord(values[i]));
   }
 }
@@ -239,7 +241,8 @@ async function parseGeoJson(value: unknown, budget: ParseBudget, points: RoutePo
   while (stack.length > 0) {
     const task = stack.pop()!;
     budget.checkDepth(task.depth);
-    await budget.checkpoint();
+    const maybeYield = budget.checkpoint();
+    if (maybeYield) await maybeYield;
 
     if (task.kind === "coordinates") {
       if (!Array.isArray(task.value)) {
@@ -474,14 +477,16 @@ async function addKmlCoordinates(source: string, budget: ParseBudget, points: Ro
     if (index >= len) break;
     const start = index;
     while (index < len && !isWsCode(source.charCodeAt(index))) index += 1;
-    await budget.checkpoint();
+    const maybeYield = budget.checkpoint();
+    if (maybeYield) await maybeYield;
     budget.addPoint(points, parseKmlCoordinateTuple(source.slice(start, index)));
   }
 }
 
 async function addGxCoordinate(source: string, budget: ParseBudget, points: RoutePoint[]): Promise<void> {
   const values = source.trim().split(/\s+/);
-  await budget.checkpoint();
+  const maybeYield = budget.checkpoint();
+  if (maybeYield) await maybeYield;
   if (values.length < 2 || values.length > 3) {
     throw new RouteParseError("invalid-route", "KML gx:coord value is invalid");
   }
@@ -525,14 +530,16 @@ async function parseXml(text: string, format: "gpx" | "kml", budget: ParseBudget
       if (text.startsWith("<!--", open)) {
         const end = text.indexOf("-->", open + 4);
         if (end < 0) throw new RouteParseError("invalid-xml", "XML comment is not closed");
-        await budget.checkpoint();
+        const maybeYield = budget.checkpoint();
+        if (maybeYield) await maybeYield;
         index = end + 3;
         continue;
       }
       if (text.startsWith("<![CDATA[", open)) {
         const end = text.indexOf("]]>", open + 9);
         if (end < 0) throw new RouteParseError("invalid-xml", "XML CDATA is not closed");
-        await budget.checkpoint();
+        const maybeYield = budget.checkpoint();
+        if (maybeYield) await maybeYield;
         if (captureTag !== null) {
           captureText = concatText(captureText, text.slice(open + 9, end));
         } else if (stack.length === 0 && hasNonWhitespace(text, open + 9, end)) {
@@ -546,14 +553,16 @@ async function parseXml(text: string, format: "gpx" | "kml", budget: ParseBudget
     if (nextCode === 63) { // '?'
       const end = text.indexOf("?>", open + 2);
       if (end < 0) throw new RouteParseError("invalid-xml", "XML processing instruction is not closed");
-      await budget.checkpoint();
+      const maybeYield = budget.checkpoint();
+      if (maybeYield) await maybeYield;
       index = end + 2;
       continue;
     }
 
     const end = findTagEnd(text, open + 1);
     if (end < 0) throw new RouteParseError("invalid-xml", "XML tag is not closed");
-    await budget.checkpoint();
+    const maybeYield = budget.checkpoint();
+    if (maybeYield) await maybeYield;
 
     if (nextCode === 47) { // '/'
       let closeStart = open + 2;
