@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { startServer } from "../src/server.ts";
 import { parseDeviceGridResponse } from "../src/shared/api-contracts.ts";
 import type { EmulatorLaunch } from "../src/emulator.ts";
@@ -11,6 +11,7 @@ import {
   postJson,
   response,
 } from "./helpers/server-harness.ts";
+import { withConsoleSpy } from "./helpers/console.ts";
 
 describe("startServer device session lifecycle", () => {
   test("rolls back the initial scrcpy session when the HTTP bind fails", async () => {
@@ -291,26 +292,26 @@ describe("startServer device session lifecycle", () => {
       unhandled.push(reason);
     };
     process.on("unhandledRejection", onUnhandled);
-    const errorLog = spyOn(console, "error").mockImplementation(() => {});
     try {
-      const switchResponse = await postJson(h, "/api/devices/select", {
-        serial: "B",
-      });
-      expect(switchResponse.status).toBe(200);
-      await Bun.sleep(0);
-      expect(unhandled).toEqual([]);
-      expect(errorLog).toHaveBeenCalledWith(
-        "[scrcpy] cleanup failed for A:",
-        cleanupError,
-      );
+      await withConsoleSpy("error", async (errorLog) => {
+        const switchResponse = await postJson(h, "/api/devices/select", {
+          serial: "B",
+        });
+        expect(switchResponse.status).toBe(200);
+        await Bun.sleep(0);
+        expect(unhandled).toEqual([]);
+        expect(errorLog).toHaveBeenCalledWith(
+          "[scrcpy] cleanup failed for A:",
+          cleanupError,
+        );
 
-      const health = await response(h.request("/health"));
-      expect(health.status).toBe(200);
-      expect(await health.json()).toMatchObject({ serial: "B", generation: 1 });
-      await h.started.stop();
-      expect(b.closeCalls).toBe(1);
+        const health = await response(h.request("/health"));
+        expect(health.status).toBe(200);
+        expect(await health.json()).toMatchObject({ serial: "B", generation: 1 });
+        await h.started.stop();
+        expect(b.closeCalls).toBe(1);
+      });
     } finally {
-      errorLog.mockRestore();
       process.off("unhandledRejection", onUnhandled);
     }
   });
