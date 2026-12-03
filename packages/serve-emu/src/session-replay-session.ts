@@ -30,24 +30,17 @@ export function createSessionReplayHandlers(
     }
   };
 
+  const guarded = <T>(
+    handler: (value: T, signal: AbortSignal) => Promise<void> | void,
+  ) => async (value: T, signal: AbortSignal) => {
+    assertCurrent(signal);
+    await handler(value, signal);
+    assertCurrent(signal);
+  };
   const setPosture = opts.setPosture;
   return {
-    dispatchGesture: async (gesture, signal) => {
-      assertCurrent(signal);
-      await opts.dispatchGesture(gesture, signal);
-      assertCurrent(signal);
-    },
-    setLocation: async (fix, signal) => {
-      assertCurrent(signal);
-      await opts.setLocation(fix, signal);
-      assertCurrent(signal);
-    },
-    ...(setPosture && {
-      setPosture: async (posture: FoldPosture, signal: AbortSignal) => {
-        assertCurrent(signal);
-        await setPosture(posture, signal);
-        assertCurrent(signal);
-      },
-    }),
+    dispatchGesture: guarded(opts.dispatchGesture),
+    setLocation: guarded(opts.setLocation),
+    ...(setPosture && { setPosture: guarded(setPosture) }),
   };
 }

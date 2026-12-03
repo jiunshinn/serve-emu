@@ -227,7 +227,9 @@ export class RoutePlayback {
       );
     }
 
-    const runId = this.#beginRun();
+    this.#invalidateRun();
+    this.#runController = new AbortController();
+    const runId = this.#runId;
     this.#startingRunId = runId;
     try {
       this.#route = prepareRoute(request.waypoints);
@@ -284,10 +286,7 @@ export class RoutePlayback {
 
   /** Stop the current route while keeping this player reusable. */
   stop(): RoutePlaybackSnapshot {
-    if (this.#closed) return this.snapshot();
-    this.#invalidateRun();
-    this.#resetRouteState("idle", false);
-    return this.snapshot();
+    return this.#end("idle", false);
   }
 
   snapshot(): RoutePlaybackSnapshot {
@@ -311,10 +310,14 @@ export class RoutePlayback {
 
   /** Permanently dispose this player; a closed instance cannot be restarted. */
   close(): RoutePlaybackSnapshot {
+    return this.#end("closed", true);
+  }
+
+  #end(status: "idle" | "closed", closed: boolean): RoutePlaybackSnapshot {
     if (this.#closed) return this.snapshot();
-    this.#closed = true;
+    this.#closed = closed;
     this.#invalidateRun();
-    this.#resetRouteState("closed", true);
+    this.#resetRouteState(status, closed);
     return this.snapshot();
   }
 
@@ -383,12 +386,6 @@ export class RoutePlayback {
     } finally {
       if (this.#applyingRunId === runId) this.#applyingRunId = null;
     }
-  }
-
-  #beginRun(): number {
-    this.#invalidateRun();
-    this.#runController = new AbortController();
-    return this.#runId;
   }
 
   #invalidateRun(): void {

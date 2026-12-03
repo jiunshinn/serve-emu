@@ -133,6 +133,19 @@ const SYSTEM_REPLAY_CLOCK: SessionReplayClock = {
   delay: abortableDelay,
 };
 
+function replayClock(options: SessionRecorderOptions): SessionReplayClock {
+  if (options.clock) return options.clock;
+  if (!options.now && !options.sleep) return SYSTEM_REPLAY_CLOCK;
+  return {
+    now: options.now ?? Date.now,
+    delay: async (ms, signal) => {
+      if (signal.aborted) throw abortReason(signal);
+      await (options.sleep ?? ((value) => abortableDelay(value, signal)))(ms);
+      if (signal.aborted) throw abortReason(signal);
+    },
+  };
+}
+
 function validateMultiplier(multiplier: number): void {
   if (!Number.isFinite(multiplier) || multiplier <= 0 || multiplier > 100) {
     throw new SessionReplayValidationError(
@@ -172,18 +185,7 @@ export class SessionRecorder {
       "delay" in clockOrOptions
         ? { clock: clockOrOptions }
         : clockOrOptions;
-    this.#clock =
-      options.clock ??
-      (options.now || options.sleep
-        ? {
-            now: options.now ?? Date.now,
-            delay: async (ms, signal) => {
-              if (signal.aborted) throw abortReason(signal);
-              await (options.sleep ?? ((value) => abortableDelay(value, signal)))(ms);
-              if (signal.aborted) throw abortReason(signal);
-            },
-          }
-        : SYSTEM_REPLAY_CLOCK);
+    this.#clock = replayClock(options);
     this.#maxEvents = options.maxEvents ?? DEFAULT_MAX_SESSION_EVENTS;
     this.#maxBytes = options.maxBytes ?? DEFAULT_MAX_SESSION_BYTES;
     if (!Number.isSafeInteger(this.#maxEvents) || this.#maxEvents <= 0) {
