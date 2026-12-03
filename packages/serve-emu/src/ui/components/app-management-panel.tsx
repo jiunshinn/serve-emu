@@ -3,6 +3,8 @@ import type { AppActionResponse, ForegroundApp } from "../../shared/api-contract
 import { apiErrorMessage, apiRequest } from "../lib/api-client";
 import { useDeviceSessionSnapshot } from "../lib/device-session-store";
 import { usePoll } from "../lib/use-poll";
+import { Field } from "./field";
+import { PanelHeading } from "./panel-heading";
 
 function isApk(file: File): boolean {
   return file.name.toLowerCase().endsWith(".apk") || file.type === "application/vnd.android.package-archive";
@@ -67,26 +69,31 @@ export function AppManagementPanel() {
     if (apkRef.current) apkRef.current.value = "";
   };
 
-  const onDrop = (event: DragEvent) => {
+  const onDrop = async (event: DragEvent) => {
     event.preventDefault();
     setDragOver(false);
-    const files = Array.from(event.dataTransfer.files);
-    if (files.length === 0) return;
-    void (async () => {
-      for (const file of files) {
-        await uploadFile(file);
-      }
-    })();
+    for (const file of event.dataTransfer.files) await uploadFile(file);
   };
 
   const packageBody = () => ({ packageName: packageName.trim() });
+  const appActions = [
+    { label: "Launch", pending: "Launching", path: "/api/apps/launch", body: () => ({ ...packageBody(), activity: activity.trim() || undefined }) },
+    { label: "Clear", pending: "Clearing", path: "/api/apps/clear", body: packageBody },
+    { label: "Stop", pending: "Stopping", path: "/api/apps/force-stop", body: packageBody },
+  ] as const;
+  const details: [string, string | number][] = foreground?.packageName
+    ? [
+        ["Package", foreground.packageName],
+        ["Activity", foreground.activity || "—"],
+        ["Version", `${foreground.versionName || "—"}${foreground.versionCode ? ` (${foreground.versionCode})` : ""}`],
+        ["PID", foreground.pid ?? "—"],
+        ["Debuggable", foreground.debuggable == null ? "—" : foreground.debuggable ? "yes" : "no"],
+      ]
+    : [];
 
   return (
     <section className="tool-panel app-management-panel">
-      <div className="panel-heading">
-        <h2>Apps</h2>
-        <div className="location-status">{status}</div>
-      </div>
+      <PanelHeading title="Apps" status={status} />
       <div className="foreground-card">
         <div className="foreground-title">
           <span>{foreground?.label || foreground?.packageName || "No foreground app"}</span>
@@ -102,31 +109,14 @@ export function AppManagementPanel() {
             </button>
           )}
         </div>
-        {foreground?.packageName ? (
+        {details.length ? (
           <dl>
-            <div>
-              <dt>Package</dt>
-              <dd>{foreground.packageName}</dd>
-            </div>
-            <div>
-              <dt>Activity</dt>
-              <dd>{foreground.activity || "—"}</dd>
-            </div>
-            <div>
-              <dt>Version</dt>
-              <dd>
-                {foreground.versionName || "—"}
-                {foreground.versionCode ? ` (${foreground.versionCode})` : ""}
-              </dd>
-            </div>
-            <div>
-              <dt>PID</dt>
-              <dd>{foreground.pid ?? "—"}</dd>
-            </div>
-            <div>
-              <dt>Debuggable</dt>
-              <dd>{foreground.debuggable == null ? "—" : foreground.debuggable ? "yes" : "no"}</dd>
-            </div>
+            {details.map(([label, value]) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
           </dl>
         ) : (
           <div className="foreground-empty">{foregroundError || "Waiting for app focus..."}</div>
@@ -146,7 +136,7 @@ export function AppManagementPanel() {
           event.preventDefault();
           setDragOver(false);
         }}
-        onDrop={onDrop}
+        onDrop={(event) => void onDrop(event)}
       >
         <span>Drop APK, image, or video</span>
         <small>APK installs; media is pushed to device storage.</small>
@@ -159,62 +149,19 @@ export function AppManagementPanel() {
       <button className="primary-action" onClick={() => void install()}>
         Upload Selected File
       </button>
-      <label className="stacked-field">
-        Package
-        <input
-          onChange={(e) => setPackageName(e.currentTarget.value)}
-          placeholder="com.example.app"
-          value={packageName}
-        />
-      </label>
-      <label className="stacked-field">
-        Activity
-        <input
-          onChange={(e) => setActivity(e.currentTarget.value)}
-          placeholder=".MainActivity"
-          value={activity}
-        />
-      </label>
+      <Field className="stacked-field" label="Package" onChange={setPackageName} placeholder="com.example.app" value={packageName} />
+      <Field className="stacked-field" label="Activity" onChange={setActivity} placeholder=".MainActivity" value={activity} />
       <div className="panel-actions app-actions">
-        <button
-          onClick={() =>
-            void run("Launching", () =>
-              apiRequest("/api/apps/launch", {
-                method: "POST",
-                body: { ...packageBody(), activity: activity.trim() || undefined },
-              }),
-            )
-          }
-        >
-          Launch
-        </button>
-        <button
-          onClick={() =>
-            void run("Clearing", () =>
-              apiRequest("/api/apps/clear", { method: "POST", body: packageBody() }),
-            )
-          }
-        >
-          Clear
-        </button>
-        <button
-          onClick={() =>
-            void run("Stopping", () =>
-              apiRequest("/api/apps/force-stop", { method: "POST", body: packageBody() }),
-            )
-          }
-        >
-          Stop
-        </button>
+        {appActions.map(({ label, pending, path, body }) => (
+          <button
+            key={label}
+            onClick={() => void run(pending, () => apiRequest(path, { method: "POST", body: body() }))}
+          >
+            {label}
+          </button>
+        ))}
       </div>
-      <label className="stacked-field">
-        Permission
-        <input
-          onChange={(e) => setPermission(e.currentTarget.value)}
-          placeholder="android.permission.POST_NOTIFICATIONS"
-          value={permission}
-        />
-      </label>
+      <Field className="stacked-field" label="Permission" onChange={setPermission} placeholder="android.permission.POST_NOTIFICATIONS" value={permission} />
       <button
         onClick={() =>
           void run("Granting", () =>

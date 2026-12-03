@@ -265,6 +265,14 @@ function elapsed(now: number, since: number): number {
   return Math.max(0, now - since);
 }
 
+function resolveThresholds(input: StreamStatusThresholds): Required<StreamStatusThresholds> {
+  return {
+    waitingMs: nonNegativeThreshold(input.waitingMs, DEFAULT_STREAM_WAITING_MS, "waitingMs"),
+    stallMs: nonNegativeThreshold(input.stallMs, DEFAULT_STREAM_STALL_MS, "stallMs"),
+    packetFreshMs: nonNegativeThreshold(input.packetFreshMs, DEFAULT_PACKET_FRESH_MS, "packetFreshMs"),
+  };
+}
+
 /**
  * Converts lifecycle evidence into the user-facing status. A static stream is
  * deliberately not considered stalled: stall requires packets newer than the
@@ -276,21 +284,7 @@ export function deriveStreamDisplayStatus(
   thresholds: StreamStatusThresholds = {},
 ): StreamDisplayStatus {
   const currentTime = finiteTimestamp(now, "status timestamp");
-  const waitingMs = nonNegativeThreshold(
-    thresholds.waitingMs,
-    DEFAULT_STREAM_WAITING_MS,
-    "waitingMs",
-  );
-  const stallMs = nonNegativeThreshold(
-    thresholds.stallMs,
-    DEFAULT_STREAM_STALL_MS,
-    "stallMs",
-  );
-  const packetFreshMs = nonNegativeThreshold(
-    thresholds.packetFreshMs,
-    DEFAULT_PACKET_FRESH_MS,
-    "packetFreshMs",
-  );
+  const { waitingMs, stallMs, packetFreshMs } = resolveThresholds(thresholds);
 
   const packetIsFresh =
     state.lastPacketAt !== null && elapsed(currentTime, state.lastPacketAt) <= packetFreshMs;
@@ -357,20 +351,17 @@ export class StreamSessionResources<
 > {
   readonly #frameCapacity: number;
   readonly #timingCapacity: number;
-  readonly #frames: (Frame | null)[];
+  readonly #frames: Frame[] = [];
   readonly #timings = new Map<number, Timing>();
-  #frameHead = 0;
-  #frameCount = 0;
   #skippedFrames = 0;
 
   constructor(options: StreamSessionResourceOptions = {}) {
     this.#frameCapacity = positiveCapacity(options.frameCapacity, 3, "frameCapacity");
     this.#timingCapacity = positiveCapacity(options.timingCapacity, 256, "timingCapacity");
-    this.#frames = new Array<Frame | null>(this.#frameCapacity).fill(null);
   }
 
   get queuedFrameCount(): number {
-    return this.#frameCount;
+    return this.#frames.length;
   }
 
   get timingCount(): number {
@@ -411,82 +402,52 @@ export class StreamSessionResources<
 
   /** The frame that has waited longest, still owned by the queue. */
   peekOldestFrame(): Frame | null {
-    if (this.#frameCount === 0) return null;
-    return this.#frames[this.#oldestIndex()] ?? null;
+    return this.#frames[0] ?? null;
   }
 
   /** Transfers ownership of the oldest frame and keeps the newer ones. */
   takeOldestFrame(): Frame | null {
-    if (this.#frameCount === 0) return null;
-    const oldest = this.#oldestIndex();
-    const frame = this.#frames[oldest] ?? null;
-    this.#frames[oldest] = null;
-    this.#frameCount -= 1;
-    return frame;
-  }
-
-  #oldestIndex(): number {
-    return (this.#frameHead - this.#frameCount + this.#frameCapacity) % this.#frameCapacity;
+    return this.#frames.shift() ?? null;
   }
 
   /** Returns 1 when an overflow frame was closed, otherwise 0. */
   pushFrame(frame: Frame): number {
     finiteTimestamp(frame.timestamp, "frame timestamp");
     let closedFrames = 0;
-    if (this.#frameCount >= this.#frameCapacity) {
-      const oldest = this.#oldestIndex();
-      const stale = this.#frames[oldest];
+    while (this.#frames.length >= this.#frameCapacity) {
+      const stale = this.#frames.shift();
       if (stale) {
         this.#timings.delete(stale.timestamp);
         this.#safeClose(stale);
         closedFrames = 1;
         this.#skippedFrames += 1;
       }
-      this.#frames[oldest] = null;
-      this.#frameCount -= 1;
     }
-    this.#frames[this.#frameHead] = frame;
-    this.#frameHead = (this.#frameHead + 1) % this.#frameCapacity;
-    this.#frameCount += 1;
+    this.#frames.push(frame);
     return closedFrames;
   }
 
   /** Closes all superseded frames and transfers ownership of the newest one. */
   takeLatestFrame(): Frame | null {
-    if (this.#frameCount === 0) return null;
-    const newest = (this.#frameHead - 1 + this.#frameCapacity) % this.#frameCapacity;
-    const latest = this.#frames[newest];
-    for (let index = 0; index < this.#frames.length; index += 1) {
-      const frame = this.#frames[index];
-      if (frame && index !== newest) {
-        this.#timings.delete(frame.timestamp);
-        this.#safeClose(frame);
-        this.#skippedFrames += 1;
-      }
-      this.#frames[index] = null;
+    const latest = this.#frames.at(-1) ?? null;
+    if (!latest) return null;
+    for (const frame of this.#frames.slice(0, -1)) {
+      this.#timings.delete(frame.timestamp);
+      this.#safeClose(frame);
+      this.#skippedFrames += 1;
     }
-    this.#frameHead = 0;
-    this.#frameCount = 0;
+    this.#frames.length = 0;
     return latest;
   }
 
   reset(): StreamResourceReset {
-    let closedFrames = 0;
-    for (let index = 0; index < this.#frames.length; index += 1) {
-      const frame = this.#frames[index];
-      if (frame) {
-        this.#safeClose(frame);
-        closedFrames += 1;
-      }
-      this.#frames[index] = null;
-    }
+    const frames = this.#frames.splice(0);
+    for (const frame of frames) this.#safeClose(frame);
     const clearedTimings = this.#timings.size;
     this.#timings.clear();
-    this.#frameHead = 0;
-    this.#frameCount = 0;
     // Skips not yet reported belong to the ended generation too.
     this.#skippedFrames = 0;
-    return { closedFrames, clearedTimings };
+    return { closedFrames: frames.length, clearedTimings };
   }
 
   #safeClose(frame: Frame): void {

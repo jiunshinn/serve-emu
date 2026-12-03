@@ -105,6 +105,20 @@ export class RouteParserWorkerController {
     const totalBytes = Number.isSafeInteger(command.file.size) && command.file.size >= 0
       ? command.file.size
       : Number.POSITIVE_INFINITY;
+    const postProgress = (
+      stage: "reading" | "parsing",
+      bytesRead: number,
+      processed = 0,
+      waypoints = 0,
+    ) => this.#post({
+      type: "progress",
+      requestId: command.requestId,
+      stage,
+      bytesRead,
+      totalBytes,
+      processed,
+      waypoints,
+    });
     this.#post({
       type: "accepted",
       requestId: command.requestId,
@@ -120,40 +134,16 @@ export class RouteParserWorkerController {
           `route file exceeds the ${maxFileBytes} byte limit`,
         );
       }
-      this.#post({
-        type: "progress",
-        requestId: command.requestId,
-        stage: "reading",
-        bytesRead: 0,
-        totalBytes,
-        processed: 0,
-        waypoints: 0,
-      });
+      postProgress("reading", 0);
       const text = await command.file.text();
       if (active.abortController.signal.aborted || this.#active !== active) return;
-      this.#post({
-        type: "progress",
-        requestId: command.requestId,
-        stage: "reading",
-        bytesRead: totalBytes,
-        totalBytes,
-        processed: 0,
-        waypoints: 0,
-      });
+      postProgress("reading", totalBytes);
       const result = await parseRouteText(text, command.file.name, {
         limits: command.limits,
         signal: active.abortController.signal,
         onProgress: (progress: RouteParseProgress) => {
           if (active.abortController.signal.aborted || this.#active !== active) return;
-          this.#post({
-            type: "progress",
-            requestId: command.requestId,
-            stage: progress.stage,
-            bytesRead: totalBytes,
-            totalBytes,
-            processed: progress.processed,
-            waypoints: progress.waypoints,
-          });
+          postProgress(progress.stage, totalBytes, progress.processed, progress.waypoints);
         },
       });
       if (active.abortController.signal.aborted || this.#active !== active) return;

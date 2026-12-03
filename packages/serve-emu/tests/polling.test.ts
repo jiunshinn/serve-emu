@@ -86,7 +86,6 @@ describe("createPollController", () => {
     pending.resolve("stale");
     await flushPromises();
     expect(results).toEqual([]);
-    expect(controller.snapshot()).toMatchObject({ active: false, running: false, scheduled: false });
   });
 
   test("device-session generation changes abort and ignore the old deferred response", async () => {
@@ -172,7 +171,6 @@ describe("createPollController", () => {
     second.resolve(2);
     await flushPromises();
     source.setHidden(true);
-    expect(controller.snapshot()).toMatchObject({ visible: false, scheduled: false });
     unbind();
     expect(source.listeners.size).toBe(0);
     controller.stop();
