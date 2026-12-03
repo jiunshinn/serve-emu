@@ -133,6 +133,22 @@ export function RoutePlaybackPanel({
     refreshRoute();
   }, [refreshRoute]);
 
+  const mutateRoute = async (
+    request: () => Promise<{ route: RoutePlaybackSnapshot }>,
+    successStatus: (route: RoutePlaybackSnapshot) => string,
+  ) => {
+    const sameSession = beginRouteMutation();
+    try {
+      const data = await request();
+      if (sameSession()) setRouteStatus(data.route);
+      onStatus(successStatus(data.route));
+    } catch (err) {
+      onStatus(apiErrorMessage(err));
+    } finally {
+      endRouteMutation();
+    }
+  };
+
   const progress =
     routeStatus && routeStatus.totalMeters > 0
       ? Math.min(100, Math.round((routeStatus.progressMeters / routeStatus.totalMeters) * 100))
@@ -153,42 +169,28 @@ export function RoutePlaybackPanel({
       onStatus("Rate must be positive");
       return;
     }
-    const sameSession = beginRouteMutation();
     onStatus("Starting route...");
-    try {
-      const data = await apiRequest("/api/route", {
-        method: "POST",
-        body: {
-          waypoints: routePoints,
-          speedKph: speed,
-          multiplier: rate,
-          intervalMs: 1000,
-          loop,
-        },
-      });
-      if (sameSession()) setRouteStatus(data.route);
-      onStatus("Route running");
-    } catch (err) {
-      onStatus(apiErrorMessage(err));
-    } finally {
-      endRouteMutation();
-    }
+    await mutateRoute(
+      () =>
+        apiRequest("/api/route", {
+          method: "POST",
+          body: {
+            waypoints: routePoints,
+            speedKph: speed,
+            multiplier: rate,
+            intervalMs: 1000,
+            loop,
+          },
+        }),
+      () => "Route running",
+    );
   };
 
   const controlRoute = async (action: "pause" | "resume" | "stop") => {
-    const sameSession = beginRouteMutation();
-    try {
-      const data = await apiRequest("/api/route/control", {
-        method: "POST",
-        body: { action },
-      });
-      if (sameSession()) setRouteStatus(data.route);
-      onStatus(action === "stop" ? "Route stopped" : `Route ${data.route.status}`);
-    } catch (err) {
-      onStatus(apiErrorMessage(err));
-    } finally {
-      endRouteMutation();
-    }
+    await mutateRoute(
+      () => apiRequest("/api/route/control", { method: "POST", body: { action } }),
+      (route) => action === "stop" ? "Route stopped" : `Route ${route.status}`,
+    );
   };
 
   return (

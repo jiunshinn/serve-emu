@@ -552,10 +552,7 @@ input[type="checkbox"] {
 }
 .device-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
-  align-items: center;
-  padding: 8px 10px;
   border: 1px solid #25252d;
   border-radius: 8px;
   background: #111116;

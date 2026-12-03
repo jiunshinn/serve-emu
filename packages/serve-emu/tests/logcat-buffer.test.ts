@@ -95,7 +95,7 @@ describe("LogcatRingBuffer", () => {
 });
 
 describe("LogcatBatchPublisher", () => {
-  test("coalesces many appends into one scheduled snapshot", () => {
+  function publisherFixture(canceled: number[] = []) {
     let nextHandle = 1;
     const callbacks = new Map<number, () => void>();
     const published: LogcatBufferSnapshot[] = [];
@@ -108,8 +108,16 @@ describe("LogcatBatchPublisher", () => {
         callbacks.set(handle, callback);
         return handle;
       },
-      (handle) => callbacks.delete(handle),
+      (handle) => {
+        canceled.push(handle);
+        callbacks.delete(handle);
+      },
     );
+    return { publisher, published, callbacks, buffer };
+  }
+
+  test("coalesces many appends into one scheduled snapshot", () => {
+    const { publisher, published, callbacks } = publisherFixture();
 
     publisher.append([log("one")]);
     publisher.append([log("two"), log("three")]);
@@ -128,17 +136,7 @@ describe("LogcatBatchPublisher", () => {
   });
 
   test("clear shares a pending frame and publishes an empty snapshot", () => {
-    const callbacks = new Map<number, () => void>();
-    const published: LogcatBufferSnapshot[] = [];
-    const publisher = new LogcatBatchPublisher(
-      new LogcatRingBuffer(),
-      (snapshot) => published.push(snapshot),
-      (callback) => {
-        callbacks.set(1, callback);
-        return 1;
-      },
-      (handle) => callbacks.delete(handle),
-    );
+    const { publisher, published, callbacks } = publisherFixture();
 
     publisher.append([log("line")]);
     publisher.clear();
@@ -150,24 +148,8 @@ describe("LogcatBatchPublisher", () => {
   });
 
   test("flush cancels pending work and dispose prevents future work", () => {
-    let nextHandle = 1;
-    const callbacks = new Map<number, () => void>();
     const canceled: number[] = [];
-    const published: LogcatBufferSnapshot[] = [];
-    const buffer = new LogcatRingBuffer();
-    const publisher = new LogcatBatchPublisher(
-      buffer,
-      (snapshot) => published.push(snapshot),
-      (callback) => {
-        const handle = nextHandle++;
-        callbacks.set(handle, callback);
-        return handle;
-      },
-      (handle) => {
-        canceled.push(handle);
-        callbacks.delete(handle);
-      },
-    );
+    const { publisher, published, callbacks, buffer } = publisherFixture(canceled);
 
     publisher.append([log("line")]);
     publisher.flush();

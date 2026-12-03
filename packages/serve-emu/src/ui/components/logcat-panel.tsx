@@ -72,11 +72,12 @@ export function LogcatPanel() {
     setServerDrops({ queue: 0, source: 0 });
 
     const isCurrent = () => eventSourceRef.current === source;
-    source.addEventListener("ready", () => {
-      if (isCurrent()) setStatus("Streaming");
-    });
-    source.addEventListener("logs", (event) => {
-      if (!isCurrent()) return;
+    const listen = (type: string, handler: (event: Event) => void) =>
+      source.addEventListener(type, (event) => {
+        if (isCurrent()) handler(event);
+      });
+    listen("ready", () => setStatus("Streaming"));
+    listen("logs", (event) => {
       try {
         const data = JSON.parse((event as MessageEvent).data) as LogcatBatch;
         const lines = Array.isArray(data.lines)
@@ -98,23 +99,17 @@ export function LogcatPanel() {
       } catch {}
     });
     // Keep compatibility with older servers while clients roll forward.
-    source.addEventListener("log", (event) => {
-      if (!isCurrent()) return;
+    listen("log", (event) => {
       try {
         const line = parseLine(JSON.parse((event as MessageEvent).data));
         if (line) publisherRef.current?.append([line]);
       } catch {}
     });
-    source.addEventListener("close", () => {
-      if (isCurrent()) setStatus("Reconnecting");
-    });
-    source.addEventListener("error", (event) => {
-      if (!isCurrent()) return;
-      if (event instanceof MessageEvent && event.data) {
-        setStatus("Logcat error");
-      } else {
-        setStatus("Reconnecting");
-      }
+    listen("close", () => setStatus("Reconnecting"));
+    listen("error", (event) => {
+      setStatus(
+        event instanceof MessageEvent && event.data ? "Logcat error" : "Reconnecting",
+      );
     });
   };
 

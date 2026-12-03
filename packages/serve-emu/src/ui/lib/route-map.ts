@@ -85,6 +85,12 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+function assertPositive(value: number, name: string): void {
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new Error(`${name} must be a finite positive number`);
+  }
+}
+
 function assertZoom(zoom: number): void {
   if (!Number.isInteger(zoom) || zoom < 0 || zoom > MAX_WEB_MERCATOR_ZOOM) {
     throw new Error(`zoom must be an integer between 0 and ${MAX_WEB_MERCATOR_ZOOM}`);
@@ -412,12 +418,8 @@ export function routeViewportTransform(
   if (!Number.isFinite(centerWorld.x) || !Number.isFinite(centerWorld.y)) {
     throw new Error("centerWorld coordinates must be finite");
   }
-  if (!Number.isFinite(viewport.width) || viewport.width <= 0) {
-    throw new Error("viewport width must be a finite positive number");
-  }
-  if (!Number.isFinite(viewport.height) || viewport.height <= 0) {
-    throw new Error("viewport height must be a finite positive number");
-  }
+  assertPositive(viewport.width, "viewport width");
+  assertPositive(viewport.height, "viewport height");
 
   const wrappedWorldOffset =
     Math.round((centerWorld.x - route.anchorX) / route.worldSize) * route.worldSize;
