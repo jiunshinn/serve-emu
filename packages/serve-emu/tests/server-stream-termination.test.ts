@@ -6,16 +6,12 @@ import { parseFramePacket } from "../src/shared/frame-meta.ts";
 import {
   createHarness,
   fakeScrcpy,
+  health,
   response,
   waitFor,
   type Harness,
 } from "./helpers/server-harness.ts";
 import { deferred } from "./helpers/deferred.ts";
-
-async function health(harness: Harness) {
-  const res = await response(harness.request("/health"));
-  return { status: res.status, body: await res.json() };
-}
 
 async function waitForStatus(harness: Harness, status: string) {
   await waitFor(async () => (await health(harness)).body.status === status);

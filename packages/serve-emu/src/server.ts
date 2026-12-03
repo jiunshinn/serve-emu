@@ -732,14 +732,18 @@ export async function startServer(
   const sessions = primary.sessions;
   logReady(sessions.current);
 
-  try {
-    primary.activate();
-  } catch (err) {
+  /** Undoes startup that cannot finish, then hands the error back. */
+  const failStartup = async (err: unknown) => {
     stopRequested = true;
     clearInterval(idleSweep);
     primary.deviceRecovery.stop();
     await sessions.close("server startup failed");
-    throw err;
+    return err;
+  };
+  try {
+    primary.activate();
+  } catch (err) {
+    throw await failStartup(err);
   }
 
   const apiRouter = createApiRouter(createApiRoutes());
@@ -846,10 +850,7 @@ export async function startServer(
   try {
     server = serve<WsData>(serverOptions);
   } catch (err) {
-    stopRequested = true;
-    clearInterval(idleSweep);
-    primary.deviceRecovery.stop();
-    await sessions.close("server startup failed");
+    await failStartup(err);
     await uploads.close(
       new UploadManagerError("closed", "server startup failed", {
         serial: sessions.current.serial,

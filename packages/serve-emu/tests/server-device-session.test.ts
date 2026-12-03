@@ -71,7 +71,6 @@ describe("startServer device session lifecycle", () => {
     });
     expect(switchResponse.status).toBe(200);
     expect(started.session).toBe(b);
-    expect(started.session).toBe(b);
     expect(a.closeCalls).toBe(1);
 
     oldLocation.resolve();

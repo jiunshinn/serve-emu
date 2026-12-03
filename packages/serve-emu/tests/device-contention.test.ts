@@ -7,7 +7,7 @@ import { startServer } from "../src/server.ts";
 import { DeviceInUseError, startContentionProbe } from "../src/server/contention.ts";
 import type { DeviceContext } from "../src/server/types.ts";
 import { parseHealthResponse } from "../src/shared/api-contracts.ts";
-import { createHarness, fakeScrcpy, fakeWebSocket, response } from "./helpers/server-harness.ts";
+import { createHarness, fakeScrcpy, fakeWebSocket, postJson, response } from "./helpers/server-harness.ts";
 
 const HEADER = "Num       RefCount Protocol Flags    Type St Inode Path";
 // A connected socket (St 03), as a live session's sockets read on a device.
@@ -303,11 +303,6 @@ describe("/health contention and reset reasons (#76)", () => {
 
 describe("refusing a device another scrcpy session streams", () => {
   const OTHER = "scrcpy_1a2b3c4d";
-  const post = (body: unknown): RequestInit => ({
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
 
   /** Two devices; `others` lists foreign sessions per serial, and the fake
    * device also lists every session this server opened, closed or not. */
@@ -356,7 +351,7 @@ describe("refusing a device another scrcpy session streams", () => {
 
   test("a device switch answers 409 device-in-use and keeps the current device", async () => {
     const { h, opened } = await guardedHarness({ B: [OTHER] });
-    const res = await response(h.request("/api/devices/select", post({ serial: "B" })));
+    const res = await postJson(h, "/api/devices/select", { serial: "B" });
     expect(res.status).toBe(409);
     const body = await res.json();
     expect(body).toMatchObject({ ok: false, error: { code: "conflict", reason: "device-in-use" } });
@@ -375,9 +370,9 @@ describe("refusing a device another scrcpy session streams", () => {
 
   test("the server's own sessions, open or closed, never count", async () => {
     const { h, opened } = await guardedHarness({});
-    expect((await response(h.request("/api/devices/select", post({ serial: "B" })))).status).toBe(200);
+    expect((await postJson(h, "/api/devices/select", { serial: "B" })).status).toBe(200);
     // A's closed session still lists on the device; switching back reopens.
-    expect((await response(h.request("/api/devices/select", post({ serial: "A" })))).status).toBe(200);
+    expect((await postJson(h, "/api/devices/select", { serial: "A" })).status).toBe(200);
     expect((await response(h.request("/d/B/health"))).status).toBe(200);
     expect(opened.map((o) => o.serial)).toEqual(["A", "B", "A", "B"]);
   });

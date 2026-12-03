@@ -84,6 +84,12 @@ describe("fetchMetadataAllowed", () => {
     path = "/api/screenshot",
   ): Request =>
     new Request(`http://127.0.0.1:3300${path}`, { method, headers });
+  const navigation = (path: string, dest: string): Request =>
+    request(
+      { "sec-fetch-site": "cross-site", "sec-fetch-mode": "navigate", "sec-fetch-dest": dest },
+      "GET",
+      path,
+    );
 
   test("allows clients that send no Fetch Metadata", () => {
     expect(fetchMetadataAllowed(request({}))).toBe(true);
@@ -103,19 +109,7 @@ describe("fetchMetadataAllowed", () => {
   test("allows cross-site navigations to the UI in documents and frames", () => {
     for (const path of ["/", "/?token=secret", "/index.html"]) {
       for (const dest of ["document", "iframe"]) {
-        expect(
-          fetchMetadataAllowed(
-            request(
-              {
-                "sec-fetch-site": "cross-site",
-                "sec-fetch-mode": "navigate",
-                "sec-fetch-dest": dest,
-              },
-              "GET",
-              path,
-            ),
-          ),
-        ).toBe(true);
+        expect(fetchMetadataAllowed(navigation(path, dest))).toBe(true);
       }
     }
   });
@@ -123,19 +117,7 @@ describe("fetchMetadataAllowed", () => {
   test("rejects cross-site navigations to the API, /health, and /ws", () => {
     for (const path of ["/api", "/api/screenshot", "/api/logcat", "/health", "/ws"]) {
       for (const dest of ["document", "iframe"]) {
-        expect(
-          fetchMetadataAllowed(
-            request(
-              {
-                "sec-fetch-site": "cross-site",
-                "sec-fetch-mode": "navigate",
-                "sec-fetch-dest": dest,
-              },
-              "GET",
-              path,
-            ),
-          ),
-        ).toBe(false);
+        expect(fetchMetadataAllowed(navigation(path, dest))).toBe(false);
       }
     }
   });
