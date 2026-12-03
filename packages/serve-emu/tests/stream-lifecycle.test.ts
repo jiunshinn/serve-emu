@@ -30,6 +30,10 @@ function renderedLifecycle(): StreamLifecycleState {
   return reduce(state, { type: "frame-rendered", ...generationAt(state, 130) });
 }
 
+function recoveringAt(state: StreamLifecycleState, at: number): StreamLifecycleState {
+  return beginStreamGeneration(state, { phase: "recovering", reason: "decoder-recovery", at });
+}
+
 describe("stream lifecycle generations", () => {
   test("client events require a lifecycle boundary and reject delayed stats", () => {
     expect(classifyStreamEventGeneration(5, 4, false)).toBe("stale");
@@ -150,11 +154,7 @@ describe("stream lifecycle generations", () => {
 
   test("delayed old-generation transitions return the current object unchanged", () => {
     const old = renderedLifecycle();
-    const current = beginStreamGeneration(old, {
-      phase: "recovering",
-      reason: "decoder-recovery",
-      at: 1_000,
-    });
+    const current = recoveringAt(old, 1_000);
 
     const staleRender = reduce(current, {
       type: "frame-rendered",
@@ -206,11 +206,7 @@ describe("stream lifecycle generations", () => {
 
   test("maps boundary phases without inheriting prior rendered state", () => {
     const rendered = renderedLifecycle();
-    const recovering = beginStreamGeneration(rendered, {
-      phase: "recovering",
-      reason: "decoder-recovery",
-      at: 200,
-    });
+    const recovering = recoveringAt(rendered, 200);
     const disconnected = beginStreamGeneration(recovering, {
       phase: "disconnected",
       reason: "disconnect",
@@ -230,11 +226,7 @@ describe("stream lifecycle generations", () => {
 
   test("recovery cannot remain optimistic forever without a rendered frame", () => {
     const old = renderedLifecycle();
-    const recovering = beginStreamGeneration(old, {
-      phase: "recovering",
-      reason: "decoder-recovery",
-      at: 1_000,
-    });
+    const recovering = recoveringAt(old, 1_000);
 
     expect(deriveStreamDisplayStatus(recovering, 5_999)).toBe("recovering video");
     expect(deriveStreamDisplayStatus(recovering, 6_000)).toBe("waiting for video");
