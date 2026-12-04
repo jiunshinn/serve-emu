@@ -1,6 +1,5 @@
 import type { GeoFix } from "../../shared/api-contracts";
 
-/** A point on the route map: the shared location fix. */
 export type LocationPoint = GeoFix;
 
 export type WorldPoint = {
@@ -121,7 +120,6 @@ export function wrapLongitude(longitude: number): number {
   return ((((longitude + 180) % 360) + 360) % 360) - 180;
 }
 
-/** Returns the wrapped world copy nearest a reference x coordinate. */
 export function nearestWrappedWorldX(
   x: number,
   referenceX: number,

@@ -17,10 +17,6 @@ import {
   type ExecResult,
 } from "./exec.ts";
 
-// Shared building blocks for running adb: short-lived commands through the
-// bounded executor, long-running ones as child processes, one classifier for
-// "the device is gone", and one way to stop a child process.
-
 export type RunAdbOptions = Pick<ExecOpts, "timeout" | "maxBuffer" | "signal" | "lane"> & {
   execText?: typeof execText;
 };
@@ -48,7 +44,6 @@ export type AdbDeps = {
   signal?: AbortSignal;
 };
 
-/** A short-lived adb command's bounds and its name in errors. */
 export type AdbCommand = {
   /** Names the command in errors; must not contain user input. */
   operation: string;
@@ -109,7 +104,6 @@ export function throwIfAdbAborted(signal: AbortSignal | undefined, message: stri
 
 export type AdbChild = ChildProcessByStdio<null, Readable, Readable>;
 
-/** A long-running adb command (the scrcpy server, logcat) with piped output. */
 export function spawnAdb(
   serial: string,
   args: readonly string[],
@@ -158,7 +152,6 @@ export function isDeviceUnavailable(result: AdbStderr): boolean {
   return DEVICE_UNAVAILABLE_RE.test(stderr) || CONNECTION_CLOSED_RE.test(stderr);
 }
 
-/** The parts of an adb command's result that say whether and how it failed. */
 export type AdbOutcome = {
   status: number | null;
   stdout?: string | Buffer;

@@ -238,7 +238,6 @@ function isXmlWhitespace(code: number): boolean {
   return code === 32 || (code >= 9 && code <= 13);
 }
 
-/** Parse a uiautomator XML dump without requiring a live Android device. */
 export function parseAccessibilityXml(xml: string): AccessibilityNode[] {
   const nodes: AccessibilityNode[] = [];
   let index = 0;

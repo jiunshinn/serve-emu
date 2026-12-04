@@ -244,7 +244,6 @@ async function listWebcamsWithEmulator(
   });
 }
 
-/** Host webcams the emulator can assign to `-camera-back` or `-camera-front`. */
 export async function listWebcams(
   emulatorPath?: string,
   dependencies: EmulatorResolverDependencies = {},

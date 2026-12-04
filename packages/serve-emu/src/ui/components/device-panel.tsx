@@ -159,7 +159,6 @@ export function DevicePanel() {
 
 type SettingOption<Next> = { value: Next; label: string };
 
-/** A device setting's heading, status line, and one button per option. */
 function SettingPanel<Value, Next extends Value>({
   title,
   className,

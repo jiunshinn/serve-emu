@@ -9,7 +9,6 @@ import { deviceGet, jsonHandler, readObject } from "./device-route-helpers.ts";
 
 const MAX_LOGCAT_QUERY_BYTES = 200;
 
-/** GET and POST /api/screenshot: PNG bytes, or base64 JSON with ?format=base64. */
 const screenshot: ApiRouteHandler<ApiDependencies> = jsonHandler(
   async (req, deps) => {
     const png = await deps.runForContext(

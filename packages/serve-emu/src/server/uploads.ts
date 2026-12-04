@@ -37,10 +37,6 @@ function serverLimit(
   return resolved;
 }
 
-/**
- * The upload limits with their defaults applied, and the request body size
- * the server must accept for them. Throws on a limit that is out of range.
- */
 export function resolveUploadLimits(opts: {
   maxApkUploadBytes?: number;
   maxMediaUploadBytes?: number;
@@ -89,11 +85,8 @@ export function resolveUploadLimits(opts: {
   };
 }
 
-/** Multipart uploads staged to disk and then applied to a session's device. */
 export type UploadEndpoints = {
-  /** Stages the `apk` field and installs it; resolves with the install result. */
   install(context: DeviceContext, req: Request): Promise<unknown>;
-  /** Stages the `file` field and imports it into the device's media. */
   importFile(context: DeviceContext, req: Request): Promise<unknown>;
 };
 

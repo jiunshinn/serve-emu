@@ -36,7 +36,6 @@ const UINT32_RANGE = 0x100000000;
 const MAX_SAFE_HIGH32 = 0x001fffff;
 const UINT32_MASK_BIGINT = 0xffffffffn;
 
-/** Write a v2 frame-meta header into the first FRAME_META_HEADER_BYTES of `target`. */
 export function writeFrameMetaHeader(
   target: Uint8Array,
   meta: { isKey: boolean; pts: bigint; serverTsMs: number },

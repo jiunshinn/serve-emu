@@ -29,7 +29,6 @@ export function renderPackageReadme(rootReadme: string): string {
   return `${GENERATED_README_NOTICE}\n\n${rendered}`;
 }
 
-/** Pure comparison helper used by the CLI and tests. */
 export function checkPackageReadme(
   rootReadme: string,
   packageReadme: string,

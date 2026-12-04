@@ -20,7 +20,6 @@ async function acceptGesture(
   return Response.json({ ok: true, status: result.status });
 }
 
-/** One gesture of the given type from the JSON payload, recorded as `source`. */
 function gestureHandler(
   type: Gesture["type"],
   source: string,

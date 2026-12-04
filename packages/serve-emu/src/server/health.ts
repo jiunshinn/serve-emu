@@ -22,7 +22,6 @@ export type HealthSources = {
 const iso = (ms: number | null) =>
   ms === null ? null : new Date(ms).toISOString();
 
-/** The `/health` body for one device session: a pure read of its state. */
 export function buildHealthSnapshot(context: DeviceContext, sources: HealthSources) {
   const now = sources.nowMs;
   const recoverySnapshot: SessionRecoverySnapshot = sources.recovery ?? {

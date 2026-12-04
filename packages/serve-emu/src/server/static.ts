@@ -21,7 +21,6 @@ function acceptsGzip(header: string | null): boolean {
   return preferred > 0 && preferred >= (identity ?? 0);
 }
 
-/** Serves a file from the bundled UI directory, or a plain 404. */
 export async function serveStaticFile(
   root: string,
   pathname: string,
