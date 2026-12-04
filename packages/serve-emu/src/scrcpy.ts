@@ -25,6 +25,19 @@ const DEVICE_JAR_CACHE_PATH =
 const JAR_CACHE_HIT_MARKER = "__SERVE_EMU_JAR_CACHE_HIT__";
 const CONNECT_RETRY_INITIAL_MS = 10;
 const CONNECT_RETRY_MAX_MS = 50;
+function nextRetryDelay(ms: number): number {
+  return Math.min(Math.round(ms * 1.5), CONNECT_RETRY_MAX_MS);
+}
+
+/** Destroy a socket and swallow the errors an already-closed socket throws. */
+function destroyQuietly(socket: Socket | null | undefined): void {
+  try {
+    if (!socket?.destroyed) socket?.destroy();
+  } catch {}
+}
+
+/** About once a second of refused or empty connects, check the forward. */
+const FORWARD_CHECK_EVERY_ATTEMPTS = 20;
 
 type ScrcpyMeta = {
   deviceName: string;
@@ -528,9 +541,9 @@ type DeviceJarPaths = {
 /**
  * Verifies the content-addressed device cache and copies it to the session's
  * working path in one ADB shell round-trip on warm starts. On a cache miss
- * (missing, empty, truncated, or a device without `sha256sum`), pushes the jar
- * and runs one compound shell command to flush (`fsync` or fallback `sync`),
- * atomically publish the cache, and copy it to the working path.
+ * (missing, empty, truncated, or a device without `sha256sum`), pushes the jar,
+ * flushes it (best effort, `fsync` or fallback `sync`), then atomically
+ * publishes the cache and copies it to the working path in one shell call.
  */
 async function prepareDeviceServerJar(
   runtime: ScrcpyRuntime,
@@ -557,10 +570,17 @@ async function prepareDeviceServerJar(
     signal,
     "adb shell sha256sum",
   );
-  if (probe.status !== 0) {
+  if (probe.status === 0 && probe.stdout.includes(JAR_CACHE_HIT_MARKER)) return;
+  // A lost device fails the push the same way, so report it now. Any other
+  // failure (the transient `error: closed` channel race, a failed `cp`) is a
+  // cache miss: the push below rewrites both the cache and the working copy.
+  if (
+    probe.status !== 0 &&
+    isDeviceUnavailable(probe) &&
+    !isConnectionClosed(probe)
+  ) {
     throw commandFailure(serial, probeArgs, probe, "adb shell sha256sum");
   }
-  if (probe.stdout.includes(JAR_CACHE_HIT_MARKER)) return;
 
   await runAdbChecked(
     runtime,
@@ -570,11 +590,24 @@ async function prepareDeviceServerJar(
     signal,
   );
   // Flush the pushed bytes before the rename publishes them under the cache
-  // name (#121). Prefer per-file `fsync` over global `sync` when available so
-  // cold starts don't stall flushing unrelated dirty pages; sync stays best
-  // effort so a sync failure never breaks a start whose push succeeded.
+  // name (#121). Prefer per-file `fsync` over global `sync` so cold starts do
+  // not stall on unrelated dirty pages. Best effort, in its own step: a slow
+  // or failed flush must not fail a start whose push succeeded, and the
+  // sha256 check repairs a bad cache entry on the next start. An abort still
+  // stops startup.
+  try {
+    await runAdbChecked(
+      runtime,
+      serial,
+      ["shell", `fsync '${paths.temporary}' 2>/dev/null || sync`],
+      timeouts.copyMs,
+      signal,
+      "adb shell sync",
+    );
+  } catch (error) {
+    if (signal.aborted) throw error;
+  }
   const publishAndCopyScript =
-    `(fsync '${paths.temporary}' 2>/dev/null || sync 2>/dev/null || true); ` +
     `mv -f '${paths.temporary}' '${paths.cache}' && cp '${paths.cache}' '${paths.working}'`;
   await runAdbChecked(
     runtime,
@@ -694,71 +727,107 @@ async function waitForBootCompleted(
 async function connectVideoSocketWithRetry(
   runtime: ScrcpyRuntime,
   timeouts: ScrcpyTimeouts,
+  serial: string,
+  target: string,
   localPort: number,
   scid: string,
   signal: AbortSignal,
 ): Promise<{ sock: Socket; reader: FramedReader }> {
+  const label = `waiting for @scrcpy_${scid} aborted`;
   let retryDelayMs = CONNECT_RETRY_INITIAL_MS;
+  let failedAttempts = 0;
+  const retryLater = async () => {
+    failedAttempts++;
+    if (failedAttempts % FORWARD_CHECK_EVERY_ATTEMPTS === 0) {
+      await assertForwardPresent(
+        runtime,
+        timeouts,
+        serial,
+        target,
+        localPort,
+        signal,
+      );
+    }
+    await runtime.sleep(retryDelayMs, signal);
+    retryDelayMs = nextRetryDelay(retryDelayMs);
+  };
   while (true) {
-    throwIfAborted(signal, `waiting for @scrcpy_${scid} aborted`);
+    throwIfAborted(signal, label);
     let sock: Socket;
     try {
       sock = await runtime.connect(localPort, timeouts.connectMs, signal);
-    } catch (err) {
-      if (signal.aborted) {
-        throw abortError(signal, `waiting for @scrcpy_${scid} aborted`);
-      }
-      await runtime.sleep(retryDelayMs, signal);
-      retryDelayMs = Math.min(
-        Math.round(retryDelayMs * 1.5),
-        CONNECT_RETRY_MAX_MS,
-      );
+    } catch {
+      if (signal.aborted) throw abortError(signal, label);
+      await retryLater();
       continue;
     }
     if (signal.aborted) {
-      try {
-        if (!sock.destroyed) sock.destroy();
-      } catch {}
-      throw abortError(signal, `waiting for @scrcpy_${scid} aborted`);
+      destroyQuietly(sock);
+      throw abortError(signal, label);
     }
     // Listen before any await. Bun drops socket data that arrives while no
     // `data` listener is attached (#162), and scrcpy writes the dummy byte on
     // accept and the preamble as soon as it accepts the control socket.
     const reader = new FramedReader(sock);
-    const destroyOnAbort = () => {
-      try {
-        if (!sock.destroyed) sock.destroy();
-      } catch {}
-    };
-    signal.addEventListener("abort", destroyOnAbort, { once: true });
+    const destroySock = () => destroyQuietly(sock);
+    signal.addEventListener("abort", destroySock, { once: true });
+    // scrcpy writes the dummy byte right after accept. A socket that stays
+    // silent is a stuck adb stream, not scrcpy: close it (a clean EOF) and
+    // retry instead of waiting out the whole `socketReadyMs` window.
+    const silenceTimer = runtime.setTimer(destroySock, timeouts.connectMs);
     try {
       const firstByte = await reader.read(1, "header");
-      signal.removeEventListener("abort", destroyOnAbort);
-      throwIfAborted(signal, `waiting for @scrcpy_${scid} aborted`);
+      runtime.clearTimer(silenceTimer);
+      signal.removeEventListener("abort", destroySock);
+      throwIfAborted(signal, label);
       reader.prepend(firstByte);
       return { sock, reader };
     } catch (err) {
-      signal.removeEventListener("abort", destroyOnAbort);
-      try {
-        if (!sock.destroyed) sock.destroy();
-      } catch {}
-      if (signal.aborted) {
-        throw abortError(signal, `waiting for @scrcpy_${scid} aborted`);
-      }
+      runtime.clearTimer(silenceTimer);
+      signal.removeEventListener("abort", destroySock);
+      destroySock();
+      if (signal.aborted) throw abortError(signal, label);
       if (
         err instanceof ScrcpyStreamError &&
         (err.code === "clean-eof" || err.code === "socket-error")
       ) {
-        await runtime.sleep(retryDelayMs, signal);
-        retryDelayMs = Math.min(
-          Math.round(retryDelayMs * 1.5),
-          CONNECT_RETRY_MAX_MS,
-        );
+        await retryLater();
         continue;
       }
       throw err;
     }
   }
+}
+
+/**
+ * adb drops a forward when the device disconnects or the adb server
+ * restarts. Every connect then fails, so without this check socket discovery
+ * would retry until `socketReadyMs` and report a generic timeout.
+ */
+async function assertForwardPresent(
+  runtime: ScrcpyRuntime,
+  timeouts: ScrcpyTimeouts,
+  serial: string,
+  target: string,
+  localPort: number,
+  signal: AbortSignal,
+): Promise<void> {
+  const args = ["forward", "--list"];
+  const listed = await runAdbRaw(
+    runtime,
+    serial,
+    args,
+    timeouts.forwardMs,
+    signal,
+  );
+  // A failed listing proves nothing; keep retrying until the deadline.
+  if (listed.status !== 0) return;
+  if (forwardedPorts(listed.stdout, serial, target).includes(localPort)) return;
+  throw new CommandFailureError(
+    "adb-device-unavailable",
+    "adb forward failed: the device is unavailable",
+    `adb -s ${serial} forward tcp:${localPort} ${target} is gone`,
+  );
 }
 
 const MAX_READER_BUFFER_BYTES = 32 * 1024 * 1024;
@@ -777,18 +846,20 @@ export class ScrcpyStreamError extends Error {
   }
 }
 
+type FrameHeaderFields = {
+  size: number;
+  pts: bigint;
+  isConfig: boolean;
+  isKey: boolean;
+};
+
 type PacketPumpState = {
   protocol: ScrcpyProtocol;
   headroomBytes: number;
   onPacket: (packet: VideoPacket) => void;
   onEnd: () => void;
   onError: (err: ScrcpyStreamError) => void;
-  pendingHeader: {
-    size: number;
-    pts: bigint;
-    isConfig: boolean;
-    isKey: boolean;
-  } | null;
+  pendingHeader: FrameHeaderFields | null;
 };
 
 export class FramedReader {
@@ -889,22 +960,28 @@ export class FramedReader {
   private fail(e: ScrcpyStreamError) {
     if (this.err) return;
     this.err = e;
+    this.clearBuffer();
+    this.rejectWaiters(() => e);
+    const pump = this.pump;
+    this.pump = null;
+    if (pump) pump.onError(e);
+    destroyQuietly(this.sock);
+  }
+
+  private rejectWaiters(errorFor: (w: { kind: ReadKind; n: number }) => Error) {
+    while (this.waiterHead < this.waiters.length) {
+      const w = this.waiters[this.waiterHead++]!;
+      w.reject(errorFor(w));
+    }
+    this.waiters.length = 0;
+    this.waiterHead = 0;
+  }
+
+  private clearBuffer(): void {
     this.chunks.length = 0;
     this.chunkHead = 0;
     this.firstChunkOffset = 0;
     this.total = 0;
-    while (this.waiterHead < this.waiters.length) {
-      const w = this.waiters[this.waiterHead++]!;
-      w.reject(e);
-    }
-    this.waiters.length = 0;
-    this.waiterHead = 0;
-    const pump = this.pump;
-    this.pump = null;
-    if (pump) pump.onError(e);
-    try {
-      this.sock.destroy();
-    } catch {}
   }
 
   // Socket end/close. A pending header read with an empty buffer is a clean
@@ -912,25 +989,20 @@ export class FramedReader {
   private endStream() {
     if (this.err || this.ended) return;
     this.ended = true;
-    while (this.waiterHead < this.waiters.length) {
-      const w = this.waiters[this.waiterHead++]!;
-      const clean = w.kind === "header" && this.total === 0;
-      w.reject(
-        clean
-          ? new ScrcpyStreamError(
-              "clean-eof",
-              "scrcpy video stream ended cleanly",
-            )
-          : new ScrcpyStreamError(
-              w.kind === "header" ? "truncated-header" : "truncated-payload",
-              `scrcpy stream ended mid-${w.kind} (needed ${w.n}, had ${this.total})`,
-              { needed: w.n, had: this.total },
-            ),
-      );
-    }
-    this.waiters.length = 0;
-    this.waiterHead = 0;
+    this.rejectWaiters((w) => this.streamEndError(w.kind, w.n));
     if (this.pump) this.drainPump();
+  }
+
+  /** A clean frame-boundary EOF, or a truncation mid-header/payload. */
+  private streamEndError(kind: ReadKind, n: number): ScrcpyStreamError {
+    if (kind === "header" && this.total === 0) {
+      return new ScrcpyStreamError("clean-eof", "scrcpy video stream ended cleanly");
+    }
+    return new ScrcpyStreamError(
+      kind === "header" ? "truncated-header" : "truncated-payload",
+      `scrcpy stream ended mid-${kind} (needed ${n}, had ${this.total})`,
+      { needed: n, had: this.total },
+    );
   }
 
   read(n: number, kind: ReadKind): Promise<Buffer> {
@@ -939,19 +1011,7 @@ export class FramedReader {
       return Promise.resolve(this.consume(n));
     }
     if (this.ended && this.total < n) {
-      const clean = kind === "header" && this.total === 0;
-      return Promise.reject(
-        clean
-          ? new ScrcpyStreamError(
-              "clean-eof",
-              "scrcpy video stream ended cleanly",
-            )
-          : new ScrcpyStreamError(
-              kind === "header" ? "truncated-header" : "truncated-payload",
-              `scrcpy stream ended mid-${kind} (needed ${n}, had ${this.total})`,
-              { needed: n, had: this.total },
-            ),
-      );
+      return Promise.reject(this.streamEndError(kind, n));
     }
     return new Promise((resolve, reject) => {
       this.waiters.push({ n, kind, resolve, reject });
@@ -1003,10 +1063,7 @@ export class FramedReader {
   /** Drain device-to-host control messages after a control-only handshake. */
   discard(): void {
     this.discarding = true;
-    this.chunks.length = 0;
-    this.chunkHead = 0;
-    this.firstChunkOffset = 0;
-    this.total = 0;
+    this.clearBuffer();
   }
 
   private consume(n: number): Buffer {
@@ -1024,8 +1081,12 @@ export class FramedReader {
       }
       return out;
     }
+    return this.copyOut(n, 0);
+  }
 
-    const out = Buffer.allocUnsafe(n);
+  /** Copy `n` buffered bytes across chunks, leaving `offset` leading bytes. */
+  private copyOut(n: number, offset: number): Buffer {
+    const out = Buffer.allocUnsafe(offset + n);
     let written = 0;
     while (written < n) {
       const chunk = this.chunks[this.chunkHead];
@@ -1033,7 +1094,7 @@ export class FramedReader {
       const take = Math.min(n - written, available);
       chunk.copy(
         out,
-        written,
+        offset + written,
         this.firstChunkOffset,
         this.firstChunkOffset + take,
       );
@@ -1051,43 +1112,14 @@ export class FramedReader {
     n: number,
     headroom: number,
   ): { data: Buffer; frameBuffer?: Buffer } {
+    // A single-chunk frame is a view into the socket buffer with or without
+    // headroom; only a multi-chunk delta needs the leading SEMU header bytes.
     const first = this.chunks[this.chunkHead];
-    const firstAvailable = first.length - this.firstChunkOffset;
-    if (firstAvailable >= n) {
-      const out = first.subarray(
-        this.firstChunkOffset,
-        this.firstChunkOffset + n,
-      );
-      this.firstChunkOffset += n;
-      this.total -= n;
-      if (this.firstChunkOffset === first.length) {
-        this.advanceChunk();
-      }
-      return { data: out };
+    if (headroom === 0 || first.length - this.firstChunkOffset >= n) {
+      return { data: this.consume(n) };
     }
-
-    const out = Buffer.allocUnsafe(headroom + n);
-    let written = 0;
-    while (written < n) {
-      const chunk = this.chunks[this.chunkHead];
-      const available = chunk.length - this.firstChunkOffset;
-      const take = Math.min(n - written, available);
-      chunk.copy(
-        out,
-        headroom + written,
-        this.firstChunkOffset,
-        this.firstChunkOffset + take,
-      );
-      written += take;
-      this.firstChunkOffset += take;
-      this.total -= take;
-      if (this.firstChunkOffset === chunk.length) {
-        this.advanceChunk();
-      }
-    }
-    return headroom > 0
-      ? { data: out.subarray(headroom), frameBuffer: out }
-      : { data: out };
+    const out = this.copyOut(n, headroom);
+    return { data: out.subarray(headroom), frameBuffer: out };
   }
 
   private drainPump(): void {
@@ -1118,40 +1150,23 @@ export class FramedReader {
           size = header.readUInt32BE(8);
         }
 
-        if (pump.protocol === 4 && (hi & 0x80000000) !== 0) {
+        let header: FrameHeader;
+        try {
+          header = decodeFrameHeader(hi, lo, size, pump.protocol);
+        } catch (err) {
+          this.fail(err as ScrcpyStreamError);
+          return;
+        }
+        if (header.kind === "session") {
           pump.onPacket({
             type: "session",
-            width: lo,
-            height: size,
-            clientResized: (hi & 1) !== 0,
+            width: header.width,
+            height: header.height,
+            clientResized: header.clientResized,
           });
           continue;
         }
-        if (size === 0 || size > 16 * 1024 * 1024) {
-          this.fail(
-            new ScrcpyStreamError(
-              "invalid-frame-size",
-              `invalid scrcpy frame size: ${size}`,
-              { size },
-            ),
-          );
-          return;
-        }
-        let isConfig: boolean;
-        let isKey: boolean;
-        let ptsHi: number;
-        if (pump.protocol === 4) {
-          isConfig = (hi & 0x40000000) !== 0;
-          isKey = (hi & 0x20000000) !== 0;
-          ptsHi = hi & 0x1fffffff;
-        } else {
-          isConfig = (hi & 0x80000000) !== 0;
-          isKey = (hi & 0x40000000) !== 0;
-          ptsHi = hi & 0x3fffffff;
-        }
-        const pts =
-          ptsHi === 0 ? BigInt(lo) : (BigInt(ptsHi) << 32n) | BigInt(lo);
-        pump.pendingHeader = { size, pts, isConfig, isKey };
+        pump.pendingHeader = header;
       }
 
       const pending = pump.pendingHeader;
@@ -1229,50 +1244,68 @@ export class FramedReader {
   }
 }
 
-export function parseFrameHeader(
-  header: Buffer,
-  protocol: ScrcpyProtocol,
-):
+type FrameHeader =
   | { kind: "session"; width: number; height: number; clientResized: boolean }
-  | {
-      kind: "frame";
-      size: number;
-      pts: bigint;
-      isConfig: boolean;
-      isKey: boolean;
-    } {
-  const hi = header.readUInt32BE(0);
-  const lo = header.readUInt32BE(4);
-  const size = header.readUInt32BE(8);
-  if (protocol === 4 && (hi & 0x80000000) !== 0) {
+  | ({ kind: "frame" } & FrameHeaderFields);
+
+// Flag bits of the 64-bit PTS field, as masks on its high 32-bit word.
+// Layouts: ../docs/protocol.md.
+const PACKET_V3_FLAG_CONFIG = 0x80000000;
+const PACKET_V3_FLAG_KEY_FRAME = 0x40000000;
+const PACKET_V3_PTS_HIGH_MASK = 0x3fffffff;
+const PACKET_V4_FLAG_SESSION = 0x80000000;
+const PACKET_V4_FLAG_CONFIG = 0x40000000;
+const PACKET_V4_FLAG_KEY_FRAME = 0x20000000;
+const PACKET_V4_PTS_HIGH_MASK = 0x1fffffff;
+const PACKET_V4_SESSION_CLIENT_RESIZED = 0x1;
+const MAX_FRAME_BYTES = 16 * 1024 * 1024;
+
+/**
+ * Decodes a 12-byte scrcpy packet header from its three big-endian words:
+ * the PTS high and low words and the size. The only header decoder: both
+ * `readFrame` and the push pump use it.
+ */
+function decodeFrameHeader(
+  hi: number,
+  lo: number,
+  size: number,
+  protocol: ScrcpyProtocol,
+): FrameHeader {
+  if (protocol === 4 && (hi & PACKET_V4_FLAG_SESSION) !== 0) {
     return {
       kind: "session",
       width: lo,
       height: size,
-      clientResized: (hi & 1) !== 0,
+      clientResized: (hi & PACKET_V4_SESSION_CLIENT_RESIZED) !== 0,
     };
   }
-  if (size === 0 || size > 16 * 1024 * 1024) {
+  if (size === 0 || size > MAX_FRAME_BYTES) {
     throw new ScrcpyStreamError(
       "invalid-frame-size",
       `invalid scrcpy frame size: ${size}`,
       { size },
     );
   }
-  let isConfig: boolean;
-  let isKey: boolean;
-  let ptsHi: number;
-  if (protocol === 4) {
-    isConfig = (hi & 0x40000000) !== 0;
-    isKey = (hi & 0x20000000) !== 0;
-    ptsHi = hi & 0x1fffffff;
-  } else {
-    isConfig = (hi & 0x80000000) !== 0;
-    isKey = (hi & 0x40000000) !== 0;
-    ptsHi = hi & 0x3fffffff;
-  }
+  const v4 = protocol === 4;
+  const isConfig =
+    (hi & (v4 ? PACKET_V4_FLAG_CONFIG : PACKET_V3_FLAG_CONFIG)) !== 0;
+  const isKey =
+    (hi & (v4 ? PACKET_V4_FLAG_KEY_FRAME : PACKET_V3_FLAG_KEY_FRAME)) !== 0;
+  const ptsHi = hi & (v4 ? PACKET_V4_PTS_HIGH_MASK : PACKET_V3_PTS_HIGH_MASK);
   const pts = ptsHi === 0 ? BigInt(lo) : (BigInt(ptsHi) << 32n) | BigInt(lo);
   return { kind: "frame", size, pts, isConfig, isKey };
+}
+
+export function parseFrameHeader(
+  header: Buffer,
+  protocol: ScrcpyProtocol,
+): FrameHeader {
+  return decodeFrameHeader(
+    header.readUInt32BE(0),
+    header.readUInt32BE(4),
+    header.readUInt32BE(8),
+    protocol,
+  );
 }
 
 async function connectOnce(
@@ -1331,60 +1364,31 @@ export function parseVideoPreamble(buf: Buffer): {
   protocol: ScrcpyProtocol;
   extra: Buffer;
 } {
+  const inRange = (n: number) => n >= 1 && n <= 16_384;
+  // Protocol 4 adds session flags before width/height; protocol 3 does not.
+  // A candidate that fails its own layout still falls through to the other.
   for (const offset of [0, 1]) {
-    const streamMetaOffset = offset + 64;
-
-    if (streamMetaOffset + 16 <= buf.length) {
-      const codecId = buf.readUInt32BE(streamMetaOffset);
-      const sessionFlags = buf.readUInt32BE(streamMetaOffset + 4);
-      const width = buf.readUInt32BE(streamMetaOffset + 8);
-      const height = buf.readUInt32BE(streamMetaOffset + 12);
-      const codecName = CODEC_NAMES[codecId];
-      if (
-        codecName &&
-        (sessionFlags & 0x80000000) !== 0 &&
-        width >= 1 &&
-        height >= 1 &&
-        width <= 16_384 &&
-        height <= 16_384
-      ) {
-        const nameBuf = buf.subarray(offset, offset + 64);
-        const deviceName = nameBuf.toString("utf8").replace(/\0+$/, "");
-        return {
-          deviceName,
-          codecName,
-          width,
-          height,
-          protocol: 4,
-          extra: buf.subarray(streamMetaOffset + 16),
-        };
-      }
+    const meta = offset + 64;
+    for (const [protocol, tail, sizeOffset] of [
+      [4, 16, 8],
+      [3, 12, 4],
+    ] as const) {
+      if (meta + tail > buf.length) continue;
+      const codecName = CODEC_NAMES[buf.readUInt32BE(meta)];
+      if (!codecName) continue;
+      if (protocol === 4 && (buf.readUInt32BE(meta + 4) & 0x80000000) === 0) continue;
+      const width = buf.readUInt32BE(meta + sizeOffset);
+      const height = buf.readUInt32BE(meta + sizeOffset + 4);
+      if (!inRange(width) || !inRange(height)) continue;
+      return {
+        deviceName: buf.subarray(offset, offset + 64).toString("utf8").replace(/\0+$/, ""),
+        codecName,
+        width,
+        height,
+        protocol,
+        extra: buf.subarray(meta + tail),
+      };
     }
-
-    if (streamMetaOffset + 12 > buf.length) continue;
-    const codecId = buf.readUInt32BE(streamMetaOffset);
-    const width = buf.readUInt32BE(streamMetaOffset + 4);
-    const height = buf.readUInt32BE(streamMetaOffset + 8);
-    const codecName = CODEC_NAMES[codecId];
-    if (
-      !codecName ||
-      width < 1 ||
-      height < 1 ||
-      width > 16_384 ||
-      height > 16_384
-    )
-      continue;
-
-    const nameBuf = buf.subarray(offset, offset + 64);
-    const deviceName = nameBuf.toString("utf8").replace(/\0+$/, "");
-    return {
-      deviceName,
-      codecName,
-      width,
-      height,
-      protocol: 3,
-      extra: buf.subarray(streamMetaOffset + 12),
-    };
   }
 
   throw new ScrcpyStreamError(
@@ -1445,12 +1449,8 @@ export async function startScrcpy(
     if (closeTask) return closeTask;
     opts.signal?.removeEventListener("abort", externalAbort);
     startupController.abort(reason);
-    try {
-      videoSock?.destroy();
-    } catch {}
-    try {
-      controlSock?.destroy();
-    } catch {}
+    destroyQuietly(videoSock);
+    destroyQuietly(controlSock);
     // SIGTERM goes out now; the cleanup below waits for the exit (escalating
     // to SIGKILL) before removing forwards and jars.
     const stopping =
@@ -1539,10 +1539,24 @@ export async function startScrcpy(
     throwIfAborted(startupController.signal, "scrcpy startup aborted");
 
     // Device jar preparation and host ADB port forwarding are independent:
-    // run them concurrently to cut a full ADB round-trip from startup.
+    // run them concurrently to cut a full ADB round-trip from startup. When
+    // one fails, abort the other and wait for it to settle (each adb step
+    // waits out ADB_CANCELLATION_SETTLE_MS) before cleanup runs, so a forward
+    // or jar it creates late is still removed.
     jarPreparationStarted = true;
     forwardAttempted = true;
-    const [, forwardedPort] = await Promise.all([
+    const firstFailure: { error?: unknown; set: boolean } = { set: false };
+    const failFast = (error: unknown): never => {
+      if (!firstFailure.set) {
+        firstFailure.set = true;
+        firstFailure.error = error;
+        startupController.abort(
+          error instanceof Error ? error : new Error(String(error)),
+        );
+      }
+      throw error;
+    };
+    const [jarResult, forwardResult] = await Promise.allSettled([
       prepareDeviceServerJar(
         runtime,
         timeouts,
@@ -1551,7 +1565,7 @@ export async function startScrcpy(
         fingerprint,
         jarPaths,
         startupController.signal,
-      ),
+      ).catch(failFast),
       forwardAbstractSocket(
         runtime,
         timeouts,
@@ -1565,9 +1579,12 @@ export async function startScrcpy(
         localPort = port;
         forwardSettledCleanly = true;
         return port;
-      }),
+      }, failFast),
     ]);
-    localPort = forwardedPort;
+    if (firstFailure.set) throw firstFailure.error;
+    if (jarResult.status === "rejected") throw jarResult.reason;
+    if (forwardResult.status === "rejected") throw forwardResult.reason;
+    localPort = forwardResult.value;
     throwIfAborted(startupController.signal, "scrcpy startup aborted");
 
     proc = runtime.spawnAdb(serial, [
@@ -1636,6 +1653,8 @@ export async function startScrcpy(
         connectVideoSocketWithRetry(
           runtime,
           timeouts,
+          serial,
+          forwardTarget,
           localPort!,
           scid,
           signal,
@@ -1657,6 +1676,24 @@ export async function startScrcpy(
     throwIfAborted(startupController.signal, "scrcpy startup aborted");
     controlSock.on("data", () => {});
 
+    const session = (
+      meta: ScrcpyMeta,
+      protocol: ScrcpyProtocol,
+      read: ScrcpySession["readFrame"],
+    ): ScrcpySession => ({
+      transport: "scrcpy",
+      meta,
+      protocol,
+      videoReader: reader,
+      controlSocket: controlSock!,
+      proc: proc!,
+      scid,
+      localPort: localPort!,
+      serial,
+      readFrame: read,
+      close: () => closeWithReason(new Error("scrcpy session closed")),
+    });
+
     if (opts.video === false) {
       const deviceMeta = await withDeadline(
         runtime,
@@ -1671,24 +1708,16 @@ export async function startScrcpy(
       }
       reader.discard();
       startupComplete = true;
-      return {
-        transport: "scrcpy",
-        meta: {
+      return session(
+        {
           deviceName: deviceMeta.subarray(1).toString("utf8").replace(/\0+$/, ""),
           codecId: "h264",
           width: 0,
           height: 0,
         },
-        protocol: 4,
-        videoReader: reader,
-        controlSocket: controlSock,
-        proc,
-        scid,
-        localPort,
-        serial,
-        readFrame: async () => null,
-        close: () => closeWithReason(new Error("scrcpy session closed")),
-      };
+        4,
+        async () => null,
+      );
     }
 
     const preambleBytes = await withDeadline(
@@ -1710,24 +1739,16 @@ export async function startScrcpy(
     reader.prepend(preamble.extra);
     startupComplete = true;
 
-    return {
-      transport: "scrcpy",
-      meta: {
+    return session(
+      {
         deviceName: preamble.deviceName,
         codecId: preamble.codecName,
         width: preamble.width,
         height: preamble.height,
       },
-      protocol: preamble.protocol,
-      videoReader: reader,
-      controlSocket: controlSock,
-      proc,
-      scid,
-      localPort,
-      serial,
-      readFrame: () => readFrame(reader, preamble.protocol),
-      close: () => closeWithReason(new Error("scrcpy session closed")),
-    };
+      preamble.protocol,
+      () => readFrame(reader, preamble.protocol),
+    );
   } catch (err) {
     const error = err instanceof Error ? err : new Error(String(err));
     startupController.abort(error);
@@ -1767,12 +1788,8 @@ export async function readFrame(
 
   const parsed = parseFrameHeader(header, protocol);
   if (parsed.kind === "session") {
-    return {
-      type: "session",
-      width: parsed.width,
-      height: parsed.height,
-      clientResized: parsed.clientResized,
-    };
+    const { width, height, clientResized } = parsed;
+    return { type: "session", width, height, clientResized };
   }
 
   const data =

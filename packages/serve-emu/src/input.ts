@@ -1,3 +1,8 @@
+import {
+  parseGesture as parseSharedGesture,
+  type Gesture,
+} from "./shared/control-contracts.ts";
+
 // Canonical control-message layout and upgrade checklist: ../docs/protocol.md
 // ControlMessage type codes validated against the pinned scrcpy server.
 const TYPE_INJECT_KEYCODE = 0;
@@ -27,120 +32,20 @@ const PRESSURE_FULL = 0xffff;
 const BUTTON_PRIMARY = 1;
 const RESET_VIDEO_PACKET = Buffer.from([TYPE_RESET_VIDEO]);
 
-export type Gesture =
-  | { type: "tap"; x: number; y: number }
-  | { type: "swipe"; x1: number; y1: number; x2: number; y2: number; durationMs?: number }
-  | { type: "touch"; action: "down" | "move" | "up"; x: number; y: number; pointerId?: number }
-  | { type: "key"; keycode: number; action?: "down" | "up"; metaState?: number }
-  | { type: "text"; text: string }
-  | { type: "back" }
-  | { type: "home" }
-  | { type: "recents" }
-  | { type: "power" };
+export type { Gesture };
 
 export type Screen = { width: number; height: number };
 
 export const MAX_TEXT_BYTES = 300;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function finiteNumber(value: unknown, name: string): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new Error(`${name} must be a finite number`);
-  }
-  return value;
-}
-
-function unitNumber(value: unknown, name: string): number {
-  const n = finiteNumber(value, name);
-  if (n < 0 || n > 1) throw new Error(`${name} must be between 0 and 1`);
-  return n;
-}
-
-function optionalDurationMs(value: unknown): number | undefined {
-  if (value === undefined) return undefined;
-  const n = finiteNumber(value, "durationMs");
-  if (n < 0 || n > 10_000) throw new Error("durationMs must be between 0 and 10000");
-  return n;
-}
-
-function optionalPointerId(value: unknown): number | undefined {
-  if (value === undefined) return undefined;
-  const n = finiteNumber(value, "pointerId");
-  if (!Number.isInteger(n) || n < 0 || n > Number.MAX_SAFE_INTEGER) {
-    throw new Error("pointerId must be a non-negative safe integer");
-  }
-  return n;
-}
-
-function keycode(value: unknown): number {
-  const n = finiteNumber(value, "keycode");
-  if (!Number.isInteger(n) || n < 0 || n > 10_000) {
-    throw new Error("keycode must be an integer between 0 and 10000");
-  }
-  return n;
-}
-
-function optionalKeyAction(value: unknown): "down" | "up" | undefined {
-  if (value === undefined) return undefined;
-  if (value !== "down" && value !== "up") throw new Error("key action must be down or up");
-  return value;
-}
-
-// Android KeyEvent meta state bitmask (AMETA_*), e.g. shift/ctrl/alt combos.
-function optionalMetaState(value: unknown): number | undefined {
-  if (value === undefined) return undefined;
-  const n = finiteNumber(value, "metaState");
-  if (!Number.isInteger(n) || n < 0 || n > 0x7fffffff) {
-    throw new Error("metaState must be a non-negative 32-bit integer");
-  }
-  return n;
-}
-
 function truncateTextUtf8(text: string): string {
-  const byteLen = Buffer.byteLength(text, "utf8");
-  if (byteLen === text.length) {
-    return byteLen <= MAX_TEXT_BYTES ? text : text.slice(0, MAX_TEXT_BYTES);
-  }
-  let total = 0;
-  let i = 0;
-  let hasLoneSurrogate = false;
-  const len = text.length;
-  while (i < len) {
-    const code = text.charCodeAt(i);
-    let step = 1;
-    let bytes: number;
-    if (code <= 0x7f) {
-      bytes = 1;
-    } else if (code <= 0x7ff) {
-      bytes = 2;
-    } else if (code >= 0xd800 && code <= 0xdfff) {
-      if (
-        code <= 0xdbff &&
-        i + 1 < len &&
-        (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00
-      ) {
-        bytes = 4;
-        step = 2;
-      } else {
-        bytes = 3;
-        hasLoneSurrogate = true;
-      }
-    } else {
-      bytes = 3;
-    }
-    if (total + bytes > MAX_TEXT_BYTES) break;
-    total += bytes;
-    i += step;
-  }
-  const sliced = i === len ? text : text.slice(0, i);
-  return hasLoneSurrogate ? Buffer.from(sliced, "utf8").toString("utf8") : sliced;
-}
-
-function textBytes(text: string): Buffer {
-  return Buffer.from(truncateTextUtf8(text), "utf8");
+  // Encoding first also canonicalizes lone surrogates to the U+FFFD bytes
+  // scrcpy receives, so the truncated string and packet always agree.
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.length <= MAX_TEXT_BYTES) return bytes.toString("utf8");
+  let end = MAX_TEXT_BYTES;
+  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--;
+  return bytes.subarray(0, end).toString("utf8");
 }
 
 export function normalizeTextForControl(text: string): string {
@@ -148,52 +53,12 @@ export function normalizeTextForControl(text: string): string {
 }
 
 export function parseGesture(value: unknown): Gesture {
-  if (!isRecord(value) || typeof value.type !== "string") {
-    throw new Error("message must be a gesture object");
-  }
-
-  switch (value.type) {
-    case "tap":
-      return { type: "tap", x: unitNumber(value.x, "x"), y: unitNumber(value.y, "y") };
-    case "swipe":
-      return {
-        type: "swipe",
-        x1: unitNumber(value.x1, "x1"),
-        y1: unitNumber(value.y1, "y1"),
-        x2: unitNumber(value.x2, "x2"),
-        y2: unitNumber(value.y2, "y2"),
-        durationMs: optionalDurationMs(value.durationMs),
-      };
-    case "touch": {
-      if (value.action !== "down" && value.action !== "move" && value.action !== "up") {
-        throw new Error("touch action must be down, move, or up");
-      }
-      return {
-        type: "touch",
-        action: value.action,
-        x: unitNumber(value.x, "x"),
-        y: unitNumber(value.y, "y"),
-        pointerId: optionalPointerId(value.pointerId),
-      };
-    }
-    case "key":
-      return {
-        type: "key",
-        keycode: keycode(value.keycode),
-        action: optionalKeyAction(value.action),
-        metaState: optionalMetaState(value.metaState),
-      };
-    case "text":
-      if (typeof value.text !== "string") throw new Error("text must be a string");
-      return { type: "text", text: truncateTextUtf8(value.text) };
-    case "back":
-    case "home":
-    case "recents":
-    case "power":
-      return { type: value.type };
-    default:
-      throw new Error(`unsupported gesture type: ${value.type}`);
-  }
+  const gesture = parseSharedGesture(value);
+  // The shared parser bounds every field but leaves text untruncated; the
+  // control side additionally clamps text to MAX_TEXT_BYTES before recording.
+  return gesture.type === "text"
+    ? { type: "text", text: truncateTextUtf8(gesture.text) }
+    : gesture;
 }
 
 function touchPacket(
@@ -240,7 +105,8 @@ function keyPacket(action: number, keycode: number, metaState = 0): Buffer {
 }
 
 function textPacket(text: string): Buffer {
-  const bytes = textBytes(text);
+  // Callers pass text already normalized by parseGesture/compileGesture.
+  const bytes = Buffer.from(text, "utf8");
   const len = bytes.length;
   const buf = Buffer.allocUnsafe(5 + len);
   buf[0] = TYPE_INJECT_TEXT;
@@ -299,58 +165,41 @@ export function compileGesture(
     steps.push({ delayMs, packet });
     bytes += packet.length;
   };
+  const pressKey = (code: number) => {
+    append(keyPacket(ACTION_DOWN, code));
+    append(keyPacket(ACTION_UP, code));
+  };
 
   switch (normalized.type) {
     case "tap": {
-      append(
-        touchPacket(
-          ACTION_DOWN,
-          px(normalized.x),
-          py(normalized.y),
-          screen,
-        ),
-      );
-      append(
-        touchPacket(
-          ACTION_UP,
-          px(normalized.x),
-          py(normalized.y),
-          screen,
-        ),
-        20,
-      );
+      const x = px(normalized.x);
+      const y = py(normalized.y);
+      append(touchPacket(ACTION_DOWN, x, y, screen));
+      append(touchPacket(ACTION_UP, x, y, screen), 20);
       break;
     }
     case "swipe": {
+      const { x1, y1, x2, y2 } = normalized;
       const dur = Math.max(80, normalized.durationMs ?? 250);
       const stepCount = Math.max(8, Math.round(dur / 16));
       const stepDelayMs = dur / stepCount;
-      append(
-        touchPacket(
-          ACTION_DOWN,
-          px(normalized.x1),
-          py(normalized.y1),
-          screen,
-        ),
-      );
+      append(touchPacket(ACTION_DOWN, px(x1), py(y1), screen));
       for (let i = 1; i < stepCount; i++) {
         const t = i / stepCount;
-        const x = px(normalized.x1 + (normalized.x2 - normalized.x1) * t);
-        const y = py(normalized.y1 + (normalized.y2 - normalized.y1) * t);
-        append(touchPacket(ACTION_MOVE, x, y, screen), stepDelayMs);
+        append(
+          touchPacket(
+            ACTION_MOVE,
+            px(x1 + (x2 - x1) * t),
+            py(y1 + (y2 - y1) * t),
+            screen,
+          ),
+          stepDelayMs,
+        );
       }
-      append(
-        touchPacket(
-          ACTION_UP,
-          px(normalized.x2),
-          py(normalized.y2),
-          screen,
-        ),
-        stepDelayMs,
-      );
+      append(touchPacket(ACTION_UP, px(x2), py(y2), screen), stepDelayMs);
       break;
     }
-    case "touch": {
+    case "touch":
       append(
         touchPacket(
           actionCode(normalized.action),
@@ -361,15 +210,12 @@ export function compileGesture(
         ),
       );
       break;
-    }
     case "key": {
       const metaState = normalized.metaState ?? 0;
-      if (normalized.action === "down") {
+      if (normalized.action !== "up") {
         append(keyPacket(ACTION_DOWN, normalized.keycode, metaState));
-      } else if (normalized.action === "up") {
-        append(keyPacket(ACTION_UP, normalized.keycode, metaState));
-      } else {
-        append(keyPacket(ACTION_DOWN, normalized.keycode, metaState));
+      }
+      if (normalized.action !== "down") {
         append(keyPacket(ACTION_UP, normalized.keycode, metaState));
       }
       break;
@@ -382,16 +228,9 @@ export function compileGesture(
       append(backOrScreenOnPacket(ACTION_UP));
       break;
     case "home":
-      append(keyPacket(ACTION_DOWN, KEY.home));
-      append(keyPacket(ACTION_UP, KEY.home));
-      break;
     case "recents":
-      append(keyPacket(ACTION_DOWN, KEY.recents));
-      append(keyPacket(ACTION_UP, KEY.recents));
-      break;
     case "power":
-      append(keyPacket(ACTION_DOWN, KEY.power));
-      append(keyPacket(ACTION_UP, KEY.power));
+      pressKey(KEY[normalized.type]);
       break;
   }
 

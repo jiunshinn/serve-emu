@@ -1,5 +1,6 @@
 import type { ApiDependencies } from "../dependencies.ts";
-import type { ApiRoute } from "../router.ts";
+import type { ApiRoute, ApiRouteHandler } from "../router.ts";
+import { jsonHandler, readObject } from "./device-route-helpers.ts";
 
 /**
  * Answers a multipart upload: its result as JSON, or the mapped error after
@@ -20,142 +21,79 @@ async function uploadResponse(
   }
 }
 
+const optionalText = (value: unknown): string | undefined =>
+  typeof value === "string" && value.trim() ? value : undefined;
+
 /** Runs an app action on the current session with the JSON object payload. */
-async function appAction(
-  deps: ApiDependencies,
-  req: Request,
+function deviceAction(
   action: (
+    device: ApiDependencies["device"],
+    serial: string,
     payload: Record<string, unknown>,
     signal: AbortSignal,
-  ) => unknown | Promise<unknown>,
-): Promise<Response> {
-  const {
-    readJsonBody,
-    MAX_JSON_BODY_BYTES,
-    requestContext: context,
-    runForContext,
-    errorResponse,
-  } = deps;
-  try {
-    const payload = await readJsonBody(req, MAX_JSON_BODY_BYTES, context);
-    if (
-      typeof payload !== "object" ||
-      payload === null ||
-      Array.isArray(payload)
-    ) {
-      throw new Error("payload must be an object");
-    }
-    const result = await runForContext(
-      context,
-      (_captured, signal) =>
-        Promise.resolve(action(payload as Record<string, unknown>, signal)),
-      req.signal,
+  ) => unknown,
+): ApiRouteHandler<ApiDependencies> {
+  return jsonHandler(async (req, deps) => {
+    const payload = await readObject(req, deps, "payload must be an object");
+    return Response.json(
+      await deps.runForContext(
+        deps.requestContext,
+        (context, signal) =>
+          Promise.resolve(action(deps.device, context.serial, payload, signal)),
+        req.signal,
+      ),
     );
-    return Response.json(result);
-  } catch (err) {
-    return errorResponse(err);
-  }
+  });
 }
+
+type AppAction = (
+  device: ApiDependencies["device"],
+  serial: string,
+  body: Record<string, unknown>,
+  signal: AbortSignal,
+) => unknown;
+
+const APP_ACTIONS: readonly (readonly [string, AppAction])[] = [
+  ["/api/apps/launch", (device, serial, body, signal) =>
+    device.launchApp(
+      serial,
+      String(body.packageName ?? ""),
+      optionalText(body.activity),
+      signal,
+    )],
+  ["/api/deep-link", (device, serial, body, signal) =>
+    device.openDeepLink(serial, String(body.url ?? ""), optionalText(body.packageName), signal)],
+  ["/api/apps/clear", (device, serial, body, signal) =>
+    device.clearAppData(serial, String(body.packageName ?? ""), signal)],
+  ["/api/apps/force-stop", (device, serial, body, signal) =>
+    device.forceStopApp(serial, String(body.packageName ?? ""), signal)],
+  ["/api/apps/grant", (device, serial, body, signal) =>
+    device.grantPermission(
+      serial,
+      String(body.packageName ?? ""),
+      String(body.permission ?? ""),
+      signal,
+    )],
+];
 
 export function applicationRoutes(): ApiRoute<ApiDependencies>[] {
   return [
     {
       method: "POST",
       path: "/api/apps/install",
-      handler: async ({ request: req, deps }) => {
-        const { uploads, requestContext } = deps;
-        return uploadResponse(deps, req, () =>
-          uploads.install(requestContext, req),
-        );
-      },
+      handler: ({ request: req, deps }) =>
+        uploadResponse(deps, req, () => deps.uploads.install(deps.requestContext, req)),
     },
     {
       method: "POST",
       path: "/api/files/import",
-      handler: async ({ request: req, deps }) => {
-        const { uploads, requestContext } = deps;
-        return uploadResponse(deps, req, () =>
-          uploads.importFile(requestContext, req),
-        );
-      },
+      handler: ({ request: req, deps }) =>
+        uploadResponse(deps, req, () => deps.uploads.importFile(deps.requestContext, req)),
     },
-    {
-      method: "POST",
-      path: "/api/apps/launch",
-      handler: async ({ request: req, deps }) => {
-        const { requestContext, device } = deps;
-        return appAction(deps, req, (payload, signal) =>
-          device.launchApp(
-            requestContext.serial,
-            String(payload.packageName ?? ""),
-            typeof payload.activity === "string" && payload.activity.trim()
-              ? payload.activity
-              : undefined,
-            signal,
-          ),
-        );
-      },
-    },
-    {
-      method: "POST",
-      path: "/api/deep-link",
-      handler: async ({ request: req, deps }) => {
-        const { requestContext, device } = deps;
-        return appAction(deps, req, (payload, signal) =>
-          device.openDeepLink(
-            requestContext.serial,
-            String(payload.url ?? ""),
-            typeof payload.packageName === "string" &&
-              payload.packageName.trim()
-              ? payload.packageName
-              : undefined,
-            signal,
-          ),
-        );
-      },
-    },
-    {
-      method: "POST",
-      path: "/api/apps/clear",
-      handler: async ({ request: req, deps }) => {
-        const { requestContext, device } = deps;
-        return appAction(deps, req, (payload, signal) =>
-          device.clearAppData(
-            requestContext.serial,
-            String(payload.packageName ?? ""),
-            signal,
-          ),
-        );
-      },
-    },
-    {
-      method: "POST",
-      path: "/api/apps/force-stop",
-      handler: async ({ request: req, deps }) => {
-        const { requestContext, device } = deps;
-        return appAction(deps, req, (payload, signal) =>
-          device.forceStopApp(
-            requestContext.serial,
-            String(payload.packageName ?? ""),
-            signal,
-          ),
-        );
-      },
-    },
-    {
-      method: "POST",
-      path: "/api/apps/grant",
-      handler: async ({ request: req, deps }) => {
-        const { requestContext, device } = deps;
-        return appAction(deps, req, (payload, signal) =>
-          device.grantPermission(
-            requestContext.serial,
-            String(payload.packageName ?? ""),
-            String(payload.permission ?? ""),
-            signal,
-          ),
-        );
-      },
-    },
+    ...APP_ACTIONS.map(([path, action]) => ({
+      method: "POST" as const,
+      path,
+      handler: deviceAction(action),
+    })),
   ];
 }

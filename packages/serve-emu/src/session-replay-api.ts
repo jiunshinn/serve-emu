@@ -1,5 +1,4 @@
-import { apiErrorResponse } from "./api/api-error.ts";
-import { toApiError, type ApiErrorFallback } from "./api/error-mapping.ts";
+import { apiFailureResponse, type ApiErrorFallback } from "./api/error-mapping.ts";
 import {
   SessionReplayConflictError,
   type ReplayHandlers,
@@ -16,9 +15,7 @@ export function sessionReplayErrorResponse(
   error: unknown,
   fallback: ApiErrorFallback = "internal_error",
 ): Response {
-  const apiError = toApiError(error, fallback);
-  if (apiError.status >= 500) console.error(`[api] ${apiError.message}:`, error);
-  return apiErrorResponse(apiError);
+  return apiFailureResponse(error, fallback);
 }
 
 export function startSessionReplayResponse(

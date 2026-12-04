@@ -16,17 +16,19 @@ describe("release versions", () => {
   test("parses canonical versions and rejects leading zeros or other shapes", () => {
     expect(parseVersion("0.1.0")).toEqual([0, 1, 0]);
     expect(parseVersion("10.20.30")).toEqual([10, 20, 30]);
-    for (const value of ["0.1.00", "01.0.0", "1.2", "1.2.3-beta", "v1.2.3", "", 1, null]) {
+    for (const value of ["0.1.00", "01.0.0", "1.2", "1.2.3-beta", "v1.2.3", "", 1, null])
       expect(() => parseVersion(value)).toThrow(ReleaseError);
-    }
     expect(() => parseVersion("1.0.99999999999999999999")).toThrow(ReleaseError);
   });
 
   test("compares numerically, not as strings", () => {
-    expect(compareVersions("0.10.0", "0.9.0")).toBe(1);
-    expect(compareVersions("0.1.0", "0.1.0")).toBe(0);
-    expect(compareVersions("0.0.1", "0.1.0")).toBe(-1);
-    expect(compareVersions("2.0.0", "10.0.0")).toBe(-1);
+    for (const [left, right, expected] of [
+      ["0.10.0", "0.9.0", 1],
+      ["0.1.0", "0.1.0", 0],
+      ["0.0.1", "0.1.0", -1],
+      ["2.0.0", "10.0.0", -1],
+    ] as const)
+      expect(compareVersions(left, right)).toBe(expected);
   });
 
   test("bumps patch, minor, and major as before", () => {
@@ -38,9 +40,7 @@ describe("release versions", () => {
   test("accepts only a higher explicit version", () => {
     expect(nextVersion("0.1.0", "0.1.1")).toBe("0.1.1");
     expect(nextVersion("0.9.0", "0.10.0")).toBe("0.10.0");
-    expect(() => nextVersion("0.1.0", "0.0.1")).toThrow(
-      "0.0.1 is not greater than the current version 0.1.0",
-    );
+    expect(() => nextVersion("0.1.0", "0.0.1")).toThrow("0.0.1 is not greater than the current version 0.1.0");
     expect(() => nextVersion("0.1.0", "0.1.0")).toThrow(ReleaseError);
     expect(() => nextVersion("0.1.0", "0.1.00")).toThrow("without leading zeros");
     expect(() => nextVersion("0.1.0", "01.0.0")).toThrow(ReleaseError);
@@ -73,9 +73,9 @@ describe("CHANGELOG insertion", () => {
   });
 
   test("refuses a version that already has an entry", () => {
-    expect(() =>
-      insertChangelogEntry("## 0.2.0 - 2026-10-01\n", "0.2.0", entry),
-    ).toThrow("already has an entry for 0.2.0");
+    expect(() => insertChangelogEntry("## 0.2.0 - 2026-10-01\n", "0.2.0", entry)).toThrow(
+      "already has an entry for 0.2.0",
+    );
   });
 });
 
@@ -105,9 +105,8 @@ describe("release()", () => {
       today: () => "2026-10-10",
       runGit: (gitArgs) => {
         gitCalls.push(gitArgs);
-        if (gitArgs[0] === "rev-parse") {
+        if (gitArgs[0] === "rev-parse")
           return tags.includes(gitArgs.at(-1)!.replace("refs/tags/", "")) ? "sha" : null;
-        }
         if (gitArgs[0] === "describe") return "v0.1.0";
         if (gitArgs[0] === "log") return "Fix a bug\nAdd a feature";
         return null;
@@ -116,12 +115,10 @@ describe("release()", () => {
     return lines;
   }
 
-  async function files() {
-    return {
-      packageJson: await readFile(join(dir, "package.json"), "utf8"),
-      changelog: await readFile(join(dir, "CHANGELOG.md"), "utf8"),
-    };
-  }
+  const files = async () => ({
+    packageJson: await readFile(join(dir, "package.json"), "utf8"),
+    changelog: await readFile(join(dir, "CHANGELOG.md"), "utf8"),
+  });
 
   test("writes the bumped version and a changelog entry from commit subjects", async () => {
     expect(run("minor")[0]).toBe("0.1.0 -> 0.2.0");
@@ -141,9 +138,7 @@ describe("release()", () => {
 
   test("rejects downgrades, repeats, non-canonical versions, and existing tags without writing", async () => {
     const before = await files();
-    for (const version of ["0.0.1", "0.1.0", "0.1.00", "01.0.0"]) {
-      expect(() => run(version)).toThrow(ReleaseError);
-    }
+    for (const version of ["0.0.1", "0.1.0", "0.1.00", "01.0.0"]) expect(() => run(version)).toThrow(ReleaseError);
     tags.push("v0.2.0");
     expect(() => run("0.2.0")).toThrow("Tag v0.2.0 already exists");
     expect(() => run()).toThrow("Usage:");
@@ -159,8 +154,6 @@ describe("release CLI", () => {
     );
     expect(result.exitCode).toBe(1);
     expect(result.stdout.toString()).toBe("");
-    expect(result.stderr.toString()).toMatch(
-      /^release: 0\.0\.0 is not greater than the current version \d+\.\d+\.\d+\n$/,
-    );
+    expect(result.stderr.toString()).toMatch(/^release: 0\.0\.0 is not greater than the current version \d+\.\d+\.\d+\n$/);
   });
 });

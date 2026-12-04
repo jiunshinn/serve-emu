@@ -14,26 +14,7 @@ import {
   setUserRotation,
 } from "../src/adb.ts";
 import type { execBuffer, execText } from "../src/exec.ts";
-
-type ResultOptions = {
-  status?: number | null;
-  stderr?: string;
-  error?: Error | null;
-};
-
-function result<T extends string | Buffer>(
-  stdout: T,
-  { status = 0, stderr = "", error = null }: ResultOptions = {},
-) {
-  return {
-    status,
-    signal: null,
-    stdout,
-    stderr,
-    timedOut: false,
-    error,
-  };
-}
+import { execResult as result } from "./helpers/exec-fake.ts";
 
 describe("ADB device discovery", () => {
   test("parses all states, filters online devices, and selects the only online device", async () => {

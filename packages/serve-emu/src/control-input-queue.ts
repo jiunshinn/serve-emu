@@ -60,7 +60,6 @@ type WriteWaiter = {
   onAbort: () => void;
   callbackDone: boolean;
   drained: boolean;
-  needsDrain: boolean;
   writeReturned: boolean;
 };
 
@@ -98,7 +97,6 @@ export class SocketControlWriter implements ControlBinaryWriter {
         onAbort: () => {},
         callbackDone: false,
         drained: false,
-        needsDrain: false,
         writeReturned: false,
       };
       waiter.onAbort = () => {
@@ -130,7 +128,6 @@ export class SocketControlWriter implements ControlBinaryWriter {
             waiter.callbackDone = true;
             this.#finishWaiterIfReady(waiter);
           });
-          waiter.needsDrain = !writable;
           waiter.drained = writable;
           waiter.writeReturned = true;
           this.#finishWaiterIfReady(waiter);
@@ -199,7 +196,7 @@ export class SocketControlWriter implements ControlBinaryWriter {
     if (
       !waiter.writeReturned ||
       !waiter.callbackDone ||
-      (waiter.needsDrain && !waiter.drained)
+      !waiter.drained
     ) {
       return;
     }
@@ -224,7 +221,6 @@ type CompletionWaiter = {
 type QueueEntry = {
   steps: ControlStep[];
   bytes: number;
-  gesture: Gesture | null;
   moveKey: string | null;
   coalesceKey: string | null;
   waiters: CompletionWaiter[];
@@ -306,23 +302,21 @@ export class ControlInputQueue {
         : undefined;
 
     if (moveKey && tail?.moveKey === moveKey) {
-      this.#reserveCoalesced(tail, compiled.bytes);
+      this.#reserve(this.#bytes - tail.bytes + compiled.bytes);
       const previous = tail.waiters[tail.waiters.length - 1];
       if (previous) previous.status = "coalesced";
       tail.steps = compiled.steps;
       tail.bytes = compiled.bytes;
-      tail.gesture = compiled.gesture;
       tail.waiters.push(waiter.waiter);
       return { gesture: compiled.gesture, completion: waiter.promise };
     }
 
-    this.#reserveNew(compiled.bytes, nextReservedReleases);
+    this.#reserve(this.#bytes + compiled.bytes, nextReservedReleases);
     if (newHold) this.#heldInputs.add(heldKey);
     if (release) this.#heldInputs.delete(heldKey);
     this.#pending.push({
       steps: compiled.steps,
       bytes: compiled.bytes,
-      gesture: compiled.gesture,
       moveKey,
       coalesceKey: null,
       waiters: [waiter.waiter],
@@ -378,7 +372,6 @@ export class ControlInputQueue {
       this.#priority.push({
         steps: [{ delayMs: 0, packet: Buffer.from(packet) }],
         bytes,
-        gesture: null,
         moveKey: null,
         coalesceKey,
         waiters: [waiter.waiter],
@@ -392,7 +385,7 @@ export class ControlInputQueue {
         : undefined;
 
     if (coalesceKey && tail?.coalesceKey === coalesceKey) {
-      this.#reserveCoalesced(tail, bytes);
+      this.#reserve(this.#bytes - tail.bytes + bytes);
       const previous = tail.waiters[tail.waiters.length - 1];
       if (previous) previous.status = "coalesced";
       tail.steps = [{ delayMs: 0, packet: Buffer.from(packet) }];
@@ -401,11 +394,10 @@ export class ControlInputQueue {
       return { completion: waiter.promise };
     }
 
-    this.#reserveNew(bytes);
+    this.#reserve(this.#bytes + bytes);
     this.#pending.push({
       steps: [{ delayMs: 0, packet: Buffer.from(packet) }],
       bytes,
-      gesture: null,
       moveKey: null,
       coalesceKey,
       waiters: [waiter.waiter],
@@ -472,6 +464,25 @@ export class ControlInputQueue {
     if (this.#closedError) throw this.#closedError;
   }
 
+  #assertDispatchOpen(): void {
+    if (this.#controller.signal.aborted) {
+      throw signalError(this.#controller.signal, "control input queue closed");
+    }
+  }
+
+  #dispatchFailure(err: unknown): Error {
+    return this.#controller.signal.aborted
+      ? signalError(this.#controller.signal, "control input queue closed")
+      : err instanceof ControlInputError
+        ? err
+        : new ControlInputError(
+            "control-dispatch-failed",
+            `scrcpy control dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
+            undefined,
+            { cause: err },
+          );
+  }
+
   #createWaiter(): {
     waiter: CompletionWaiter;
     promise: Promise<ControlInputCompletion>;
@@ -488,28 +499,13 @@ export class ControlInputQueue {
     };
   }
 
-  #reserveNew(
+  #reserve(
     bytes: number,
     reservedReleases = this.#heldInputs.size,
   ): void {
-    this.#assertCapacity(
-      this.#depth + 1,
-      this.#bytes + bytes,
-      reservedReleases,
-    );
+    this.#assertCapacity(this.#depth + 1, bytes, reservedReleases);
     this.#depth++;
-    this.#bytes += bytes;
-  }
-
-  #reserveCoalesced(entry: QueueEntry, bytes: number): void {
-    const nextBytes = this.#bytes - entry.bytes + bytes;
-    this.#assertCapacity(
-      this.#depth + 1,
-      nextBytes,
-      this.#heldInputs.size,
-    );
-    this.#depth++;
-    this.#bytes = nextBytes;
+    this.#bytes = bytes;
   }
 
   #assertCapacity(
@@ -578,30 +574,12 @@ export class ControlInputQueue {
         this.#active = entry;
         try {
           await this.#dispatch(entry.steps);
-          if (this.#controller.signal.aborted) {
-            throw signalError(
-              this.#controller.signal,
-              "control input queue closed",
-            );
-          }
+          this.#assertDispatchOpen();
           for (const waiter of entry.waiters) {
             waiter.resolve({ status: waiter.status });
           }
         } catch (err) {
-          const failure =
-            this.#controller.signal.aborted
-              ? signalError(
-                  this.#controller.signal,
-                  "control input queue closed",
-                )
-              : err instanceof ControlInputError
-              ? err
-              : new ControlInputError(
-                  "control-dispatch-failed",
-                  `scrcpy control dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
-                  undefined,
-                  { cause: err },
-                );
+          const failure = this.#dispatchFailure(err);
           this.#rejectEntry(entry, failure);
           this.#release(entry);
           this.#active = null;
@@ -637,20 +615,9 @@ export class ControlInputQueue {
         for (const step of entry.steps) {
           await this.#writer.write(step.packet, this.#controller.signal);
         }
-        if (this.#controller.signal.aborted) {
-          throw signalError(this.#controller.signal, "control input queue closed");
-        }
+        this.#assertDispatchOpen();
       } catch (err) {
-        const failure = this.#controller.signal.aborted
-          ? signalError(this.#controller.signal, "control input queue closed")
-          : err instanceof ControlInputError
-            ? err
-            : new ControlInputError(
-                "control-dispatch-failed",
-                `scrcpy control dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
-                undefined,
-                { cause: err },
-              );
+        const failure = this.#dispatchFailure(err);
         this.#rejectEntry(entry, failure);
         this.close(failure);
         throw failure;
@@ -664,12 +631,7 @@ export class ControlInputQueue {
   async #dispatch(steps: ControlStep[]): Promise<void> {
     let behindMs = 0;
     for (const step of steps) {
-      if (this.#controller.signal.aborted) {
-        throw signalError(
-          this.#controller.signal,
-          "control input queue closed",
-        );
-      }
+      this.#assertDispatchOpen();
       if (step.delayMs > 0) {
         const targetDelayMs = step.delayMs - behindMs;
         if (targetDelayMs > 0) {
@@ -684,12 +646,7 @@ export class ControlInputQueue {
           behindMs = Math.max(0, behindMs - step.delayMs);
         }
       }
-      if (this.#controller.signal.aborted) {
-        throw signalError(
-          this.#controller.signal,
-          "control input queue closed",
-        );
-      }
+      this.#assertDispatchOpen();
       // Between two steps of a long gesture, let a waiting priority packet
       // (a video reset) go out ahead of the next step instead of holding it
       // for the whole gesture. Checking after the step's sleep also sends a
@@ -698,12 +655,7 @@ export class ControlInputQueue {
         await this.#writePriority();
       }
       await this.#writer.write(step.packet, this.#controller.signal);
-      if (this.#controller.signal.aborted) {
-        throw signalError(
-          this.#controller.signal,
-          "control input queue closed",
-        );
-      }
+      this.#assertDispatchOpen();
     }
   }
 

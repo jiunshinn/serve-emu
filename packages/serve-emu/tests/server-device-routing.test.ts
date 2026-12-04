@@ -6,6 +6,7 @@ import {
   createHarness,
   fakeScrcpy,
   fakeWebSocket,
+  postJson,
   response,
   waitFor,
   type FakeScrcpy,
@@ -150,11 +151,7 @@ describe("startServer multi-device routing", () => {
   test("a prefixed stream cannot switch devices", async () => {
     const h = await multiDeviceHarness();
     const res = await json(
-      h.request("/d/B/api/devices/select", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ serial: "C" }),
-      }),
+      postJson(h, "/d/B/api/devices/select", { serial: "C" }),
     );
     expect(res.status).toBe(409);
     expect(res.body.error).toMatchObject({ code: "conflict", reason: "device-pinned" });
@@ -173,11 +170,7 @@ describe("startServer multi-device routing", () => {
       },
     );
     const res = await json(
-      h.request("/d/B/api/avds/start", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ avd: "pixel" }),
-      }),
+      postJson(h, "/d/B/api/avds/start", { avd: "pixel" }),
     );
     expect(res.status).toBe(409);
     expect(res.body.error).toMatchObject({ reason: "device-pinned" });
@@ -195,13 +188,7 @@ describe("startServer multi-device routing", () => {
       },
     );
     const stopVia = (prefix: string, serial: string) =>
-      response(
-        h.request(`${prefix}/api/avds/stop`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ serial }),
-        }),
-      );
+      postJson(h, `${prefix}/api/avds/stop`, { serial });
     await response(h.request("/d/emulator-5558/health"));
     expect((await stopVia("/d/emulator-5556", "emulator-5558")).status).toBe(200);
     expect(h.opensOf("emulator-5558")[0]!.closeCalls).toBe(1);
@@ -231,13 +218,7 @@ describe("startServer multi-device routing", () => {
     );
     const opening = response(h.request(`/d/${target}/health`));
     await waitFor(() => openSignal !== undefined);
-    const stopping = response(
-      h.request("/api/avds/stop", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ serial: target }),
-      }),
-    );
+    const stopping = postJson(h, "/api/avds/stop", { serial: target });
     await waitFor(() => openSignal!.aborted || closeCallsAtKill !== undefined);
     pending.resolve(candidate);
     const [openResult, stopResult] = await Promise.all([opening, stopping]);
@@ -263,11 +244,7 @@ describe("startServer multi-device routing", () => {
     );
     await response(h.request("/d/B/health"));
     const set = await json(
-      h.request("/d/B/api/stream-quality", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ maxSize: 480, maxFps: 15 }),
-      }),
+      postJson(h, "/d/B/api/stream-quality", { maxSize: 480, maxFps: 15 }),
     );
     expect(set.status).toBe(200);
     expect(set.body).toMatchObject({ serial: "B", quality: { maxSize: 480, maxFps: 15 } });
@@ -284,12 +261,7 @@ describe("startServer multi-device routing", () => {
 
   test("keeps the encoder and generation when a quality patch is already applied", async () => {
     const h = await multiDeviceHarness();
-    const patch = (path: string, body: unknown) =>
-      json(h.request(path, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      }));
+    const patch = (path: string, body: unknown) => json(postJson(h, path, body));
     const changed = await patch("/d/B/api/stream-quality", { maxFps: 15 });
     expect(changed.status).toBe(200);
     expect(h.opensOf("B")).toHaveLength(2);
@@ -304,14 +276,7 @@ describe("startServer multi-device routing", () => {
 
   test("reselecting the streaming device keeps its quality", async () => {
     const h = await multiDeviceHarness();
-    const post = (path: string, body: unknown) =>
-      json(
-        h.request(path, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        }),
-      );
+    const post = (path: string, body: unknown) => json(postJson(h, path, body));
     expect((await post("/api/stream-quality", { maxSize: 480 })).status).toBe(200);
     expect((await post("/api/devices/select", { serial: "A" })).status).toBe(200);
     const read = await json(h.request("/api/stream-quality"));
@@ -332,14 +297,7 @@ describe("startServer multi-device routing", () => {
         },
       },
     );
-    const post = (path: string, body: unknown) =>
-      json(
-        h.request(path, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(body),
-        }),
-      );
+    const post = (path: string, body: unknown) => json(postJson(h, path, body));
     const select = post("/api/devices/select", { serial: "B" });
     await Bun.sleep(5);
     const quality = post("/api/stream-quality", { maxFps: 60 });
@@ -354,13 +312,7 @@ describe("startServer multi-device routing", () => {
   test("selecting a prefixed device closes its prefixed stream", async () => {
     const h = await multiDeviceHarness();
     await response(h.request("/d/B/health"));
-    const select = await response(
-      h.request("/api/devices/select", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ serial: "B" }),
-      }),
-    );
+    const select = await postJson(h, "/api/devices/select", { serial: "B" });
     expect(select.status).toBe(200);
     const [pinnedB, selectedB] = h.opensOf("B");
     await waitFor(() => pinnedB!.closeCalls === 1);

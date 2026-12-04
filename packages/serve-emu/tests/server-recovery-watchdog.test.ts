@@ -6,7 +6,8 @@ import {
   createHarness,
   fakeScrcpy,
   fakeWebSocket,
-  response,
+  health,
+  postJson,
   waitFor,
   type FakeWebSocket,
   type Harness,
@@ -29,17 +30,7 @@ const keyFrame = (): VideoPacket => ({
 });
 
 async function readHealth(harness: Harness): Promise<any> {
-  return (await response(harness.request("/health"))).json();
-}
-
-function post(harness: Harness, path: string, body: unknown): Promise<Response> {
-  return response(
-    harness.request(path, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }),
-  );
+  return (await health(harness)).body;
 }
 
 function sentJson(ws: FakeWebSocket): unknown[] {
@@ -48,6 +39,13 @@ function sentJson(ws: FakeWebSocket): unknown[] {
 
 function sentFrames(ws: FakeWebSocket): unknown[] {
   return ws.sent.filter((value) => value instanceof Uint8Array);
+}
+
+/** A harness on a manual clock; the test stops it in its own `finally`. */
+async function clockHarness(serials = ["A"]) {
+  const clock = new ManualClock();
+  const harness = await createHarness({ serials }, { recoveryClock: clock });
+  return { clock, harness, session: harness.session };
 }
 
 async function pushFrame(
@@ -65,12 +63,7 @@ async function pushFrame(
 
 describe("server recovery watchdog", () => {
   test("an idle screen backs off stall resets, /health says idle, and a tap does not reset it (#165)", async () => {
-    const clock = new ManualClock();
-    const harness = await createHarness(
-      { serials: ["A"] },
-      { recoveryClock: clock },
-    );
-    const session = harness.session;
+    const { clock, harness, session } = await clockHarness();
     try {
       await harness.openWebSocket();
       await pushFrame(harness, "A", keyFrame(), 1);
@@ -96,7 +89,7 @@ describe("server recovery watchdog", () => {
       // An action that changes nothing on screen sends no frame. It must not
       // reset the backoff or trigger a check of its own.
       const beforeTap = session.fakeControlSocket.writes.length;
-      expect((await post(harness, "/api/tap", { x: 0.5, y: 0.5 })).status).toBe(200);
+      expect((await postJson(harness, "/api/tap", { x: 0.5, y: 0.5 })).status).toBe(200);
       // The tap's touch down and up.
       await waitFor(() => session.fakeControlSocket.writes.length === beforeTap + 2);
       health = await readHealth(harness);
@@ -117,12 +110,7 @@ describe("server recovery watchdog", () => {
   });
 
   test("a staggered client joins the pending restart, then retries continue every window", async () => {
-    const clock = new ManualClock();
-    const harness = await createHarness(
-      { serials: ["A"] },
-      { recoveryClock: clock },
-    );
-    const session = harness.session;
+    const { clock, harness, session } = await clockHarness();
     try {
       await harness.openWebSocket();
       await waitFor(() => session.fakeControlSocket.writes.length === 1);
@@ -172,12 +160,7 @@ describe("server recovery watchdog", () => {
   });
 
   test("a session packet waits for its key frame instead of restarting the encoder", async () => {
-    const clock = new ManualClock();
-    const harness = await createHarness(
-      { serials: ["A"] },
-      { recoveryClock: clock },
-    );
-    const session = harness.session;
+    const { clock, harness, session } = await clockHarness();
     try {
       const ws = await harness.openWebSocket();
       await waitFor(() => session.fakeControlSocket.writes.length === 1);
@@ -219,12 +202,7 @@ describe("server recovery watchdog", () => {
   });
 
   test("coalesces a client reset-video request while a restart is pending", async () => {
-    const clock = new ManualClock();
-    const harness = await createHarness(
-      { serials: ["A"] },
-      { recoveryClock: clock },
-    );
-    const session = harness.session;
+    const { clock, harness, session } = await clockHarness();
     try {
       const ws = await harness.openWebSocket();
       await waitFor(() => session.fakeControlSocket.writes.length === 1);
@@ -257,11 +235,7 @@ describe("server recovery watchdog", () => {
   });
 
   test("clears recovery only for keyframes accepted by each websocket", async () => {
-    const clock = new ManualClock();
-    const harness = await createHarness(
-      { serials: ["A"] },
-      { recoveryClock: clock },
-    );
+    const { clock, harness } = await clockHarness();
     try {
       const accepted = await harness.openWebSocket({ sendResult: 1 });
       const backpressured = await harness.openWebSocket({ sendResult: -1 });
@@ -316,8 +290,7 @@ describe("server recovery watchdog", () => {
   });
 
   test("a waiting joiner and a congested viewer leave the active encoder alone", async () => {
-    const clock = new ManualClock();
-    const harness = await createHarness({ serials: ["A"] }, { recoveryClock: clock });
+    const { clock, harness } = await clockHarness();
     try {
       const healthy = await harness.openWebSocket();
       const slow = await harness.openWebSocket({ sendResult: -1 });
@@ -383,25 +356,21 @@ describe("server recovery watchdog", () => {
   });
 
   test("owns exactly one timer through terminal recovery, switch, and shutdown", async () => {
-    const clock = new ManualClock();
-    const harness = await createHarness(
-      { serials: ["A", "B", "C"] },
-      { recoveryClock: clock },
-    );
+    const { clock, harness } = await clockHarness(["A", "B", "C"]);
     try {
       expect(clock.activeIntervals).toBe(1);
       harness.sessions.get("A")!.endFrames();
       await waitFor(async () => (await readHealth(harness)).status === "stopped");
       expect(clock.activeIntervals).toBe(0);
 
-      const selectedB = await post(harness, "/api/devices/select", {
+      const selectedB = await postJson(harness, "/api/devices/select", {
         serial: "B",
       });
       expect(selectedB.status).toBe(200);
       expect(clock.activeIntervals).toBe(1);
 
       const oldTimer = clock.timers.at(-1)!;
-      const selectedC = await post(harness, "/api/devices/select", {
+      const selectedC = await postJson(harness, "/api/devices/select", {
         serial: "C",
       });
       expect(selectedC.status).toBe(200);
@@ -426,11 +395,7 @@ describe("server recovery watchdog", () => {
   });
 
   test("resets source and keyframe recovery health on a streaming switch", async () => {
-    const clock = new ManualClock();
-    const harness = await createHarness(
-      { serials: ["A", "B"] },
-      { recoveryClock: clock },
-    );
+    const { clock, harness } = await clockHarness(["A", "B"]);
     try {
       await harness.openWebSocket();
       clock.advance(2_000);
@@ -449,7 +414,7 @@ describe("server recovery watchdog", () => {
         },
       });
 
-      const response = await post(harness, "/api/devices/select", {
+      const response = await postJson(harness, "/api/devices/select", {
         serial: "B",
       });
       expect(response.status).toBe(200);
@@ -494,7 +459,7 @@ describe("server recovery watchdog", () => {
         },
       },
     );
-    const switching = post(harness, "/api/devices/select", { serial: "B" });
+    const switching = postJson(harness, "/api/devices/select", { serial: "B" });
     await waitFor(() => startCalls.includes("B"));
 
     const stopping = harness.started.stop();
@@ -514,16 +479,12 @@ describe("server recovery watchdog", () => {
   });
 
   test("rejects a pre-switch websocket upgrade and its reset messages", async () => {
-    const clock = new ManualClock();
-    const harness = await createHarness(
-      { serials: ["A", "B"] },
-      { recoveryClock: clock },
-    );
+    const { clock, harness } = await clockHarness(["A", "B"]);
     try {
       expect(await harness.request("/ws")).toBeUndefined();
       const staleData = harness.server.upgrades.at(-1);
       if (!staleData) throw new Error("upgrade data was not captured");
-      const response = await post(harness, "/api/devices/select", {
+      const response = await postJson(harness, "/api/devices/select", {
         serial: "B",
       });
       expect(response.status).toBe(200);
@@ -548,12 +509,7 @@ describe("server recovery watchdog", () => {
   });
 
   test("exposes an admitted reset even when its queued write later fails", async () => {
-    const clock = new ManualClock();
-    const harness = await createHarness(
-      { serials: ["A"] },
-      { recoveryClock: clock },
-    );
-    const session = harness.session;
+    const { clock, harness, session } = await clockHarness();
     session.fakeControlSocket.throwOnWrite = new Error(
       "injected reset write failure",
     );
@@ -595,11 +551,7 @@ describe("server recovery watchdog", () => {
   });
 
   test("normalizes server FPS after a delayed timer callback", async () => {
-    const clock = new ManualClock();
-    const harness = await createHarness(
-      { serials: ["A"] },
-      { recoveryClock: clock },
-    );
+    const { clock, harness } = await clockHarness();
     try {
       for (let frame = 1; frame <= 50; frame++) {
         await pushFrame(harness, "A", deltaFrame(), frame);

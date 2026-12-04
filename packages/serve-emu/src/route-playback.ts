@@ -1,6 +1,7 @@
 import { publicErrorMessage } from "./command-failure.ts";
 import type { GeoFix } from "./location.ts";
 import { MAX_ROUTE_WAYPOINTS } from "./shared/route-limits.ts";
+import { finiteNumber, isRecord, optionalNumber } from "./shared/validate.ts";
 
 export type {
   RoutePlaybackRequest,
@@ -15,25 +16,12 @@ import type {
 } from "./shared/api-contracts.ts";
 
 export class RoutePlaybackConflictError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "RoutePlaybackConflictError";
-  }
-}
-
-class RoutePlaybackDisposedError extends RoutePlaybackConflictError {
-  constructor(message: string) {
-    super(message);
-    this.name = "RoutePlaybackDisposedError";
-  }
+  override name = "RoutePlaybackConflictError";
 }
 
 /** A location update failed while starting playback; `cause` is the failure. */
 export class RoutePlaybackApplyError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = "RoutePlaybackApplyError";
-  }
+  override name = "RoutePlaybackApplyError";
 }
 
 export type RoutePlaybackClock = {
@@ -66,18 +54,6 @@ const SYSTEM_CLOCK: RoutePlaybackClock = {
   clearInterval: (handle) =>
     clearInterval(handle as ReturnType<typeof setInterval>),
 };
-
-function finiteNumber(value: unknown, name: string): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new Error(`${name} must be a finite number`);
-  }
-  return value;
-}
-
-function optionalNumber(value: unknown, name: string): number | undefined {
-  if (value === undefined || value === null) return undefined;
-  return finiteNumber(value, name);
-}
 
 function clamp(n: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, n));
@@ -131,10 +107,6 @@ function interpolate(a: RouteWaypoint, b: RouteWaypoint, t: number): GeoFix {
     ...(altitude === undefined ? {} : { altitude }),
     velocity: a.velocity ?? b.velocity,
   };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function parseWaypoint(value: unknown, index: number): RouteWaypoint {
@@ -255,7 +227,9 @@ export class RoutePlayback {
       );
     }
 
-    const runId = this.#beginRun();
+    this.#invalidateRun();
+    this.#runController = new AbortController();
+    const runId = this.#runId;
     this.#startingRunId = runId;
     try {
       this.#route = prepareRoute(request.waypoints);
@@ -312,10 +286,7 @@ export class RoutePlayback {
 
   /** Stop the current route while keeping this player reusable. */
   stop(): RoutePlaybackSnapshot {
-    if (this.#closed) return this.snapshot();
-    this.#invalidateRun();
-    this.#resetRouteState("idle", false);
-    return this.snapshot();
+    return this.#end("idle", false);
   }
 
   snapshot(): RoutePlaybackSnapshot {
@@ -339,15 +310,15 @@ export class RoutePlayback {
 
   /** Permanently dispose this player; a closed instance cannot be restarted. */
   close(): RoutePlaybackSnapshot {
-    if (this.#closed) return this.snapshot();
-    this.#closed = true;
-    this.#invalidateRun();
-    this.#resetRouteState("closed", true);
-    return this.snapshot();
+    return this.#end("closed", true);
   }
 
-  #tick(runId: number): void {
-    void this.#tickNow(runId);
+  #end(status: "idle" | "closed", closed: boolean): RoutePlaybackSnapshot {
+    if (this.#closed) return this.snapshot();
+    this.#closed = closed;
+    this.#invalidateRun();
+    this.#resetRouteState(status, closed);
+    return this.snapshot();
   }
 
   async #tickNow(runId: number): Promise<void> {
@@ -400,11 +371,6 @@ export class RoutePlayback {
       return true;
     } catch (err) {
       if (this.#isRunActive(runId) && this.#route === route) {
-        if (err instanceof RoutePlaybackDisposedError) {
-          this.close();
-          if (propagateError) throw err;
-          return false;
-        }
         const message = publicErrorMessage(err);
         this.#status = "error";
         this.#lastError = message;
@@ -420,12 +386,6 @@ export class RoutePlayback {
     } finally {
       if (this.#applyingRunId === runId) this.#applyingRunId = null;
     }
-  }
-
-  #beginRun(): number {
-    this.#invalidateRun();
-    this.#runController = new AbortController();
-    return this.#runId;
   }
 
   #invalidateRun(): void {
@@ -449,7 +409,7 @@ export class RoutePlayback {
     if (!this.#isRunActive(runId) || this.#status !== "running") return;
     this.#clearTimer();
     const handle = this.#clock.setInterval(
-      () => this.#tick(runId),
+      () => void this.#tickNow(runId),
       this.#intervalMs,
     );
     if (!this.#isRunActive(runId) || this.#status !== "running") {

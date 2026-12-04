@@ -2,21 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { createServer } from "node:net";
 import type { execText } from "../src/exec.ts";
 import { parseGeoFix, setEmulatorLocationAsync } from "../src/location.ts";
+import { execResult, execResultOf } from "./helpers/exec-fake.ts";
 
 type ExecResult = Awaited<ReturnType<typeof execText>>;
 
 /** A runner that answers every command with `result` (a clean exit by default). */
-function answering(result: Partial<ExecResult>): typeof execText {
-  return (async () => ({
-    status: 0,
-    signal: null,
-    stdout: "",
-    stderr: "",
-    timedOut: false,
-    error: null,
-    ...result,
-  })) as typeof execText;
-}
+const answering = (overrides: Partial<ExecResult> = {}): typeof execText =>
+  (async () => execResultOf(overrides)) as typeof execText;
 
 describe("parseGeoFix", () => {
   test("accepts inclusive coordinate limits and nullable optional values", () => {
@@ -110,14 +102,7 @@ describe("setEmulatorLocationAsync", () => {
     }> = [];
     const runExec = (async (cmd, args, options) => {
       calls.push({ cmd, args, options: options ?? {} });
-      return {
-        status: 0,
-        signal: null,
-        stdout: "OK\n",
-        stderr: "",
-        timedOut: false,
-        error: null,
-      };
+      return execResult("OK\n");
     }) as typeof execText;
 
     await setEmulatorLocationAsync(
@@ -244,16 +229,13 @@ describe("setEmulatorLocationAsync", () => {
               once: true,
             }),
           );
-          return {
+          return execResult("", {
             status: null,
             signal: "SIGKILL",
-            stdout: "",
-            stderr: "",
-            timedOut: false,
             error: new Error("command was aborted", {
               cause: opts?.signal?.reason,
             }),
-          };
+          });
         }) as typeof execText,
       },
     );
@@ -271,14 +253,7 @@ describe("setEmulatorLocationAsync", () => {
     const controller = new AbortController();
     const runExec = (async () => {
       controller.abort("cancelled");
-      return {
-        status: 0,
-        signal: null,
-        stdout: "OK\n",
-        stderr: "",
-        timedOut: false,
-        error: null,
-      };
+      return execResult("OK\n");
     }) as typeof execText;
 
     await expect(

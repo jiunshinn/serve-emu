@@ -86,53 +86,16 @@ describe("admitDuringRecovery", () => {
     throw new Error("the backlog must not decide this packet");
   };
 
-  test("decodes the keyframe that ends a drop even while work is still queued", () => {
+  test.each([
+    { dropping: true, isKey: true, decoderReady: true, expected: { action: "decode", endsDrop: true } },
+    { dropping: true, isKey: false, decoderReady: true, expected: { action: "drop", requestKeyframe: true } },
+    { dropping: true, isKey: true, decoderReady: false, expected: { action: "drop", requestKeyframe: true } },
+    { dropping: false, isKey: false, decoderReady: false, expected: { action: "drop", requestKeyframe: true } },
+    { dropping: false, isKey: true, decoderReady: false, expected: { action: "drop", requestKeyframe: false } },
+  ])("admits %o", ({ dropping, isKey, decoderReady, expected }) => {
     expect(
-      admitDuringRecovery({
-        dropping: true,
-        isKey: true,
-        decoderReady: true,
-        backlogged: neverAsked,
-      }),
-    ).toEqual({ action: "decode", endsDrop: true });
-  });
-
-  test("keeps asking for a keyframe while deltas are dropped", () => {
-    expect(
-      admitDuringRecovery({
-        dropping: true,
-        isKey: false,
-        decoderReady: true,
-        backlogged: neverAsked,
-      }),
-    ).toEqual({ action: "drop", requestKeyframe: true });
-    expect(
-      admitDuringRecovery({
-        dropping: true,
-        isKey: true,
-        decoderReady: false,
-        backlogged: neverAsked,
-      }),
-    ).toEqual({ action: "drop", requestKeyframe: true });
-  });
-
-  test("waits for a keyframe to configure a missing decoder", () => {
-    expect(
-      admitDuringRecovery({
-        dropping: false,
-        isKey: false,
-        decoderReady: false,
-        backlogged: neverAsked,
-      }),
-    ).toEqual({ action: "drop", requestKeyframe: true });
-    expect(
-      admitDuringRecovery({
-        dropping: false,
-        isKey: true,
-        decoderReady: false,
-        backlogged: neverAsked,
-      }),
-    ).toEqual({ action: "drop", requestKeyframe: false });
+      admitDuringRecovery({ dropping, isKey, decoderReady, backlogged: neverAsked }),
+    ).toEqual(expected);
   });
 
   test("starts recovery on a backlog and otherwise decodes", () => {

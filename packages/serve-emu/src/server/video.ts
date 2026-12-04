@@ -27,11 +27,8 @@ import { JoinFrames } from "./join-frames.ts";
 const DROP_FRAME_BUFFERED_BYTES = 512 * 1024;
 const CLOSE_CLIENT_BUFFERED_BYTES = 16 * 1024 * 1024;
 const VIDEO_RESET_COOLDOWN_MS = 500;
-const FIRST_FRAME_RESET_MS = 5000;
 export const SOURCE_STALL_RESET_MS = 2500;
-const AWAITING_KEYFRAME_RESET_MS = 2500;
 export const RESET_SETTLE_MS = 2500;
-const MAX_RESET_SETTLE_MS = 30_000;
 
 function withFrameMeta(
   frameData: Buffer,
@@ -161,14 +158,7 @@ export function createVideoPipeline(deps: {
     new SessionRecoveryWatchdog<Client>({
       clock,
       clients: () => context.clients,
-      startedMs: clock.now(),
       intervalMs: 250,
-      sessionResetCooldownMs: VIDEO_RESET_COOLDOWN_MS,
-      firstFrameResetMs: FIRST_FRAME_RESET_MS,
-      sourceStallResetMs: SOURCE_STALL_RESET_MS,
-      awaitingKeyFrameResetMs: AWAITING_KEYFRAME_RESET_MS,
-      resetSettleMs: RESET_SETTLE_MS,
-      maxResetSettleMs: MAX_RESET_SETTLE_MS,
       shouldRetryAwaiting: (client, sourceQuiet) =>
         canReceive(client) && (!!context.scrcpy.requestKeyFrame || !hasHealthyViewer(context) ||
           (sourceQuiet && client.sentFrames === 0 && client.backpressureEvents === 0)),
@@ -392,11 +382,19 @@ export function createVideoPipeline(deps: {
         headroomBytes: FRAME_META_HEADER_BYTES,
         onPacket: (f) => {
           if (stopped) return;
-          if (isStopping() || !sessions.isCurrent(context)) {
+          // This runs inside the socket's `data` event: an exception here
+          // must end the session like the pull pump does, not escape as an
+          // uncaught error.
+          try {
+            if (isStopping() || !sessions.isCurrent(context)) {
+              finish();
+              return;
+            }
+            handlePacket(f);
+          } catch (err) {
             finish();
-            return;
+            handleError(err);
           }
-          handlePacket(f);
         },
         onEnd: () => {
           if (stopped) return;

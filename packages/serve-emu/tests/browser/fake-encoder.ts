@@ -13,6 +13,8 @@ export type Gop = {
 };
 
 const START_CODE = Buffer.from([0, 0, 0, 1]);
+const V4_CONFIG = 1n << 62n;
+const V4_KEY_FRAME = 1n << 61n;
 
 /** Splits an Annex-B GOP from x264 (SPS, PPS, SEI, IDR, P...) into packets. */
 export function loadGop(bytes: Buffer): Gop {
@@ -26,17 +28,15 @@ export function loadGop(bytes: Buffer): Gop {
     nals.push(bytes.subarray(start, end));
     index = next;
   }
-  const withStart = (nal: Buffer) => Buffer.concat([START_CODE, nal]);
-  const ofType = (type: number) => nals.filter((nal) => (nal[0]! & 0x1f) === type);
+  const packet = (nal: Buffer) => Buffer.concat([START_CODE, nal]);
+  const ofType = (type: number) =>
+    nals.filter((nal) => (nal[0]! & 0x1f) === type).map(packet);
   return {
-    config: Buffer.concat([...ofType(7), ...ofType(8)].map(withStart)),
-    idr: Buffer.concat([...ofType(6), ...ofType(5)].map(withStart)),
-    deltas: ofType(1).map(withStart),
+    config: Buffer.concat([...ofType(7), ...ofType(8)]),
+    idr: Buffer.concat([...ofType(6), ...ofType(5)]),
+    deltas: ofType(1),
   };
 }
-
-const V4_CONFIG = 1n << 62n;
-const V4_KEY_FRAME = 1n << 61n;
 
 export function v4SessionPacket(width: number, height: number): Buffer {
   const packet = Buffer.alloc(12);

@@ -7,11 +7,6 @@ export type DevicePath = {
   path: string;
 };
 
-/**
- * Splits `/d/<serial>/rest` into the serial and `/rest`. Returns null for a
- * prefix with an empty or badly encoded serial. Paths without the prefix pass
- * through unchanged.
- */
 const MAX_DEVICE_PATH_CACHE = 256;
 const devicePathCache = new Map<string, DevicePath | null>();
 
@@ -37,7 +32,6 @@ export function splitDevicePath(pathname: string): DevicePath | null {
   return result;
 }
 
-/** `/api`, `/health`, and `/ws`, with or without a device prefix. */
 export function isServicePath(pathname: string): boolean {
   const path = splitDevicePath(pathname)?.path ?? pathname;
   return (

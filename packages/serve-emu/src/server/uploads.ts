@@ -37,10 +37,6 @@ function serverLimit(
   return resolved;
 }
 
-/**
- * The upload limits with their defaults applied, and the request body size
- * the server must accept for them. Throws on a limit that is out of range.
- */
 export function resolveUploadLimits(opts: {
   maxApkUploadBytes?: number;
   maxMediaUploadBytes?: number;
@@ -48,31 +44,18 @@ export function resolveUploadLimits(opts: {
   maxQueuedUploads?: number;
   uploadQueueTimeoutMs?: number;
 }) {
-  const maxApkUploadBytes = serverLimit(
-    opts.maxApkUploadBytes,
-    DEFAULT_MAX_APK_UPLOAD_BYTES,
-    "maxApkUploadBytes",
-  );
-  const maxMediaUploadBytes = serverLimit(
-    opts.maxMediaUploadBytes,
-    DEFAULT_MAX_MEDIA_UPLOAD_BYTES,
+  const limit = (name: keyof typeof opts, fallback: number, allowZero = false) =>
+    serverLimit(opts[name], fallback, name, allowZero);
+  const maxApkUploadBytes = limit("maxApkUploadBytes", DEFAULT_MAX_APK_UPLOAD_BYTES);
+  const maxMediaUploadBytes = limit(
     "maxMediaUploadBytes",
+    DEFAULT_MAX_MEDIA_UPLOAD_BYTES,
   );
-  const maxActiveUploads = serverLimit(
-    opts.maxActiveUploads,
-    DEFAULT_MAX_ACTIVE_UPLOADS,
-    "maxActiveUploads",
-  );
-  const maxQueuedUploads = serverLimit(
-    opts.maxQueuedUploads,
-    DEFAULT_MAX_QUEUED_UPLOADS,
-    "maxQueuedUploads",
-    true,
-  );
-  const uploadQueueTimeoutMs = serverLimit(
-    opts.uploadQueueTimeoutMs,
-    DEFAULT_UPLOAD_QUEUE_TIMEOUT_MS,
+  const maxActiveUploads = limit("maxActiveUploads", DEFAULT_MAX_ACTIVE_UPLOADS);
+  const maxQueuedUploads = limit("maxQueuedUploads", DEFAULT_MAX_QUEUED_UPLOADS, true);
+  const uploadQueueTimeoutMs = limit(
     "uploadQueueTimeoutMs",
+    DEFAULT_UPLOAD_QUEUE_TIMEOUT_MS,
     true,
   );
   if (uploadQueueTimeoutMs > MAX_UPLOAD_QUEUE_TIMEOUT_MS) {
@@ -102,11 +85,8 @@ export function resolveUploadLimits(opts: {
   };
 }
 
-/** Multipart uploads staged to disk and then applied to a session's device. */
 export type UploadEndpoints = {
-  /** Stages the `apk` field and installs it; resolves with the install result. */
   install(context: DeviceContext, req: Request): Promise<unknown>;
-  /** Stages the `file` field and imports it into the device's media. */
   importFile(context: DeviceContext, req: Request): Promise<unknown>;
 };
 

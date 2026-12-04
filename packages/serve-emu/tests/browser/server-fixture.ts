@@ -18,24 +18,20 @@ const benchmark = process.env.SERVE_EMU_FIXTURE_BENCHMARK === "1";
 const gop = loadGop(
   Buffer.from(await Bun.file(new URL("gop-red-green.h264", import.meta.url)).arrayBuffer()),
 );
-if (benchmark) {
-  // An Annex-B filler NAL makes the fixture exercise transport at roughly
-  // 8 Mbps and 30 fps while keeping its tiny, repeatable H.264 picture.
-  const filler = Buffer.alloc(32 * 1024, 0xff);
-  filler.set([0, 0, 0, 1, 12], 0);
-  filler[filler.length - 1] = 0x80;
-  gop.idr = Buffer.concat([gop.idr, filler]);
-  gop.deltas = gop.deltas.map((delta) => Buffer.concat([delta, filler]));
-}
+  if (benchmark) {
+    // An Annex-B filler NAL makes the fixture exercise transport at roughly
+    // 8 Mbps and 30 fps while keeping its tiny, repeatable H.264 picture.
+    const filler = Buffer.alloc(32 * 1024, 0xff);
+    filler.set([0, 0, 0, 1, 12], 0);
+    filler[filler.length - 1] = 0x80;
+    gop.idr = Buffer.concat([gop.idr, filler]);
+    gop.deltas = gop.deltas.map((delta) => Buffer.concat([delta, filler]));
+  }
 let encoderOptions: EncoderOptions = { ...DEFAULT_ENCODER_OPTIONS };
 const encoders = new Map<string, FakeEncoder>();
 let rejectInput = false;
-const packets: {
-  serial: string;
-  type: number;
-  action: number;
-  pointerId: string | null;
-}[] = [];
+type TestPacket = { serial: string; type: number; action: number; pointerId: string | null };
+const packets: TestPacket[] = [];
 const sessions = new Map<string, ControlInputQueue>();
 // The video stream is v4-framed bytes from FakeEncoder, read by the
 // production FramedReader/readFrame, as for a real scrcpy server.
@@ -76,10 +72,24 @@ globalThis.VideoDecoder = class {
 };
 `;
 let decodedKeyframes = 0;
+// When set, every WebSocket opens and closes at once with 1012 and no video,
+// as ws.ts does for a socket whose device session is no longer current.
+let restartCloses = false;
+let wsOpens = 0;
 const serve: ServerDependencies["serve"] = ((options: any) => {
   const productionFetch = options.fetch;
+  const productionOpen = options.websocket.open;
   return Bun.serve({
     ...options,
+    websocket: {
+      ...options.websocket,
+      open(ws: any) {
+        wsOpens++;
+        if (!restartCloses) return productionOpen(ws);
+        ws.send(JSON.stringify({ ok: false, code: "session_changed", error: "device session changed" }));
+        ws.close(1012, "device session changed");
+      },
+    },
     async fetch(req: Request, server: any) {
       const url = new URL(req.url);
       if (url.pathname === "/__test/control" && req.method === "POST") {
@@ -87,9 +97,12 @@ const serve: ServerDependencies["serve"] = ((options: any) => {
           reject?: boolean;
           clear?: boolean;
           encoder?: Partial<EncoderOptions>;
+          restartCloses?: boolean;
         };
         rejectInput = body.reject === true;
+        restartCloses = body.restartCloses === true;
         if (body.clear) {
+          wsOpens = 0;
           packets.length = 0;
           decodedKeyframes = 0;
           encoderOptions = { ...DEFAULT_ENCODER_OPTIONS };
@@ -98,6 +111,7 @@ const serve: ServerDependencies["serve"] = ((options: any) => {
         for (const encoder of encoders.values()) encoder.options = { ...encoderOptions };
         return Response.json({ ok: true });
       }
+      if (url.pathname === "/__test/ws-opens") return Response.json({ opens: wsOpens });
       if (url.pathname === "/__test/decoded") {
         if (req.method === "POST") decodedKeyframes++;
         return Response.json({ keyframes: decodedKeyframes });

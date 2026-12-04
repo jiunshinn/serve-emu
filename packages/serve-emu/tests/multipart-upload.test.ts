@@ -119,6 +119,15 @@ async function expectNoUploads(root: string): Promise<void> {
   expect(await readdir(root)).toEqual([]);
 }
 
+async function withRoot(run: (root: string) => Promise<void>): Promise<void> {
+  const root = await tempRoot();
+  try {
+    await run(root);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}
+
 function baseOptions(
   root: string,
   bodyBytes: number,
@@ -143,8 +152,7 @@ async function captureError(promise: Promise<unknown>): Promise<unknown> {
 
 describe("stageMultipartUpload", () => {
   test("streams a fragmented file at the exact body and file limits", async () => {
-    const root = await tempRoot();
-    try {
+    await withRoot(async (root) => {
       const boundary = "exact-boundary";
       const file = encoder.encode("APK!");
       const body = multipartBody(boundary, [
@@ -174,16 +182,13 @@ describe("stageMultipartUpload", () => {
       expect(staged.cleanup()).toBe(firstCleanup);
       await Promise.all([firstCleanup, staged.cleanup()]);
       await expectNoUploads(root);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    });
   });
 
   test(
     "handles a 200 KiB upload fragmented into one-byte chunks while timers advance",
     async () => {
-      const root = await tempRoot();
-      try {
+      await withRoot(async (root) => {
         const boundary = "adversarial-fragmentation";
         const file = new Uint8Array(200 * 1024).fill(0x5a);
         const body = multipartBody(boundary, [
@@ -205,9 +210,7 @@ describe("stageMultipartUpload", () => {
         expect(timerRanDuringUpload).toBe(true);
         await staged.cleanup();
         await expectNoUploads(root);
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      });
     },
     2_000,
   );
@@ -215,8 +218,7 @@ describe("stageMultipartUpload", () => {
   test(
     "rejects and cleans up multipart bodies above the stream chunk limit",
     async () => {
-      const root = await tempRoot();
-      try {
+      await withRoot(async (root) => {
         const boundary = "chunk-count-limit";
         const file = new Uint8Array(MAX_REQUEST_BODY_CHUNKS).fill(0x61);
         const body = multipartBody(boundary, [
@@ -239,16 +241,13 @@ describe("stageMultipartUpload", () => {
         expect((error as HttpBodyError).status).toBe(413);
         expect(cancellations).toHaveLength(1);
         await expectNoUploads(root);
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      });
     },
     3_000,
   );
 
   test("preserves nonuniform file bytes when the parser ring wraps", async () => {
-    const root = await tempRoot();
-    try {
+    await withRoot(async (root) => {
       for (const fileBytes of [
         8_191,
         8_192,
@@ -277,14 +276,11 @@ describe("stageMultipartUpload", () => {
         await staged.cleanup();
         await expectNoUploads(root);
       }
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    });
   });
 
   test("rejects one byte beyond the actual file limit and removes partial data", async () => {
-    const root = await tempRoot();
-    try {
+    await withRoot(async (root) => {
       const boundary = "file-limit";
       const file = encoder.encode("12345");
       const body = multipartBody(boundary, [
@@ -302,14 +298,11 @@ describe("stageMultipartUpload", () => {
       expect((error as HttpBodyError).status).toBe(413);
       expect((error as HttpBodyError).limit).toBe(4);
       await expectNoUploads(root);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    });
   });
 
   test("counts streamed body bytes even when Content-Length is understated", async () => {
-    const root = await tempRoot();
-    try {
+    await withRoot(async (root) => {
       const boundary = "body-limit";
       const body = multipartBody(boundary, [
         { name: "apk", filename: "demo.apk", data: "ok" },
@@ -327,9 +320,7 @@ describe("stageMultipartUpload", () => {
       expect((error as HttpBodyError).code).toBe("payload-too-large");
       expect((error as HttpBodyError).received).toBe(body.byteLength);
       await expectNoUploads(root);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    });
   });
 
   test.each([
@@ -356,8 +347,7 @@ describe("stageMultipartUpload", () => {
       parts: [{ name: "apk", data: "not a file" }],
     },
   ])("rejects $name and removes its staging directory", async ({ parts }) => {
-    const root = await tempRoot();
-    try {
+    await withRoot(async (root) => {
       const boundary = "part-shape";
       const body = multipartBody(boundary, parts);
       const error = await captureError(
@@ -372,9 +362,7 @@ describe("stageMultipartUpload", () => {
         "unexpected-multipart-part",
       );
       await expectNoUploads(root);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    });
   });
 
   test("rejects malformed multipart input and bounded-out headers", async () => {
@@ -386,8 +374,7 @@ describe("stageMultipartUpload", () => {
           "\r\ndata\r\n--headers--\r\n",
       ),
     ]) {
-      const root = await tempRoot();
-      try {
+      await withRoot(async (root) => {
         const boundary = body[2] === 104 ? "headers" : "broken";
         const error = await captureError(
           stageMultipartUpload(
@@ -401,15 +388,12 @@ describe("stageMultipartUpload", () => {
         );
         expect(error).toBeInstanceOf(MultipartUploadError);
         await expectNoUploads(root);
-      } finally {
-        await rm(root, { recursive: true, force: true });
-      }
+      });
     }
   });
 
   test("cancels the request body when aborted before ingestion starts", async () => {
-    const root = await tempRoot();
-    try {
+    await withRoot(async (root) => {
       const controller = new AbortController();
       let cancelled = false;
       const request = new Request("http://localhost/upload", {
@@ -432,14 +416,11 @@ describe("stageMultipartUpload", () => {
       expect((error as HttpBodyError).code).toBe("request-aborted");
       expect(cancelled).toBe(true);
       await expectNoUploads(root);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    });
   });
 
   test("cancels the request body when validation fails before ingestion", async () => {
-    const root = await tempRoot();
-    try {
+    await withRoot(async (root) => {
       let cancelled = false;
       const request = new Request("http://localhost/upload", {
         method: "POST",
@@ -457,14 +438,11 @@ describe("stageMultipartUpload", () => {
       expect(error).toBeInstanceOf(MultipartUploadError);
       expect(cancelled).toBe(true);
       await expectNoUploads(root);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    });
   });
 
   test("aborts a pending upload and removes the partial file", async () => {
-    const root = await tempRoot();
-    try {
+    await withRoot(async (root) => {
       const controller = new AbortController();
       const reason = new Error("client disconnected");
       const boundary = "abort-boundary";
@@ -509,14 +487,11 @@ describe("stageMultipartUpload", () => {
       expect(error).toHaveProperty("cause", reason);
       expect(cancelled).toBe(true);
       await expectNoUploads(root);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    });
   });
 
   test("reports an asynchronous writer failure and removes the partial file", async () => {
-    const root = await tempRoot();
-    try {
+    await withRoot(async (root) => {
       const boundary = "write-failure";
       const body = multipartBody(boundary, [
         { name: "apk", filename: "a.apk", data: "content" },
@@ -542,14 +517,11 @@ describe("stageMultipartUpload", () => {
         "upload-write-failed",
       );
       await expectNoUploads(root);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    });
   });
 
   test("classifies temporary-directory creation failures as server errors", async () => {
-    const root = await tempRoot();
-    try {
+    await withRoot(async (root) => {
       const boundary = "missing-temp-root";
       const body = multipartBody(boundary, [
         { name: "apk", filename: "demo.apk", data: "apk" },
@@ -569,14 +541,11 @@ describe("stageMultipartUpload", () => {
         "upload-write-failed",
       );
       expect((error as MultipartUploadError).status).toBe(500);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    });
   });
 
   test("stops pulling request chunks while the file destination is backpressured", async () => {
-    const root = await tempRoot();
-    try {
+    await withRoot(async (root) => {
       const boundary = "backpressure";
       const file = new Uint8Array(256 * 1024).fill(0x61);
       const body = multipartBody(boundary, [
@@ -623,8 +592,6 @@ describe("stageMultipartUpload", () => {
       expect(staged.size).toBe(file.byteLength);
       await staged.cleanup();
       await expectNoUploads(root);
-    } finally {
-      await rm(root, { recursive: true, force: true });
-    }
+    });
   });
 });

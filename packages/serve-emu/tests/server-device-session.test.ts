@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { startServer } from "../src/server.ts";
 import { parseDeviceGridResponse } from "../src/shared/api-contracts.ts";
 import type { EmulatorLaunch } from "../src/emulator.ts";
@@ -8,8 +8,10 @@ import { deferred } from "./helpers/deferred.ts";
 import {
   createHarness,
   fakeScrcpy,
+  postJson,
   response,
 } from "./helpers/server-harness.ts";
+import { withConsoleSpy } from "./helpers/console.ts";
 
 describe("startServer device session lifecycle", () => {
   test("rolls back the initial scrcpy session when the HTTP bind fails", async () => {
@@ -59,24 +61,16 @@ describe("startServer device session lifecycle", () => {
     const started = h.started;
 
     expect(started.session).toBe(a);
-    const oldRequest = response(
-      h.request("/api/location", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ latitude: 51.5, longitude: -0.1 }),
-      }),
-    );
+    const oldRequest = postJson(h, "/api/location", {
+      latitude: 51.5,
+      longitude: -0.1,
+    });
     await oldLocationStarted.promise;
 
-    const switchResponse = await response(
-      h.request("/api/devices/select", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ serial: "B" }),
-      }),
-    );
+    const switchResponse = await postJson(h, "/api/devices/select", {
+      serial: "B",
+    });
     expect(switchResponse.status).toBe(200);
-    expect(started.session).toBe(b);
     expect(started.session).toBe(b);
     expect(a.closeCalls).toBe(1);
 
@@ -143,24 +137,14 @@ describe("startServer device session lifecycle", () => {
       },
     );
 
-    const oldRoute = response(
-      h.request("/api/route", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          waypoints: [{ latitude: 51.5, longitude: -0.1 }],
-        }),
-      }),
-    );
+    const oldRoute = postJson(h, "/api/route", {
+      waypoints: [{ latitude: 51.5, longitude: -0.1 }],
+    });
     await routeLocationStarted.promise;
 
-    const switchResponse = await response(
-      h.request("/api/devices/select", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ serial: "B" }),
-      }),
-    );
+    const switchResponse = await postJson(h, "/api/devices/select", {
+      serial: "B",
+    });
     expect(switchResponse.status).toBe(200);
     expect(routeSignal?.aborted).toBe(true);
 
@@ -204,13 +188,9 @@ describe("startServer device session lifecycle", () => {
     );
     await Promise.resolve();
 
-    const switchResponse = await response(
-      h.request("/api/devices/select", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ serial: "B" }),
-      }),
-    );
+    const switchResponse = await postJson(h, "/api/devices/select", {
+      serial: "B",
+    });
     expect(switchResponse.status).toBe(200);
     bodyGate.resolve(JSON.stringify({ latitude: 51.5, longitude: -0.1 }));
 
@@ -242,22 +222,15 @@ describe("startServer device session lifecycle", () => {
         },
       },
     );
-    const staleStart = response(
-      h.request("/api/avds/start", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ avd: "Pixel_API", select: true }),
-      }),
-    );
+    const staleStart = postJson(h, "/api/avds/start", {
+      avd: "Pixel_API",
+      select: true,
+    });
     await launchStarted.promise;
 
-    const switchResponse = await response(
-      h.request("/api/devices/select", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ serial: "B" }),
-      }),
-    );
+    const switchResponse = await postJson(h, "/api/devices/select", {
+      serial: "B",
+    });
     expect(switchResponse.status).toBe(200);
     launchGate.resolve({
       serial: "C",
@@ -292,13 +265,9 @@ describe("startServer device session lifecycle", () => {
     expect(devicesResponse.status).toBe(200);
     expect(await devicesResponse.json()).toMatchObject({ currentSerial: "A" });
 
-    const switchResponse = await response(
-      h.request("/api/devices/select", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ serial: "B" }),
-      }),
-    );
+    const switchResponse = await postJson(h, "/api/devices/select", {
+      serial: "B",
+    });
     expect(switchResponse.status).toBe(200);
     expect(started.session).toBe(h.sessions.get("B")!);
     await started.stop();
@@ -323,30 +292,26 @@ describe("startServer device session lifecycle", () => {
       unhandled.push(reason);
     };
     process.on("unhandledRejection", onUnhandled);
-    const errorLog = spyOn(console, "error").mockImplementation(() => {});
     try {
-      const switchResponse = await response(
-        h.request("/api/devices/select", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ serial: "B" }),
-        }),
-      );
-      expect(switchResponse.status).toBe(200);
-      await Bun.sleep(0);
-      expect(unhandled).toEqual([]);
-      expect(errorLog).toHaveBeenCalledWith(
-        "[scrcpy] cleanup failed for A:",
-        cleanupError,
-      );
+      await withConsoleSpy("error", async (errorLog) => {
+        const switchResponse = await postJson(h, "/api/devices/select", {
+          serial: "B",
+        });
+        expect(switchResponse.status).toBe(200);
+        await Bun.sleep(0);
+        expect(unhandled).toEqual([]);
+        expect(errorLog).toHaveBeenCalledWith(
+          "[scrcpy] cleanup failed for A:",
+          cleanupError,
+        );
 
-      const health = await response(h.request("/health"));
-      expect(health.status).toBe(200);
-      expect(await health.json()).toMatchObject({ serial: "B", generation: 1 });
-      await h.started.stop();
-      expect(b.closeCalls).toBe(1);
+        const health = await response(h.request("/health"));
+        expect(health.status).toBe(200);
+        expect(await health.json()).toMatchObject({ serial: "B", generation: 1 });
+        await h.started.stop();
+        expect(b.closeCalls).toBe(1);
+      });
     } finally {
-      errorLog.mockRestore();
       process.off("unhandledRejection", onUnhandled);
     }
   });
@@ -371,23 +336,16 @@ describe("startServer device session lifecycle", () => {
       },
     );
     for (const avd of ["Owned", "Attached", "Stopped_Via_Api"]) {
-      const startResponse = await response(
-        h.request("/api/avds/start", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ avd, select: false }),
-        }),
-      );
+      const startResponse = await postJson(h, "/api/avds/start", {
+        avd,
+        select: false,
+      });
       expect(startResponse.status).toBe(200);
     }
     // /api/avds/stop on a launch this server owns goes through the launch.
-    const stopResponse = await response(
-      h.request("/api/avds/stop", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ serial: "emulator-5558" }),
-      }),
-    );
+    const stopResponse = await postJson(h, "/api/avds/stop", {
+      serial: "emulator-5558",
+    });
     expect(stopResponse.status).toBe(200);
     expect(stops).toEqual(["Stopped_Via_Api"]);
 
@@ -421,13 +379,10 @@ describe("startServer device session lifecycle", () => {
       },
     );
     for (const avd of ["First", "Second"]) {
-      const startResponse = await response(
-        h.request("/api/avds/start", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ avd, select: false }),
-        }),
-      );
+      const startResponse = await postJson(h, "/api/avds/start", {
+        avd,
+        select: false,
+      });
       expect(startResponse.status).toBe(200);
     }
 
@@ -437,13 +392,9 @@ describe("startServer device session lifecycle", () => {
 
     // An explicit stop by serial reaches whatever runs there now, not the
     // launch that already exited.
-    const stopResponse = await response(
-      h.request("/api/avds/stop", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ serial: "emulator-5556" }),
-      }),
-    );
+    const stopResponse = await postJson(h, "/api/avds/stop", {
+      serial: "emulator-5556",
+    });
     expect(stopResponse.status).toBe(200);
     expect(killed).toEqual(["emulator-5556"]);
 
@@ -477,13 +428,7 @@ describe("startServer device session lifecycle", () => {
         },
       },
     );
-    const start = response(
-      h.request("/api/avds/start", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ avd: "Slow_AVD" }),
-      }),
-    );
+    const start = postJson(h, "/api/avds/start", { avd: "Slow_AVD" });
     await booting.promise;
     expect(bootSignal?.aborted).toBe(false);
     await h.started.stop();
@@ -507,13 +452,7 @@ describe("startServer device session lifecycle", () => {
         },
       },
     );
-    const start = response(
-      h.request("/api/avds/start", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ avd: "Pixel", select: false }),
-      }),
-    );
+    const start = postJson(h, "/api/avds/start", { avd: "Pixel", select: false });
     await booting.promise;
     boot.resolve({
       serial: "emulator-5556",
@@ -555,21 +494,12 @@ describe("startServer device session lifecycle", () => {
         }),
       },
     );
-    const start = await response(
-      h.request("/api/avds/start", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ avd: "Pixel", select: false }),
-      }),
-    );
+    const start = await postJson(h, "/api/avds/start", {
+      avd: "Pixel",
+      select: false,
+    });
     expect(start.status).toBe(200);
-    const stop = response(
-      h.request("/api/avds/stop", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ serial: "emulator-5556" }),
-      }),
-    );
+    const stop = postJson(h, "/api/avds/stop", { serial: "emulator-5556" });
     await stopping.promise;
     const shutdown = h.started.stop().then(() => {
       events.push("server stopped");
@@ -621,7 +551,7 @@ describe("startServer device session lifecycle", () => {
         ["avd:Pixel_C", "avd", "Pixel_C", "stopped", false, false, true, false],
       ]);
 
-      await h.request("/api/device-grid");
+      await response(h.request("/api/device-grid"));
       expect(listings).toBe(2);
       expect(snapshots).toHaveLength(2);
     } finally {

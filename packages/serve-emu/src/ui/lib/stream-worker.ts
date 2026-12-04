@@ -61,6 +61,11 @@ let url = "";
 let ws: WebSocket | null = null;
 let stopped = false;
 let reconnectDelay = 500;
+/**
+ * Service-restart (1012) closes since a socket last delivered a video frame.
+ * Only the first one reconnects at once; later ones use the normal backoff.
+ */
+let restartClosesWithoutFrame = 0;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let statsTimer: ReturnType<typeof setInterval> | null = null;
 let decoder: VideoDecoder | null = null;
@@ -140,11 +145,7 @@ const postStats = (includeLifecycleSnapshot = true) => {
     recoveries: recoveryCount,
     clockUncertaintyMs: clockSync.estimate(epochNowMs())?.uncertaintyMs ?? null,
   };
-  renderedSinceTick = 0;
-  transitSumMs = 0;
-  transitCount = 0;
-  e2eSumMs = 0;
-  e2eCount = 0;
+  resetTickCounters();
   postDerivedStatus();
   if (includeLifecycleSnapshot) postLifecycle();
   postEvent({ type: "stats", generation, stats });
@@ -155,6 +156,14 @@ const cancelRender = () => {
     cancelFrame(renderHandle);
     renderHandle = 0;
   }
+};
+
+const resetTickCounters = () => {
+  renderedSinceTick = 0;
+  transitSumMs = 0;
+  transitCount = 0;
+  e2eSumMs = 0;
+  e2eCount = 0;
 };
 
 const closeDecoderInstance = () => {
@@ -177,11 +186,7 @@ const resetSessionResources = () => {
   lastDecoderRecoveryAt = Number.NEGATIVE_INFINITY;
   lastKeyframeRequestAt = Number.NEGATIVE_INFINITY;
   droppingUntilKeyframe = false;
-  renderedSinceTick = 0;
-  transitSumMs = 0;
-  transitCount = 0;
-  e2eSumMs = 0;
-  e2eCount = 0;
+  resetTickCounters();
   controlDropNotifiedGeneration = null;
 };
 
@@ -222,33 +227,36 @@ const applyLifecycle = (
   return true;
 };
 
+/** Sends one control message; a failed send never crashes the worker. */
+const sendControl = (message: object): boolean => {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  try {
+    ws.send(JSON.stringify(message));
+    return true;
+  } catch {
+    // The socket close callback owns reconnect.
+    return false;
+  }
+};
+
 const requestClockSync = () => {
   const now = epochNowMs();
-  if (!ws || ws.readyState !== WebSocket.OPEN || now - lastClockSyncAt < 5000)
-    return;
-  lastClockSyncAt = now;
+  if (now - lastClockSyncAt < 5000) return;
   pendingClockSync = now;
-  try {
-    ws.send(
-      JSON.stringify({ type: "clock-sync", clientTsMs: now, ack: false }),
-    );
-  } catch {
+  if (!sendControl({ type: "clock-sync", clientTsMs: now, ack: false })) {
     pendingClockSync = null;
+    return;
   }
+  lastClockSyncAt = now;
 };
 
 const requestKeyframe = (generation = lifecycle.generation) => {
   if (!isCurrentStreamGeneration(lifecycle, generation)) return;
   const now = performance.now();
-  if (!ws || ws.readyState !== WebSocket.OPEN) return;
   if (now - lastKeyframeRequestAt < KEYFRAME_REQUEST_COOLDOWN_MS) return;
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
   lastKeyframeRequestAt = now;
-  try {
-    ws.send(JSON.stringify({ type: "reset-video", ack: false }));
-  } catch {
-    // The socket close callback owns reconnect. A failed recovery request must
-    // not crash the worker or cause controls to be queued for another socket.
-  }
+  sendControl({ type: "reset-video", ack: false });
 };
 
 // Soft recovery: the pipeline fell behind but the decoder is still healthy.
@@ -548,7 +556,9 @@ const connect = (reason: "connect" | "reconnect") => {
   sock.onopen = () => {
     if (stopped || ws !== sock) return;
     openedOnce = true;
-    reconnectDelay = 500;
+    // After a service restart, wait for a frame before the backoff resets, so
+    // a server that keeps closing with 1012 meets a growing delay.
+    if (restartClosesWithoutFrame === 0) reconnectDelay = 500;
     requestClockSync();
     controlDropNotifiedGeneration = null;
     applyLifecycle(
@@ -568,9 +578,11 @@ const connect = (reason: "connect" | "reconnect") => {
     if (stopped || ws !== sock) return;
     ws = null;
     // Code 1012 (Service Restart) means the server already published the next
-    // device session: reconnect immediately instead of sleeping 500ms, while
-    // guarding with `openedOnce` so repeated 1012s fall back to normal backoff.
-    if (event.code === 1012 && openedOnce) {
+    // device session: reconnect immediately instead of sleeping 500ms. The
+    // count lives across sockets, so 1012s that repeat before any frame
+    // arrives fall back to normal backoff instead of a tight loop.
+    if (event.code === 1012 && openedOnce && restartClosesWithoutFrame === 0) {
+      restartClosesWithoutFrame++;
       reconnectDelay = 500;
       beginWorkerGeneration("connecting", "reconnect");
       retryTimer = setTimeout(() => {
@@ -631,6 +643,7 @@ const connect = (reason: "connect" | "reconnect") => {
       } catch {}
       return;
     }
+    restartClosesWithoutFrame = 0;
     try {
       feedFrame(e.data as ArrayBuffer, lifecycle.generation);
     } catch (error) {
@@ -719,6 +732,7 @@ workerPort.addEventListener("message", (e: MessageEvent) => {
       if (!canvas || !ctx) return;
       if (stopped) {
         reconnectDelay = 500;
+        restartClosesWithoutFrame = 0;
         start();
       }
       break;

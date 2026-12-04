@@ -65,22 +65,9 @@ function selectorIndex(value: unknown): number | undefined {
 export function parseAccessibilitySelector(value: unknown): AccessibilitySelector {
   if (!isRecord(value)) throw new Error("selector must be an object");
   const selector: AccessibilitySelector = {};
-  const strings = {
-    id: selectorString(value.id, "id"),
-    text: selectorString(value.text, "text"),
-    textContains: selectorString(value.textContains, "textContains"),
-    contentDescription: selectorString(value.contentDescription, "contentDescription"),
-    contentDescriptionContains: selectorString(
-      value.contentDescriptionContains,
-      "contentDescriptionContains",
-    ),
-    resourceId: selectorString(value.resourceId, "resourceId"),
-    resourceIdContains: selectorString(value.resourceIdContains, "resourceIdContains"),
-    className: selectorString(value.className, "className"),
-    packageName: selectorString(value.packageName, "packageName"),
-  };
   for (const field of SELECTOR_STRING_FIELDS) {
-    if (strings[field] !== undefined) selector[field] = strings[field];
+    const fieldValue = selectorString(value[field], field);
+    if (fieldValue !== undefined) selector[field] = fieldValue;
   }
   const clickable = selectorBoolean(value.clickable, "clickable");
   const enabled = selectorBoolean(value.enabled, "enabled");
@@ -161,77 +148,6 @@ function decodeXml(value: string): string {
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&amp;/g, "&");
-}
-
-function isXmlWhitespace(code: number): boolean {
-  return code === 32 || (code >= 9 && code <= 13);
-}
-
-function isWordChar(code: number): boolean {
-  return (
-    (code >= 97 && code <= 122) ||
-    (code >= 65 && code <= 90) ||
-    (code >= 48 && code <= 57) ||
-    code === 95
-  );
-}
-
-function parseBoundsRange(xml: string, start: number, end: number) {
-  let pos = xml.indexOf("[", start);
-  while (pos !== -1 && pos < end) {
-    let i = pos + 1;
-    let left = 0;
-    const d1 = i;
-    while (i < end) {
-      const c = xml.charCodeAt(i) - 48;
-      if (c < 0 || c > 9) break;
-      left = left * 10 + c;
-      i++;
-    }
-    if (i > d1 && i < end && xml.charCodeAt(i) === 44) {
-      i++;
-      let top = 0;
-      const d2 = i;
-      while (i < end) {
-        const c = xml.charCodeAt(i) - 48;
-        if (c < 0 || c > 9) break;
-        top = top * 10 + c;
-        i++;
-      }
-      if (
-        i > d2 &&
-        i + 1 < end &&
-        xml.charCodeAt(i) === 93 &&
-        xml.charCodeAt(i + 1) === 91
-      ) {
-        i += 2;
-        let right = 0;
-        const d3 = i;
-        while (i < end) {
-          const c = xml.charCodeAt(i) - 48;
-          if (c < 0 || c > 9) break;
-          right = right * 10 + c;
-          i++;
-        }
-        if (i > d3 && i < end && xml.charCodeAt(i) === 44) {
-          i++;
-          let bottom = 0;
-          const d4 = i;
-          while (i < end) {
-            const c = xml.charCodeAt(i) - 48;
-            if (c < 0 || c > 9) break;
-            bottom = bottom * 10 + c;
-            i++;
-          }
-          if (i > d4 && i < end && xml.charCodeAt(i) === 93) {
-            return { left, top, right, bottom };
-          }
-        }
-      }
-    }
-    pos = xml.indexOf("[", pos + 1);
-  }
-  return null;
 }
 
 export type AccessibilityDependencies = AdbDeps & {
@@ -318,21 +234,25 @@ export async function getAccessibilitySnapshot(
   };
 }
 
-/** Parse a uiautomator XML dump without requiring a live Android device. */
+const NODE_TAG_RE = /<node\b[^>]*>/g;
+const NODE_ATTR_RE = /([^\s=]+)="([^"]*)"/g;
+const BOUNDS_RE = /\[(\d+),(\d+)\]\[(\d+),(\d+)\]/;
+
+function parseDigits(text: string): number {
+  let value = 0;
+  for (let i = 0; i < text.length; i++) value = value * 10 + (text.charCodeAt(i) - 48);
+  return value;
+}
+
+function isXmlWhitespace(code: number): boolean {
+  return code === 32 || (code >= 9 && code <= 13);
+}
+
 export function parseAccessibilityXml(xml: string): AccessibilityNode[] {
   const nodes: AccessibilityNode[] = [];
-  const xmlLen = xml.length;
   let index = 0;
-  let pos = xml.indexOf("<node", 0);
-  while (pos !== -1) {
-    const afterName = pos + 5;
-    if (afterName < xmlLen && isWordChar(xml.charCodeAt(afterName))) {
-      pos = xml.indexOf("<node", afterName);
-      continue;
-    }
-    const tagEnd = xml.indexOf(">", afterName);
-    if (tagEnd === -1) break;
-
+  let tag: RegExpExecArray | null;
+  while ((tag = NODE_TAG_RE.exec(xml)) !== null) {
     let text = "";
     let contentDescription = "";
     let resourceId = "";
@@ -340,79 +260,63 @@ export function parseAccessibilityXml(xml: string): AccessibilityNode[] {
     let packageName = "";
     let clickable = false;
     let enabled = false;
-    let boundsStart = -1;
-    let boundsEnd = -1;
-
-    let p = afterName;
-    while (p < tagEnd) {
-      const eq = xml.indexOf('="', p);
-      if (eq === -1 || eq >= tagEnd) break;
-      const valStart = eq + 2;
-      const valEnd = xml.indexOf('"', valStart);
-      if (valEnd === -1 || valEnd >= tagEnd) break;
-      const lastChar = xml.charCodeAt(eq - 1);
-      if (lastChar === 116) {
-        const s = eq - 4;
-        if (s > p && isXmlWhitespace(xml.charCodeAt(s - 1)) && xml.startsWith("text", s)) {
-          if (valEnd > valStart) text = decodeXml(xml.slice(valStart, valEnd));
-        }
-      } else if (lastChar === 115) {
-        const s6 = eq - 6;
-        if (s6 > p && isXmlWhitespace(xml.charCodeAt(s6 - 1)) && xml.startsWith("bounds", s6)) {
-          boundsStart = valStart;
-          boundsEnd = valEnd;
-        } else {
-          const s5 = eq - 5;
-          if (s5 > p && isXmlWhitespace(xml.charCodeAt(s5 - 1)) && xml.startsWith("class", s5)) {
-            if (valEnd > valStart) className = decodeXml(xml.slice(valStart, valEnd));
-          }
-        }
-      } else if (lastChar === 101) {
-        const s7 = eq - 7;
-        if (s7 > p && isXmlWhitespace(xml.charCodeAt(s7 - 1)) && xml.startsWith("package", s7)) {
-          if (valEnd > valStart) packageName = decodeXml(xml.slice(valStart, valEnd));
-        } else {
-          const s9 = eq - 9;
-          if (s9 > p && isXmlWhitespace(xml.charCodeAt(s9 - 1)) && xml.startsWith("clickable", s9)) {
-            clickable = valEnd - valStart === 4 && xml.startsWith("true", valStart);
-          }
-        }
-      } else if (lastChar === 100) {
-        const s7 = eq - 7;
-        if (s7 > p && isXmlWhitespace(xml.charCodeAt(s7 - 1)) && xml.startsWith("enabled", s7)) {
-          enabled = valEnd - valStart === 4 && xml.startsWith("true", valStart);
-        } else {
-          const s11 = eq - 11;
-          if (s11 > p && isXmlWhitespace(xml.charCodeAt(s11 - 1)) && xml.startsWith("resource-id", s11)) {
-            if (valEnd > valStart) resourceId = decodeXml(xml.slice(valStart, valEnd));
-          }
-        }
-      } else if (lastChar === 99) {
-        const s12 = eq - 12;
-        if (s12 > p && isXmlWhitespace(xml.charCodeAt(s12 - 1)) && xml.startsWith("content-desc", s12)) {
-          if (valEnd > valStart) contentDescription = decodeXml(xml.slice(valStart, valEnd));
-        }
-      }
-      p = valEnd + 1;
-    }
-
-    if (boundsStart !== -1) {
-      const bounds = parseBoundsRange(xml, boundsStart, boundsEnd);
-      if (bounds && bounds.right > bounds.left && bounds.bottom > bounds.top) {
-        nodes.push({
-          id: `${index++}`,
-          text,
-          contentDescription,
-          resourceId,
-          className,
-          packageName,
-          clickable,
-          enabled,
-          bounds,
-        });
+    let boundsValue: string | undefined;
+    NODE_ATTR_RE.lastIndex = 0;
+    let attr: RegExpExecArray | null;
+    while ((attr = NODE_ATTR_RE.exec(tag[0])) !== null) {
+      // Attributes must follow whitespace; a value glued to the previous one
+      // (`text="a"text="b"`) is not a new attribute, so the first one wins.
+      if (!isXmlWhitespace(tag[0].charCodeAt(attr.index - 1))) continue;
+      const [, name, value] = attr;
+      switch (name) {
+        case "text":
+          text = decodeXml(value);
+          break;
+        case "bounds":
+          boundsValue = value;
+          break;
+        case "class":
+          className = decodeXml(value);
+          break;
+        case "package":
+          packageName = decodeXml(value);
+          break;
+        case "clickable":
+          clickable = value === "true";
+          break;
+        case "enabled":
+          enabled = value === "true";
+          break;
+        case "resource-id":
+          resourceId = decodeXml(value);
+          break;
+        case "content-desc":
+          contentDescription = decodeXml(value);
+          break;
       }
     }
-    pos = xml.indexOf("<node", tagEnd + 1);
+    if (boundsValue !== undefined) {
+      const bounds = boundsValue.match(BOUNDS_RE);
+      if (bounds) {
+        const left = parseDigits(bounds[1]!);
+        const top = parseDigits(bounds[2]!);
+        const right = parseDigits(bounds[3]!);
+        const bottom = parseDigits(bounds[4]!);
+        if (right > left && bottom > top) {
+          nodes.push({
+            id: `${index++}`,
+            text,
+            contentDescription,
+            resourceId,
+            className,
+            packageName,
+            clickable,
+            enabled,
+            bounds: { left, top, right, bottom },
+          });
+        }
+      }
+    }
   }
   return nodes;
 }

@@ -46,7 +46,6 @@ function etagMatches(ifNoneMatch: string | null, etag: string): boolean {
   return false;
 }
 
-/** Serves a file from the bundled UI directory, or a plain 404. */
 export async function serveStaticFile(
   root: string,
   pathname: string,

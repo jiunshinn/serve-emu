@@ -150,9 +150,6 @@ export const DeviceStream = memo(function DeviceStream({
     };
   };
 
-  const norm = (e: PointerEvent<HTMLCanvasElement>, refreshRect = false): Point | null =>
-    pointFromClient(e.clientX, e.clientY, refreshRect);
-
   const sendTouch = (action: "down" | "move" | "up", p: Point, pointerId: number) => {
     send({ type: "touch", action, x: p.x, y: p.y, pointerId }, action !== "move");
   };
@@ -162,7 +159,7 @@ export const DeviceStream = memo(function DeviceStream({
     if (activeRef.current) return;
     e.preventDefault();
     keyboardProxyRef?.current?.focus({ preventScroll: true });
-    const p = norm(e, true);
+    const p = pointFromClient(e.clientX, e.clientY, true);
     if (!p) return;
     pointerMoveSchedulerRef.current?.cancel();
     reportAccessibilityHover(null);
@@ -191,7 +188,7 @@ export const DeviceStream = memo(function DeviceStream({
     if (!active || e.pointerId !== active.id) return;
     e.preventDefault();
     pointerMoveSchedulerRef.current?.flush();
-    const up = norm(e);
+    const up = pointFromClient(e.clientX, e.clientY);
     if (up) sendTouch("up", up, active.id);
     try {
       canvasRef.current?.releasePointerCapture(active.id);

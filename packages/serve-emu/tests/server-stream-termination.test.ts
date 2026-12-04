@@ -6,16 +6,12 @@ import { parseFramePacket } from "../src/shared/frame-meta.ts";
 import {
   createHarness,
   fakeScrcpy,
+  health,
   response,
   waitFor,
   type Harness,
 } from "./helpers/server-harness.ts";
 import { deferred } from "./helpers/deferred.ts";
-
-async function health(harness: Harness) {
-  const res = await response(harness.request("/health"));
-  return { status: res.status, body: await res.json() };
-}
 
 async function waitForStatus(harness: Harness, status: string) {
   await waitFor(async () => (await health(harness)).body.status === status);
@@ -116,9 +112,29 @@ describe("scrcpy stream termination", () => {
     expect(harness.started.deviceSerial).toBeNull();
   });
 
-  test("an abnormal scrcpy exit marks the session as errored", async () => {
+  test.each([
+    {
+      name: "an abnormal exit",
+      trigger: (h: Harness) => h.session.proc.emit("exit", 137, null),
+      lastError: "scrcpy exited with code 137 signal null",
+      lastErrorCode: "process-exit",
+      lastErrorMeta: { exitCode: 137 },
+    },
+    {
+      name: "a control socket error",
+      trigger: (h: Harness) => h.session.controlSocket.emit("error", new Error("EPIPE")),
+      lastError: "scrcpy control socket error: EPIPE",
+      lastErrorCode: null,
+    },
+    {
+      name: "an unstructured frame read failure",
+      trigger: (h: Harness) => h.session.failFrames(new Error("read failed")),
+      lastError: "Error: read failed",
+      lastErrorCode: null,
+    },
+  ])("marks the session errored on $name", async ({ trigger, lastError, lastErrorCode, lastErrorMeta }) => {
     const harness = await createHarness();
-    harness.session.proc.emit("exit", 137, null);
+    trigger(harness);
     await waitForStatus(harness, "error");
 
     const { status, body } = await health(harness);
@@ -126,9 +142,9 @@ describe("scrcpy stream termination", () => {
     expect(body).toMatchObject({
       ok: false,
       status: "error",
-      lastError: "scrcpy exited with code 137 signal null",
-      lastErrorCode: "process-exit",
-      lastErrorMeta: { exitCode: 137 },
+      lastError,
+      lastErrorCode,
+      ...(lastErrorMeta ? { lastErrorMeta } : {}),
     });
   });
 
@@ -153,30 +169,6 @@ describe("scrcpy stream termination", () => {
       lastError: "scrcpy exited with code null signal SIGKILL",
       lastErrorCode: "process-exit",
       lastErrorMeta: { signal: "SIGKILL" },
-    });
-  });
-
-  test("a control socket error marks the session as errored", async () => {
-    const harness = await createHarness();
-    harness.session.controlSocket.emit("error", new Error("EPIPE"));
-    await waitForStatus(harness, "error");
-
-    expect((await health(harness)).body).toMatchObject({
-      status: "error",
-      lastError: "scrcpy control socket error: EPIPE",
-      lastErrorCode: null,
-    });
-  });
-
-  test("an unstructured frame read failure is reported as text", async () => {
-    const harness = await createHarness();
-    harness.session.failFrames(new Error("read failed"));
-    await waitForStatus(harness, "error");
-
-    expect((await health(harness)).body).toMatchObject({
-      status: "error",
-      lastError: "Error: read failed",
-      lastErrorCode: null,
     });
   });
 
@@ -274,9 +266,47 @@ describe("scrcpy stream termination", () => {
     expect(Buffer.from(liveParsed.data)).toEqual(liveDelta);
     expect(lateRaw.sent[2]).toEqual(liveDelta);
 
-    // Push-mode clean EOF transitions session to "stopped".
     videoSock.emit("end");
     await waitForStatus(harness, "stopped");
+  });
+
+  test("push-based frame handling that throws marks the session errored, not uncaught", async () => {
+    class MockVideoSock extends EventEmitter {
+      destroyed = false;
+      destroy() {
+        this.destroyed = true;
+        this.emit("close");
+      }
+    }
+    const videoSock = new MockVideoSock();
+    const reader = new FramedReader(videoSock as unknown as Socket);
+    const base = fakeScrcpy("push-throw-device");
+    const pushSession = {
+      ...base,
+      videoReader: reader,
+      readFrame: () => readFrame(reader, 4),
+    } as unknown as ScrcpySession;
+
+    const harness = await createHarness({ sessions: [pushSession as never] });
+    await Promise.resolve();
+    const client = await harness.openWebSocket();
+    client.getBufferedAmount = () => {
+      throw new Error("injected buffered-amount failure");
+    };
+
+    const header = Buffer.alloc(12);
+    header.writeBigUInt64BE((1n << 61n) | 100n, 0);
+    const idr = Buffer.from([0, 0, 0, 1, 0x65, 0x88]);
+    header.writeUInt32BE(idr.length, 8);
+    expect(() =>
+      videoSock.emit("data", Buffer.concat([header, idr])),
+    ).not.toThrow();
+
+    await waitForStatus(harness, "error");
+    expect((await health(harness)).body).toMatchObject({
+      status: "error",
+      lastError: expect.stringContaining("injected buffered-amount failure"),
+    });
   });
 
   test("push-based FramedReader stream error marks session as errored", async () => {

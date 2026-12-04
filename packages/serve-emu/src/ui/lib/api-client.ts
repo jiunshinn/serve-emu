@@ -92,7 +92,6 @@ function requestBody(body: unknown, headers: Headers): BodyInit | undefined {
   return JSON.stringify(body);
 }
 
-/** `basePath` (e.g. `/d/<serial>`) is prepended to every API path. */
 export function createApiClient(
   fetcher: FetchLike = globalThis.fetch,
   basePath = "",

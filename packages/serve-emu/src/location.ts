@@ -13,18 +13,7 @@ import { CommandFailureError } from "./command-failure.ts";
 
 export type { GeoFix } from "./shared/api-contracts.ts";
 import type { GeoFix } from "./shared/api-contracts.ts";
-
-function finiteNumber(value: unknown, name: string): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new Error(`${name} must be a finite number`);
-  }
-  return value;
-}
-
-function optionalNumber(value: unknown, name: string): number | undefined {
-  if (value === undefined || value === null) return undefined;
-  return finiteNumber(value, name);
-}
+import { finiteNumber, optionalNumber } from "./shared/validate.ts";
 
 function optionalInteger(value: unknown, name: string): number | undefined {
   const n = optionalNumber(value, name);
@@ -42,30 +31,25 @@ function geoFixArgs(serial: string, fix: GeoFix): string[] {
     throw new Error("location control is currently supported for Android Emulator serials only");
   }
 
-  const args = [
+  const tail: number[] = [];
+  if (fix.altitude !== undefined || fix.satellites !== undefined || fix.velocity !== undefined) {
+    tail.push(fix.altitude ?? 0);
+  }
+  if (fix.satellites !== undefined || fix.velocity !== undefined) tail.push(fix.satellites ?? 1);
+  if (fix.velocity !== undefined) tail.push(fix.velocity);
+  return [
     "emu",
     "geo",
     "fix",
     decimal(fix.longitude),
     decimal(fix.latitude),
+    ...tail.map(decimal),
   ];
-  if (fix.altitude !== undefined || fix.satellites !== undefined || fix.velocity !== undefined) {
-    args.push(decimal(fix.altitude ?? 0));
-  }
-  if (fix.satellites !== undefined || fix.velocity !== undefined) {
-    args.push(String(fix.satellites ?? 1));
-  }
-  if (fix.velocity !== undefined) args.push(decimal(fix.velocity));
-  return args;
 }
 
 function assertGeoFixOutput(status: number | null, output: string): void {
   if (status !== 0 || /^KO\b/.test(output)) {
-    throw new CommandFailureError(
-      "adb-failed",
-      "adb emu geo fix failed",
-      output || "unknown error",
-    );
+    throw new CommandFailureError("adb-failed", "adb emu geo fix failed", output || "unknown error");
   }
 }
 

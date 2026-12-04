@@ -59,7 +59,6 @@ function readCookie(header: string | null, target: string): string | null {
   return found;
 }
 
-/** Token presented by the request, from bearer header, cookie, or query. */
 function presentedToken(req: Request, url: URL): string | null {
   const authorization = req.headers.get("authorization");
   if (authorization && authorization.startsWith("Bearer ")) {

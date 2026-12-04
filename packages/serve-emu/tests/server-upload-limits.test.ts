@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { access, readFile } from "node:fs/promises";
 import { AppManagementError } from "../src/app-management.ts";
 import { MAX_CAMERA_IMAGE_BYTES } from "../src/camera-images.ts";
@@ -9,8 +9,10 @@ import {
   createHarness,
   fakeScrcpy,
   response,
+  type Harness,
   type HarnessOptions,
 } from "./helpers/server-harness.ts";
+import { withConsoleSpy } from "./helpers/console.ts";
 
 /** Fake adb lists both devices; the server starts on device-old. */
 const DEVICES: HarnessOptions = { serials: ["device-old", "device-new"] };
@@ -63,6 +65,11 @@ function stagedFile(
     cleanup,
   };
 }
+
+const install = (h: Harness, signal?: AbortSignal) =>
+  response(h.request("/api/apps/install", fakeUploadRequest(signal)));
+const importFile = (h: Harness, signal?: AbortSignal) =>
+  response(h.request("/api/files/import", fakeUploadRequest(signal)));
 
 async function flushUntil(predicate: () => boolean): Promise<void> {
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -253,15 +260,9 @@ describe("server request and upload limits", () => {
       },
     );
 
-    const first = response(
-      harness.request("/api/apps/install", fakeUploadRequest()),
-    );
-    const second = response(
-      harness.request("/api/apps/install", fakeUploadRequest()),
-    );
-    const overflow = await response(
-      harness.request("/api/apps/install", fakeUploadRequest()),
-    );
+    const first = install(harness);
+    const second = install(harness);
+    const overflow = await install(harness);
 
     expect(overflow.status).toBe(429);
     expect(await overflow.json()).toMatchObject({
@@ -307,9 +308,7 @@ describe("server request and upload limits", () => {
     const old = harness.sessions.get("device-old")!;
     const next = harness.sessions.get("device-new")!;
 
-    const upload = response(
-      harness.request("/api/apps/install", fakeUploadRequest()),
-    );
+    const upload = install(harness);
     await flushUntil(() => stageStarted);
     const switching = response(
       harness.request(
@@ -368,9 +367,7 @@ describe("server request and upload limits", () => {
       },
     });
 
-    const upload = response(
-      harness.request("/api/apps/install", fakeUploadRequest()),
-    );
+    const upload = install(harness);
     await flushUntil(() => adbStarted);
     let switchSettled = false;
     const switching = response(
@@ -417,9 +414,7 @@ describe("server request and upload limits", () => {
       },
     });
 
-    const before = await response(
-      harness.request("/api/apps/install", fakeUploadRequest()),
-    );
+    const before = await install(harness);
     expect(before.status).toBe(200);
 
     const failedSwitch = await response(
@@ -430,14 +425,29 @@ describe("server request and upload limits", () => {
     );
     expect(failedSwitch.status).toBe(400);
 
-    const after = await response(
-      harness.request("/api/apps/install", fakeUploadRequest()),
-    );
+    const after = await install(harness);
     expect(after.status).toBe(200);
     expect(installs).toEqual(["device-old", "device-old"]);
   });
 
-  test("request abort cancels active work and cleans its staged file", async () => {
+  test.each([
+    {
+      name: "cancels active work and cleans its staged file",
+      cleanup: () => void 0,
+      status: 400,
+      code: "invalid_request",
+      reason: "upload-cancelled",
+    },
+    {
+      name: "reports a staging cleanup failure even when cancelled",
+      cleanup: () => {
+        throw new Error("temporary directory is still present");
+      },
+      status: 500,
+      code: "internal_error",
+      reason: "upload-cleanup-failed",
+    },
+  ])("request abort: $name", async ({ cleanup, status, code, reason }) => {
     const controller = new AbortController();
     let actionStarted = false;
     let cleanupCalls = 0;
@@ -445,6 +455,7 @@ describe("server request and upload limits", () => {
       stageMultipartUpload: async () =>
         stagedFile("aborted.apk", async () => {
           cleanupCalls++;
+          cleanup();
         }),
       installApk: async (_serial, _file, { signal } = {}) => {
         actionStarted = true;
@@ -456,57 +467,17 @@ describe("server request and upload limits", () => {
       },
     });
 
-    const upload = response(
-      harness.request(
-        "/api/apps/install",
-        fakeUploadRequest(controller.signal),
-      ),
-    );
+    const upload = install(harness, controller.signal);
     await flushUntil(() => actionStarted);
     controller.abort(new Error("client disconnected"));
     const res = await upload;
 
-    expect(res.status).toBe(400);
+    expect(res.status).toBe(status);
     expect(await res.json()).toMatchObject({
       ok: false,
-      error: { code: "invalid_request", reason: "upload-cancelled" },
+      error: { code, reason },
     });
     expect(cleanupCalls).toBe(1);
-  });
-
-  test("reports a staging cleanup failure even when the request is cancelled", async () => {
-    const controller = new AbortController();
-    let actionStarted = false;
-    const harness = await createHarness(DEVICES, {
-      stageMultipartUpload: async () =>
-        stagedFile("cleanup-failure.apk", async () => {
-          throw new Error("temporary directory is still present");
-        }),
-      installApk: async (_serial, _file, { signal } = {}) => {
-        actionStarted = true;
-        return await new Promise((_resolve, reject) => {
-          const abort = () => reject(signal?.reason);
-          signal?.addEventListener("abort", abort, { once: true });
-          if (signal?.aborted) abort();
-        });
-      },
-    });
-
-    const upload = response(
-      harness.request(
-        "/api/apps/install",
-        fakeUploadRequest(controller.signal),
-      ),
-    );
-    await flushUntil(() => actionStarted);
-    controller.abort(new Error("client disconnected"));
-    const res = await upload;
-
-    expect(res.status).toBe(500);
-    expect(await res.json()).toMatchObject({
-      ok: false,
-      error: { code: "internal_error", reason: "upload-cleanup-failed" },
-    });
   });
 
   test("reports a remote partial cleanup failure after cancellation", async () => {
@@ -530,12 +501,7 @@ describe("server request and upload limits", () => {
       },
     });
 
-    const upload = response(
-      harness.request(
-        "/api/files/import",
-        fakeUploadRequest(controller.signal),
-      ),
-    );
+    const upload = importFile(harness, controller.signal);
     await flushUntil(() => actionStarted);
     controller.abort(new Error("client disconnected"));
     const res = await upload;
@@ -570,14 +536,9 @@ describe("server request and upload limits", () => {
       },
     });
 
-    const errorLog = spyOn(console, "error").mockImplementation(() => {});
-    try {
-      const failed = await response(
-        harness.request("/api/apps/install", fakeUploadRequest()),
-      );
-      const timedOut = await response(
-        harness.request("/api/apps/install", fakeUploadRequest()),
-      );
+    await withConsoleSpy("error", async (errorLog) => {
+      const failed = await install(harness);
+      const timedOut = await install(harness);
 
       expect(failed.status).toBe(502);
       const failedBody = await failed.text();
@@ -609,9 +570,7 @@ describe("server request and upload limits", () => {
         "[api] POST /api/apps/install -> 504 adb install timed out:",
       );
       expect((errorLog.mock.calls[0]?.[1] as Error).message).toBe(adbOutput);
-    } finally {
-      errorLog.mockRestore();
-    }
+    });
   });
 
   test("async stop waits for active upload cleanup", async () => {
@@ -634,9 +593,7 @@ describe("server request and upload limits", () => {
       },
     });
 
-    const upload = response(
-      harness.request("/api/apps/install", fakeUploadRequest()),
-    );
+    const upload = install(harness);
     await flushUntil(() => actionStarted);
     let stopSettled = false;
     const stopping = harness.started.stop().finally(() => {

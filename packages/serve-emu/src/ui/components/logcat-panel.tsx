@@ -6,6 +6,8 @@ import {
   LogcatRingBuffer,
   type LogcatEntry,
 } from "../lib/logcat-buffer";
+import { Field } from "./field";
+import { PanelHeading } from "./panel-heading";
 
 type LogcatBatch = {
   lines?: unknown;
@@ -71,11 +73,12 @@ export function LogcatPanel() {
     setServerDrops({ queue: 0, source: 0 });
 
     const isCurrent = () => eventSourceRef.current === source;
-    source.addEventListener("ready", () => {
-      if (isCurrent()) setStatus("Streaming");
-    });
-    source.addEventListener("logs", (event) => {
-      if (!isCurrent()) return;
+    const listen = (type: string, handler: (event: Event) => void) =>
+      source.addEventListener(type, (event) => {
+        if (isCurrent()) handler(event);
+      });
+    listen("ready", () => setStatus("Streaming"));
+    listen("logs", (event) => {
       try {
         const data = JSON.parse((event as MessageEvent).data) as LogcatBatch;
         const lines = Array.isArray(data.lines)
@@ -97,23 +100,17 @@ export function LogcatPanel() {
       } catch {}
     });
     // Keep compatibility with older servers while clients roll forward.
-    source.addEventListener("log", (event) => {
-      if (!isCurrent()) return;
+    listen("log", (event) => {
       try {
         const line = parseLine(JSON.parse((event as MessageEvent).data));
         if (line) publisherRef.current?.append([line]);
       } catch {}
     });
-    source.addEventListener("close", () => {
-      if (isCurrent()) setStatus("Reconnecting");
-    });
-    source.addEventListener("error", (event) => {
-      if (!isCurrent()) return;
-      if (event instanceof MessageEvent && event.data) {
-        setStatus("Logcat error");
-      } else {
-        setStatus("Reconnecting");
-      }
+    listen("close", () => setStatus("Reconnecting"));
+    listen("error", (event) => {
+      setStatus(
+        event instanceof MessageEvent && event.data ? "Logcat error" : "Reconnecting",
+      );
     });
   };
 
@@ -178,29 +175,10 @@ export function LogcatPanel() {
 
   return (
     <section className="tool-panel logcat-panel">
-      <div className="panel-heading">
-        <h2>Logcat</h2>
-        <div className="location-status">
-          {status} • {view.count}{dropStatus}
-        </div>
-      </div>
+      <PanelHeading title="Logcat" status={`${status} • ${view.count}${dropStatus}`} />
       <div className="coordinate-grid">
-        <label>
-          Package
-          <input
-            onChange={(e) => setPackageName(e.currentTarget.value)}
-            placeholder="com.example.app"
-            value={packageName}
-          />
-        </label>
-        <label>
-          Search
-          <input
-            onChange={(e) => setSearch(e.currentTarget.value)}
-            placeholder="error"
-            value={search}
-          />
-        </label>
+        <Field label="Package" onChange={setPackageName} placeholder="com.example.app" value={packageName} />
+        <Field label="Search" onChange={setSearch} placeholder="error" value={search} />
       </div>
       <div className="panel-actions">
         <button onClick={connect}>{enabled ? "Apply" : "Start"}</button>

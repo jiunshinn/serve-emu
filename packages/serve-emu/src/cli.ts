@@ -111,7 +111,6 @@ export function emulatorLaunchSettings(
   };
 }
 
-/** The --avd launch: the shared emulator settings plus the flags only --avd takes. */
 export function avdLaunchOptions(
   avd: string,
   values: CliValues,
@@ -129,7 +128,6 @@ export function avdLaunchOptions(
   };
 }
 
-/** startServer's options: the CLI flags plus the device and access policy. */
 export function serverOptions(
   values: CliValues,
   settings: EmulatorLaunchSettings,
@@ -335,16 +333,13 @@ async function main(values: CliValues) {
   const lifecycle = new CliLifecycle<ActiveServer>();
   let emulatorLaunch: Awaited<ReturnType<typeof startEmulator>> | null = null;
   const stop = () => lifecycle.stop();
-  process.once("SIGINT", () => {
+  const shutDown = (code: number) => {
     void stop()
       .catch((err) => console.error("Shutdown cleanup failed:", err))
-      .finally(() => process.exit(0));
-  });
-  process.once("SIGTERM", () => {
-    void stop()
-      .catch((err) => console.error("Shutdown cleanup failed:", err))
-      .finally(() => process.exit(0));
-  });
+      .finally(() => process.exit(code));
+  };
+  process.once("SIGINT", () => shutDown(0));
+  process.once("SIGTERM", () => shutDown(0));
 
   let serial: string;
   try {
@@ -399,9 +394,7 @@ async function main(values: CliValues) {
       console.error(
         `error: the emulator serve-emu launched (${exit.serial}, AVD ${avd}) exited with ${how}; stopping serve-emu.`,
       );
-      void stop()
-        .catch((err) => console.error("Shutdown cleanup failed:", err))
-        .finally(() => process.exit(1));
+      shutDown(1);
     });
     // It exited while the server was starting: watchEmulator already began
     // the shutdown, so don't print a URL that is about to stop working.

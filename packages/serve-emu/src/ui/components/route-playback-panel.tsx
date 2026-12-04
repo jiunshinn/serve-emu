@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { MutableRefObject } from "react";
 import type { RoutePlaybackSnapshot } from "../../shared/api-contracts";
 import { apiErrorMessage, apiRequest } from "../lib/api-client";
@@ -10,6 +10,8 @@ import {
 import type { LocationPoint } from "../lib/route-map";
 import { useRouteFileLoader } from "../lib/use-route-file-loader";
 import { usePoll } from "../lib/use-poll";
+import { Field } from "./field";
+import { PanelHeading } from "./panel-heading";
 
 function formatDistance(meters: number): string {
   return meters >= 1000 ? `${(meters / 1000).toFixed(1)} km` : `${Math.round(meters)} m`;
@@ -32,10 +34,6 @@ export type RoutePlaybackPanelProps = {
   onStatus: (text: string) => void;
 };
 
-/**
- * Loads a route file and plays it back on the device: start, pause, resume,
- * and stop, with the route's progress polled once a second.
- */
 export function RoutePlaybackPanel({
   routePoints,
   drawnPoints,
@@ -114,23 +112,26 @@ export function RoutePlaybackPanel({
     }
   }, [deviceSession.transitioning, sessionKey]);
 
-  // Returns whether the device session is still the one the mutation began
-  // in. A route start or stop that settles after a switch is the old
-  // session's route; the refresh in endRouteMutation fetches the new one.
-  const beginRouteMutation = useCallback(() => {
+  // A route start or stop that settles after a device switch is the old
+  // session's route; the refresh below fetches the new one.
+  const mutateRoute = async (
+    request: () => Promise<{ route: RoutePlaybackSnapshot }>,
+    successStatus: (route: RoutePlaybackSnapshot) => string,
+  ) => {
     routeMutationCountRef.current += 1;
     const revision = deviceSessionStore.getSnapshot().revision;
-    return () => deviceSessionStore.getSnapshot().revision === revision;
-  }, []);
-
-  const endRouteMutation = useCallback(() => {
-    routeMutationCountRef.current = Math.max(
-      0,
-      routeMutationCountRef.current - 1,
-    );
-    // Drops any poll that started before the mutation settled.
-    refreshRoute();
-  }, [refreshRoute]);
+    try {
+      const data = await request();
+      if (deviceSessionStore.getSnapshot().revision === revision) setRouteStatus(data.route);
+      onStatus(successStatus(data.route));
+    } catch (err) {
+      onStatus(apiErrorMessage(err));
+    } finally {
+      routeMutationCountRef.current = Math.max(0, routeMutationCountRef.current - 1);
+      // Drops any poll that started before the mutation settled.
+      refreshRoute();
+    }
+  };
 
   const progress =
     routeStatus && routeStatus.totalMeters > 0
@@ -152,50 +153,33 @@ export function RoutePlaybackPanel({
       onStatus("Rate must be positive");
       return;
     }
-    const sameSession = beginRouteMutation();
     onStatus("Starting route...");
-    try {
-      const data = await apiRequest("/api/route", {
-        method: "POST",
-        body: {
-          waypoints: routePoints,
-          speedKph: speed,
-          multiplier: rate,
-          intervalMs: 1000,
-          loop,
-        },
-      });
-      if (sameSession()) setRouteStatus(data.route);
-      onStatus("Route running");
-    } catch (err) {
-      onStatus(apiErrorMessage(err));
-    } finally {
-      endRouteMutation();
-    }
+    await mutateRoute(
+      () =>
+        apiRequest("/api/route", {
+          method: "POST",
+          body: {
+            waypoints: routePoints,
+            speedKph: speed,
+            multiplier: rate,
+            intervalMs: 1000,
+            loop,
+          },
+        }),
+      () => "Route running",
+    );
   };
 
   const controlRoute = async (action: "pause" | "resume" | "stop") => {
-    const sameSession = beginRouteMutation();
-    try {
-      const data = await apiRequest("/api/route/control", {
-        method: "POST",
-        body: { action },
-      });
-      if (sameSession()) setRouteStatus(data.route);
-      onStatus(action === "stop" ? "Route stopped" : `Route ${data.route.status}`);
-    } catch (err) {
-      onStatus(apiErrorMessage(err));
-    } finally {
-      endRouteMutation();
-    }
+    await mutateRoute(
+      () => apiRequest("/api/route/control", { method: "POST", body: { action } }),
+      (route) => action === "stop" ? "Route stopped" : `Route ${route.status}`,
+    );
   };
 
   return (
     <section className="route-panel">
-      <div className="panel-heading">
-        <h2>Route</h2>
-        <div className="location-status">{routeStatus?.status ?? "idle"} {progress}%</div>
-      </div>
+      <PanelHeading title="Route" status={`${routeStatus?.status ?? "idle"} ${progress}%`} />
       <input
         ref={fileRef}
         type="file"
@@ -230,22 +214,8 @@ export function RoutePlaybackPanel({
         </div>
       ) : null}
       <div className="coordinate-grid">
-        <label>
-          km/h
-          <input
-            inputMode="decimal"
-            onChange={(e) => setSpeedKph(e.currentTarget.value)}
-            value={speedKph}
-          />
-        </label>
-        <label>
-          Rate
-          <input
-            inputMode="decimal"
-            onChange={(e) => setMultiplier(e.currentTarget.value)}
-            value={multiplier}
-          />
-        </label>
+        <Field inputMode="decimal" label="km/h" onChange={setSpeedKph} value={speedKph} />
+        <Field inputMode="decimal" label="Rate" onChange={setMultiplier} value={multiplier} />
       </div>
       <label className="toggle-row">
         <input

@@ -265,6 +265,14 @@ function elapsed(now: number, since: number): number {
   return Math.max(0, now - since);
 }
 
+function resolveThresholds(input: StreamStatusThresholds): Required<StreamStatusThresholds> {
+  return {
+    waitingMs: nonNegativeThreshold(input.waitingMs, DEFAULT_STREAM_WAITING_MS, "waitingMs"),
+    stallMs: nonNegativeThreshold(input.stallMs, DEFAULT_STREAM_STALL_MS, "stallMs"),
+    packetFreshMs: nonNegativeThreshold(input.packetFreshMs, DEFAULT_PACKET_FRESH_MS, "packetFreshMs"),
+  };
+}
+
 /**
  * Converts lifecycle evidence into the user-facing status. A static stream is
  * deliberately not considered stalled: stall requires packets newer than the
@@ -276,21 +284,7 @@ export function deriveStreamDisplayStatus(
   thresholds: StreamStatusThresholds = {},
 ): StreamDisplayStatus {
   const currentTime = finiteTimestamp(now, "status timestamp");
-  const waitingMs = nonNegativeThreshold(
-    thresholds.waitingMs,
-    DEFAULT_STREAM_WAITING_MS,
-    "waitingMs",
-  );
-  const stallMs = nonNegativeThreshold(
-    thresholds.stallMs,
-    DEFAULT_STREAM_STALL_MS,
-    "stallMs",
-  );
-  const packetFreshMs = nonNegativeThreshold(
-    thresholds.packetFreshMs,
-    DEFAULT_PACKET_FRESH_MS,
-    "packetFreshMs",
-  );
+  const { waitingMs, stallMs, packetFreshMs } = resolveThresholds(thresholds);
 
   const packetIsFresh =
     state.lastPacketAt !== null && elapsed(currentTime, state.lastPacketAt) <= packetFreshMs;

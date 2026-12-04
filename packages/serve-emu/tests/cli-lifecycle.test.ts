@@ -4,12 +4,9 @@ import type { ChildProcess, spawn } from "node:child_process";
 import { CliLifecycle } from "../src/cli-lifecycle.ts";
 import { startEmulator, type EmulatorLaunch } from "../src/emulator.ts";
 import type { execText } from "../src/exec.ts";
+import { execResult as result } from "./helpers/exec-fake.ts";
 
 type StoppableServer = { stop(): Promise<void> };
-
-function result(stdout = "") {
-  return { status: 0, signal: null, stdout, stderr: "", timedOut: false, error: null };
-}
 
 /** An emulator child that ignores SIGTERM and exits only on SIGKILL. */
 function stubbornEmulator() {

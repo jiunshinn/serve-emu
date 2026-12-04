@@ -19,7 +19,9 @@ export type HealthSources = {
   recovering?: boolean;
 };
 
-/** The `/health` body for one device session: a pure read of its state. */
+const iso = (ms: number | null) =>
+  ms === null ? null : new Date(ms).toISOString();
+
 export function buildHealthSnapshot(context: DeviceContext, sources: HealthSources) {
   const now = sources.nowMs;
   const recoverySnapshot: SessionRecoverySnapshot = sources.recovery ?? {
@@ -53,10 +55,7 @@ export function buildHealthSnapshot(context: DeviceContext, sources: HealthSourc
     keyFrameRecovery: {
       awaitingClients: recoverySnapshot.awaitingClients,
       oldestAwaitingAgeMs: recoverySnapshot.oldestAwaitingAgeMs,
-      lastResetAttemptAt:
-        recoverySnapshot.lastResetAttemptMs === null
-          ? null
-          : new Date(recoverySnapshot.lastResetAttemptMs).toISOString(),
+      lastResetAttemptAt: iso(recoverySnapshot.lastResetAttemptMs),
       pendingResetAgeMs: recoverySnapshot.pendingResetAgeMs,
       resetBackoffMs: recoverySnapshot.resetBackoffMs,
       stallResetAfterMs: recoverySnapshot.stallResetAfterMs,
@@ -86,25 +85,16 @@ export function buildHealthSnapshot(context: DeviceContext, sources: HealthSourc
       backpressureEvents: client.backpressureEvents,
       bufferedBytes: client.ws.getBufferedAmount(),
       awaitingKeyFrame: client.awaitingKeyFrame,
-      awaitingKeyFrameSinceAt:
-        client.awaitingKeyFrameSinceMs === null
-          ? null
-          : new Date(client.awaitingKeyFrameSinceMs).toISOString(),
+      awaitingKeyFrameSinceAt: iso(client.awaitingKeyFrameSinceMs),
       awaitingKeyFrameAgeMs:
         client.awaitingKeyFrameSinceMs === null
           ? null
           : Math.max(0, now - client.awaitingKeyFrameSinceMs),
-      lastKeyFrameRequestAt:
-        client.lastKeyFrameRequestMs === null
-          ? null
-          : new Date(client.lastKeyFrameRequestMs).toISOString(),
+      lastKeyFrameRequestAt: iso(client.lastKeyFrameRequestMs),
     })),
     startedAt: context.startedAt,
     stoppedAt: context.stoppedAt,
-    lastFrameAt:
-      recoverySnapshot.lastFrameMs === null
-        ? null
-        : new Date(recoverySnapshot.lastFrameMs).toISOString(),
+    lastFrameAt: iso(recoverySnapshot.lastFrameMs),
     lastError: context.lastError,
     lastErrorCode: context.lastErrorCode,
     lastErrorMeta: context.lastErrorMeta,

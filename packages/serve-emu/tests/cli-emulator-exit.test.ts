@@ -5,7 +5,7 @@ import { CliLifecycle, type EmulatorExit } from "../src/cli-lifecycle.ts";
 import type { EmulatorLaunch } from "../src/emulator.ts";
 import { describePortOwner } from "../src/port-owner.ts";
 import { startServer } from "../src/server.ts";
-import { createHarness, fakeScrcpy, response } from "./helpers/server-harness.ts";
+import { createHarness, fakeScrcpy, jsonInit as post, response } from "./helpers/server-harness.ts";
 
 type StoppableServer = { stop(): Promise<void> };
 
@@ -51,16 +51,12 @@ describe("an --avd emulator exiting (#73)", () => {
     expect(exits).toEqual([{ serial: "emulator-5554", code: null, signal: "SIGKILL" }]);
   });
 
-  test("is ignored after a switch to another device", () => {
+  test.each([
+    ["switched away", "emulator-5556"],
+    ["stopped by a client", null],
+  ] as const)("is ignored after the device was %s", (_case, deviceSerial) => {
     const { launch, exit } = launchedEmulator();
-    const { exits } = watch(launch, () => "emulator-5556");
-    exit(0);
-    expect(exits).toEqual([]);
-  });
-
-  test("is ignored after a client stopped the device on purpose", () => {
-    const { launch, exit } = launchedEmulator();
-    const { exits } = watch(launch, () => null);
+    const { exits } = watch(launch, () => deviceSerial);
     exit(0);
     expect(exits).toEqual([]);
   });
@@ -92,12 +88,6 @@ describe("an --avd emulator exiting (#73)", () => {
 });
 
 describe("the server's deviceSerial", () => {
-  const post = (body: unknown): RequestInit => ({
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
-  });
-
   test("follows device switches and clears when a client stops the device", async () => {
     const killed: string[] = [];
     const harness = await createHarness(

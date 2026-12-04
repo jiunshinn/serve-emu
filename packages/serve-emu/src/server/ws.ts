@@ -196,6 +196,15 @@ export function createWebSocketEndpoint(deps: {
           ...value,
           ...(requestId === undefined ? {} : { requestId }),
         });
+      const settle = (accepted: ControlPacketHandle) => {
+        if (!acknowledge) {
+          void accepted.completion.catch(() => {});
+          return;
+        }
+        void accepted.completion
+          .then((result) => reply({ ok: true, status: result.status }))
+          .catch((err) => reply(inputErrorPayload(err, "failed")));
+      };
       try {
         const payload = JSON.parse(raw);
         acknowledge = wantsAck(payload);
@@ -216,17 +225,7 @@ export function createWebSocketEndpoint(deps: {
             client,
             "client requested keyframe",
           );
-          if (!acknowledge) {
-            void accepted.completion.catch(() => {});
-            return;
-          }
-          void accepted.completion
-            .then((result) => {
-              reply({ ok: true, status: result.status });
-            })
-            .catch((err) => {
-              reply(inputErrorPayload(err, "failed"));
-            });
+          settle(accepted);
           return;
         }
         const accepted = enqueueClientGesture(
@@ -234,17 +233,7 @@ export function createWebSocketEndpoint(deps: {
           msg,
           shouldRecordPayload(payload),
         );
-        if (!acknowledge) {
-          void accepted.completion.catch(() => {});
-          return;
-        }
-        void accepted.completion
-          .then((result) => {
-            reply({ ok: true, status: result.status });
-          })
-          .catch((err) => {
-            reply(inputErrorPayload(err, "failed"));
-          });
+        settle(accepted);
       } catch (err) {
         if (acknowledge) {
           reply(inputErrorPayload(err, "rejected"));
@@ -259,7 +248,6 @@ export function createWebSocketEndpoint(deps: {
     },
   };
 
-  /** Upgrades a `/ws` request for a streaming session; 503 with health otherwise. */
   const upgrade = (
     req: Request,
     url: URL,

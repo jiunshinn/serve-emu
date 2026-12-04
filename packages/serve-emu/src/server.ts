@@ -10,12 +10,11 @@ import { createApiRouter } from "./api/router.ts";
 import type { ApiDependencies } from "./api/dependencies.ts";
 import { avdManager, type AvdManager } from "./avd-manager.ts";
 import { createDeviceService, type DeviceService } from "./device-service.ts";
-import { ApiError, apiErrorResponse } from "./api/api-error.ts";
-import { toApiError, type ApiErrorFallback } from "./api/error-mapping.ts";
+import { ApiError } from "./api/api-error.ts";
+import { apiFailureResponse, type ApiErrorFallback } from "./api/error-mapping.ts";
 import { MAX_ROUTE_BODY_BYTES } from "./shared/route-limits.ts";
 import { createApiRoutes } from "./api/routes/index.ts";
 import { importMediaFile, installApk } from "./app-management.ts";
-import { logApiFailure } from "./command-failure.ts";
 import { ControlInputQueue } from "./control-input-queue.ts";
 import {
   ActiveDeviceSession,
@@ -110,10 +109,7 @@ export type ServerOpts = {
   maxActiveUploads?: number;
   maxQueuedUploads?: number;
   uploadQueueTimeoutMs?: number;
-  /**
-   * Launch settings for emulators started through /api/avds/start, the same
-   * ones the CLI uses for --avd: the emulator binary, `-gpu`, and the window.
-   */
+  /** Launch settings shared with the CLI's --avd options. */
   emulator?: Pick<StartEmulatorOpts, "emulatorPath" | "gpu" | "window" | "hostCapture">;
   initialEmulatorLaunch?: EmulatorLaunch;
   /**
@@ -159,9 +155,7 @@ export type ServerDependencies = {
   listRunningAvds?: typeof listRunningAvds;
   listAvds?: typeof listAvds;
   listWebcams?: typeof listWebcams;
-  /** Device commands used by the API routes (screenshot, settings, apps). */
   deviceService?: DeviceService;
-  /** Host AVD catalog and creation used by the Add emulator dialog. */
   avds?: AvdManager;
   /** Startup and session lines ("scrcpy ready: …"); console.log by default. */
   log?: (line: string) => void;
@@ -185,22 +179,6 @@ export type ServerDependencies = {
   uiDir?: string;
 };
 
-/**
- * Every handled /api failure, in the documented shape via toApiError.
- * Server-side failures are logged with the request's method and path and
- * the original error; the response carries only the public message.
- */
-function errorResponse(
-  err: unknown,
-  req: Request,
-  fallback: ApiErrorFallback = "invalid_request",
-) {
-  const error = toApiError(err, fallback);
-  if (error.status >= 500) {
-    logApiFailure(req, error.status, error.message, err);
-  }
-  return apiErrorResponse(error);
-}
 
 export async function startServer(
   opts: ServerOpts,
@@ -225,8 +203,6 @@ export async function startServer(
   const serve = dependencies.serve ?? Bun.serve;
   const log = dependencies.log ?? ((line: string) => console.log(line));
   const listDevices = dependencies.listDevices ?? listAllDevices;
-  // The CLI's emulator settings, for launches through /api/avds/start and
-  // the AVD list (the same binary as --avd).
   const emulatorSettings = opts.emulator ?? {};
   const emulators = createEmulatorRegistry({
     startEmulator: dependencies.startEmulator ?? startEmulator,
@@ -299,7 +275,6 @@ export async function startServer(
   // Every session this server opened, kept after it closes: a closing
   // session's socket can outlive it on the device.
   const ownScrcpySockets = new Set<string>();
-  /** Opens scrcpy and wraps it in a session; scrcpy closes if that fails. */
   const openContext = async (
     serial: string,
     generation: number,
@@ -386,7 +361,6 @@ export async function startServer(
       isStopping: () => stopRequested || closing,
       onTerminated: deviceRecovery.start,
     });
-    // Activation starts a session's video and, for the CLI, its contention probe.
     const activate = (context: DeviceContext) => {
       video.activate(context);
       if (opts.probeDeviceContention) {
@@ -635,7 +609,6 @@ export async function startServer(
     return slot;
   };
 
-  /** The slot streaming `serial`, opening one on first use. */
   const resolveSlot = (serial: string): Promise<DeviceSlot> => {
     if (primary.sessions.current.serial === serial) return Promise.resolve(primary);
     const existing = pinned.get(serial);
@@ -732,14 +705,18 @@ export async function startServer(
   const sessions = primary.sessions;
   logReady(sessions.current);
 
-  try {
-    primary.activate();
-  } catch (err) {
+  /** Undoes startup that cannot finish, then hands the error back. */
+  const failStartup = async (err: unknown) => {
     stopRequested = true;
     clearInterval(idleSweep);
     primary.deviceRecovery.stop();
     await sessions.close("server startup failed");
-    throw err;
+    return err;
+  };
+  try {
+    primary.activate();
+  } catch (err) {
+    throw await failStartup(err);
   }
 
   const apiRouter = createApiRouter(createApiRoutes());
@@ -761,7 +738,7 @@ export async function startServer(
           requestContext,
           srv,
           errorResponse: (err: unknown, fallback?: ApiErrorFallback) =>
-            errorResponse(err, req, fallback),
+            apiFailureResponse(err, fallback, req),
         },
         path === url.pathname ? url : undefined,
       );
@@ -829,7 +806,7 @@ export async function startServer(
           }
         }
       } catch (err) {
-        return errorResponse(err, req, "internal_error");
+        return apiFailureResponse(err, "internal_error", req);
       }
       slot.inFlight++;
       try {
@@ -860,10 +837,7 @@ export async function startServer(
   try {
     server = serve<WsData>(serverOptions);
   } catch (err) {
-    stopRequested = true;
-    clearInterval(idleSweep);
-    primary.deviceRecovery.stop();
-    await sessions.close("server startup failed");
+    await failStartup(err);
     await uploads.close(
       new UploadManagerError("closed", "server startup failed", {
         serial: sessions.current.serial,
@@ -917,7 +891,6 @@ export async function startServer(
   };
 }
 
-/** `req` with `path` as its pathname, keeping body, headers, and signal. */
 function withPathname(req: Request, url: URL, path: string): Request {
   if (url.pathname === path) return req;
   return new Request(`${url.origin}${path}${url.search}`, req);

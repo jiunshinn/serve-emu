@@ -2,7 +2,6 @@ import { useRef } from "react";
 import { DeviceStream } from "./device-stream";
 import { useStream } from "../lib/use-stream";
 
-/** Just the live stream, for a dashboard tile's iframe. */
 export function DeviceTile() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const { state, send } = useStream(canvasRef);
