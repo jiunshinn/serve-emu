@@ -1,8 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { API_ERROR_STATUS } from "../src/api/api-error.ts";
 import { createDeviceService } from "../src/device-service.ts";
 import type { ExecResult } from "../src/exec.ts";
 import { createApiRoutes } from "../src/api/routes/index.ts";
-import { API_SUCCESS_PARSERS } from "../src/shared/api-contracts.ts";
+import {
+  API_ERROR_CODES,
+  API_SUCCESS_PARSERS,
+  type ApiErrorCode,
+} from "../src/shared/api-contracts.ts";
 import { createHarness, json, response } from "./helpers/server-harness.ts";
 
 // Every check here is derived from the registered routes, so a new endpoint in
@@ -90,6 +95,57 @@ describe("API surface derived from the route table", () => {
         continue;
       }
       expect(await res.text(), where).not.toContain(token);
+    }
+  });
+
+  test("every mutating route answers malformed or empty JSON with a structured non-500 API error", async () => {
+    const harness = await createHarness(
+      {},
+      {
+        deviceService: createDeviceService({ execText: emptyAdb as never }),
+        avds: {
+          catalog: async () => ({ ok: true, profiles: [], images: [] }) as never,
+          create: async () => ({ name: "x" }) as never,
+        },
+        listWebcams: async () => [],
+        loadAccessibility: async () => ({
+          ok: true,
+          capturedAt: new Date(0).toISOString(),
+          nodes: [],
+        }),
+      },
+    );
+    const validCodes = new Set<string>(API_ERROR_CODES);
+    for (const route of routes) {
+      if (route.method === "GET") continue;
+      for (const [label, body] of [
+        ["malformed JSON", "{"],
+        ["empty JSON", "{}"],
+      ] as const) {
+        const where = `${route.method} ${route.path} (${label})`;
+        const res = await response(
+          harness.request(route.path, {
+            method: route.method,
+            headers: { "content-type": "application/json" },
+            body,
+          }),
+        );
+        if (res.status < 400) continue;
+        expect(res.status, `${where} must not fall through to 500`).not.toBe(500);
+        const payload = (await res.json()) as {
+          ok?: unknown;
+          error?: { code?: unknown; message?: unknown };
+        };
+        expect(payload.ok, where).toBe(false);
+        expect(typeof payload.error?.code, where).toBe("string");
+        expect(validCodes.has(payload.error?.code as string), where).toBe(true);
+        expect(
+          res.status,
+          `${where} HTTP status must match API_ERROR_STATUS[code]`,
+        ).toBe(API_ERROR_STATUS[payload.error?.code as ApiErrorCode]);
+        expect(typeof payload.error?.message, where).toBe("string");
+        expect((payload.error?.message as string).length, where).toBeGreaterThan(0);
+      }
     }
   });
 });

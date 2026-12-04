@@ -832,7 +832,7 @@ See the [protocol reference](docs/protocol.md) for the complete scrcpy v3/v4 fra
 
 ## Development
 
-`bun run check` enforces executed-line coverage floors, type checks, build, and package validation. Browser streaming tests separately exercise the built UI and production WebSocket handlers in Chromium, including real H.264 decoding, refresh, multi-tab device switching, input failure delivery, and slow-decoder recovery. See [the browser test guide](https://github.com/jiunshinn/serve-emu/blob/main/packages/serve-emu/tests/browser/README.md).
+`bun run check` enforces executed-line coverage floors, type checks, build, and package validation. Browser streaming tests separately exercise the built UI and production WebSocket handlers in Chromium, including real H.264 decoding, refresh, multi-tab device switching, input failure delivery, and slow-decoder recovery.
 
 ```sh
 bun install
