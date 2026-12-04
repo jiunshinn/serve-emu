@@ -13,6 +13,7 @@ const PACKAGE_LINK_REWRITES = [
   ["packages/serve-emu/package.json", "package.json", true],
   ["packages/serve-emu/CHANGELOG.md", "CHANGELOG.md", true],
   ["packages/serve-emu/docs/protocol.md", "docs/protocol.md", false],
+  ["skills/serve-emu/SKILL.md", "https://github.com/jiunshinn/serve-emu/blob/main/skills/serve-emu/SKILL.md", false],
   ["CONTRIBUTING.md", "https://github.com/jiunshinn/serve-emu/blob/main/CONTRIBUTING.md", false],
 ] as const;
 
