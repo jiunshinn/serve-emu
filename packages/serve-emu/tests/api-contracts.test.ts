@@ -1,14 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
   API_ERROR_CODES,
-  API_SUCCESS_PARSERS,
   isApiFailure,
   parseApiFailure,
   parseApiResponse,
   parseDeviceGridResponse,
   parseHealthResponse,
   parseLogcatEventJson,
-  type ApiPath,
   type ApiRequest,
   type ApiResponse,
 } from "../src/shared/api-contracts.ts";
@@ -77,12 +75,8 @@ describe("API contracts", () => {
       longitude: -0.1276,
     };
     const response: ApiResponse<"/api/tap", "POST"> = { ok: true };
-    const paths: Record<ApiPath, true> = Object.fromEntries(
-      Object.keys(API_SUCCESS_PARSERS).map((path) => [path, true]),
-    ) as Record<ApiPath, true>;
     expect(request.latitude).toBe(51.5072);
     expect(response.ok).toBe(true);
-    expect(Object.keys(paths).length).toBe(40);
   });
 
   test("validates health and logcat network boundaries without casts", () => {

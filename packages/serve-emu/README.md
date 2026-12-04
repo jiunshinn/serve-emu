@@ -635,6 +635,9 @@ curl -X POST "$BASE/api/accessibility/tap" \
 curl -N "$BASE/api/logcat?package=com.example.app&search=error"
 ```
 
+`POST /api/screenshot` accepts the same query as `GET` and returns the same
+image, for clients that send only `POST`.
+
 Logcat subscriptions share one `adb logcat` child for the active device.
 New children start at the live tail instead of replaying the device's buffered
 history. Matching lines are delivered in short `logs` SSE batches; each

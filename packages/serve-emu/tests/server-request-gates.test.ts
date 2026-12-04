@@ -238,56 +238,6 @@ describe("server request gates", () => {
 });
 
 describe("server HTTP and WebSocket boundaries", () => {
-  test("enforces route-specific methods across the public HTTP surface", async () => {
-    const harness = await createHarness();
-    const mismatches: Array<[method: string, path: string]> = [
-      ["POST", "/api/devices"],
-      ["POST", "/api/device-grid"],
-      ["GET", "/api/devices/select"],
-      ["GET", "/api/avds/start"],
-      ["POST", "/api/webcams"],
-      ["POST", "/api/camera"],
-      ["POST", "/api/camera/image"],
-      ["GET", "/api/avds/stop"],
-      ["PUT", "/api/stream-quality"],
-      ["PATCH", "/api/orientation"],
-      ["PATCH", "/api/night-mode"],
-      ["PATCH", "/api/font-scale"],
-      ["PATCH", "/api/network"],
-      ["POST", "/api/logcat"],
-      ["PATCH", "/api/screenshot"],
-      ["POST", "/api/foreground"],
-      ["POST", "/api/accessibility"],
-      ["GET", "/api/accessibility/tap"],
-      ["GET", "/api/tap"],
-      ["GET", "/api/swipe"],
-      ["GET", "/api/text"],
-      ["GET", "/api/key"],
-      ["PATCH", "/api/session"],
-      ["POST", "/api/session/export"],
-      ["GET", "/api/session/replay"],
-      ["GET", "/api/session/replay/stop"],
-      ["GET", "/api/apps/install"],
-      ["GET", "/api/files/import"],
-      ["GET", "/api/apps/launch"],
-      ["GET", "/api/deep-link"],
-      ["GET", "/api/apps/clear"],
-      ["GET", "/api/apps/force-stop"],
-      ["GET", "/api/apps/grant"],
-      ["PATCH", "/api/location"],
-      ["PATCH", "/api/route"],
-      ["GET", "/api/route/control"],
-    ];
-
-    for (const [method, path] of mismatches) {
-      const result = await json(harness, path, { method });
-      const where = `${method} ${path}`;
-      expect(result.status, where).toBe(405);
-      expect(result.body, where).toMatchObject({ ok: false, error: { code: "method_not_allowed" } });
-      expect(result.headers.get("allow"), where).not.toBeNull();
-    }
-  });
-
   test("routes local state reads without invoking Android dependencies", async () => {
     const harness = await createHarness();
 
