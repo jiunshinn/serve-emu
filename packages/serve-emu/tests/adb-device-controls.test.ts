@@ -103,7 +103,7 @@ describe("ADB screenshot", () => {
       [
         "adb",
         ["-s", "device-1", "exec-out", "screencap", "-p"],
-        { maxBuffer: 64 * 1024 * 1024, timeout: 8_000 },
+        { lane: "interactive", maxBuffer: 64 * 1024 * 1024, timeout: 8_000 },
       ],
     ]);
   });

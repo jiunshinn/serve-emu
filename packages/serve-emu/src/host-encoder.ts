@@ -5,38 +5,67 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SCRCPY_DEFAULTS } from "./scrcpy.ts";
+import { FRAME_META_HEADER_BYTES } from "./shared/frame-meta.ts";
 
-type Packet = { data: Buffer; pts: bigint; isKey: boolean; isConfig: boolean };
+type Packet = { data: Buffer; frameBuffer?: Buffer; pts: bigint; isKey: boolean; isConfig: boolean };
 const MAX_PACKET_BYTES = 32 * 1024 * 1024;
 
-export async function* readEncoderPackets(chunks: AsyncIterable<Uint8Array>): AsyncGenerator<Packet> {
-  let pending: Buffer = Buffer.alloc(13);
-  let used = 0;
+export async function* readEncoderPackets(
+  chunks: AsyncIterable<Uint8Array>,
+  headroomBytes = 0,
+): AsyncGenerator<Packet> {
+  const header = Buffer.allocUnsafe(13);
+  let headerUsed = 0;
+  let payload: Buffer | null = null;
+  let payloadUsed = 0;
+  let payloadSize = 0;
+  let payloadFlags = 0;
+  let payloadPts = 0n;
   for await (const chunk of chunks) {
     // Consume even very large chunks incrementally without retaining them in the parser.
     let offset = 0;
     while (offset < chunk.length) {
-      const take = Math.min(pending.length - used, chunk.length - offset);
-      pending.set(chunk.subarray(offset, offset + take), used);
-      used += take;
-      offset += take;
-      if (used < 13) continue;
-      const size = pending.readUInt32BE(0);
-      if (size === 0 || size > MAX_PACKET_BYTES) throw new Error("Invalid host encoder packet size");
-      if ((pending[4]! & ~3) !== 0) throw new Error("Invalid host encoder packet flags");
-      if (pending.length === 13) {
-        const packet = Buffer.allocUnsafe(13 + size);
-        pending.copy(packet);
-        pending = packet;
-      }
-      if (used === 13 + size) {
-        yield { data: pending.subarray(13), pts: pending.readBigUInt64BE(5), isKey: !!(pending[4]! & 1), isConfig: !!(pending[4]! & 2) };
-        pending = Buffer.alloc(13);
-        used = 0;
+      if (payload === null) {
+        const take = Math.min(13 - headerUsed, chunk.length - offset);
+        header.set(chunk.subarray(offset, offset + take), headerUsed);
+        headerUsed += take;
+        offset += take;
+        if (headerUsed < 13) continue;
+        const size = header.readUInt32BE(0);
+        if (size === 0 || size > MAX_PACKET_BYTES) throw new Error("Invalid host encoder packet size");
+        const flags = header[4]!;
+        if ((flags & ~3) !== 0) throw new Error("Invalid host encoder packet flags");
+        payloadSize = size;
+        payloadFlags = flags;
+        payloadPts = header.readBigUInt64BE(5);
+        payload = Buffer.allocUnsafe(headroomBytes + size);
+        payloadUsed = 0;
+      } else {
+        const take = Math.min(payloadSize - payloadUsed, chunk.length - offset);
+        payload.set(chunk.subarray(offset, offset + take), headroomBytes + payloadUsed);
+        payloadUsed += take;
+        offset += take;
+        if (payloadUsed === payloadSize) {
+          const isKey = !!(payloadFlags & 1);
+          const isConfig = !!(payloadFlags & 2);
+          if (headroomBytes > 0) {
+            yield {
+              data: payload.subarray(headroomBytes),
+              frameBuffer: payload,
+              pts: payloadPts,
+              isKey,
+              isConfig,
+            };
+          } else {
+            yield { data: payload, pts: payloadPts, isKey, isConfig };
+          }
+          payload = null;
+          headerUsed = 0;
+        }
       }
     }
   }
-  if (used) throw new Error("Truncated host encoder packet");
+  if (headerUsed || payload !== null) throw new Error("Truncated host encoder packet");
 }
 
 async function buildEncoder(): Promise<string> {
@@ -86,7 +115,7 @@ export async function startHostEncoder(
     pushFrame() { if (closed) throw new Error("Host encoder closed"); if (failure) throw failure; input.write("f\n"); },
     requestKeyFrame() { if (closed) throw new Error("Host encoder closed"); if (failure) throw failure; input.write("k\n"); },
     async *packets() {
-      yield* readEncoderPackets(output);
+      yield* readEncoderPackets(output, FRAME_META_HEADER_BYTES);
       await exited;
       if (failure) throw failure;
     },

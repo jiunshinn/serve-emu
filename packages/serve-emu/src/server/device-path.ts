@@ -7,8 +7,13 @@ export type DevicePath = {
   path: string;
 };
 
+const MAX_DEVICE_PATH_CACHE = 256;
+const devicePathCache = new Map<string, DevicePath | null>();
+
 export function splitDevicePath(pathname: string): DevicePath | null {
   if (!pathname.startsWith(DEVICE_PREFIX)) return { serial: null, path: pathname };
+  const cached = devicePathCache.get(pathname);
+  if (cached !== undefined) return cached;
   const rest = pathname.slice(DEVICE_PREFIX.length);
   const slash = rest.indexOf("/");
   const encoded = slash === -1 ? rest : rest.slice(0, slash);
@@ -16,10 +21,15 @@ export function splitDevicePath(pathname: string): DevicePath | null {
   try {
     serial = decodeURIComponent(encoded);
   } catch {
+    if (devicePathCache.size < MAX_DEVICE_PATH_CACHE) devicePathCache.set(pathname, null);
     return null;
   }
-  if (!serial || serial.includes("/")) return null;
-  return { serial, path: slash === -1 ? "/" : rest.slice(slash) };
+  const result =
+    !serial || serial.includes("/")
+      ? null
+      : { serial, path: slash === -1 ? "/" : rest.slice(slash) };
+  if (devicePathCache.size < MAX_DEVICE_PATH_CACHE) devicePathCache.set(pathname, result);
+  return result;
 }
 
 export function isServicePath(pathname: string): boolean {

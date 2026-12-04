@@ -755,7 +755,12 @@ export async function startServer(
       return slot.ws.upgrade(req, url, srv, requestContext);
     }
 
-    return serveStaticFile(uiDir, path, req.headers.get("accept-encoding"));
+    return serveStaticFile(
+      uiDir,
+      path,
+      req.headers.get("accept-encoding"),
+      req.headers.get("if-none-match"),
+    );
   };
 
   const serverOptions: Parameters<typeof Bun.serve<WsData>>[0] = {
@@ -771,7 +776,14 @@ export async function startServer(
 
       const target = splitDevicePath(url.pathname);
       const page = uiPagePath(url, target);
-      if (page) return serveStaticFile(uiDir, page);
+      if (page) {
+        return serveStaticFile(
+          uiDir,
+          page,
+          req.headers.get("accept-encoding"),
+          req.headers.get("if-none-match"),
+        );
+      }
 
       if (target?.serial === null) {
         return routeToSlot(primary, requestContext, req, url, url.pathname, srv);
@@ -785,12 +797,13 @@ export async function startServer(
         slot = await resolveSlot(target.serial);
         // The selected device may have switched away while this resolved.
         if (slot.sessions.current.serial !== target.serial) {
-          slot = await resolveSlot(target.serial);
-        }
-        if (slot.sessions.current.serial !== target.serial) {
-          throw new ApiError(409, "conflict", "device session changed", {
-            reason: "session-changed",
-          });
+          if (primary.sessions.current.serial === target.serial) {
+            slot = primary;
+          } else {
+            throw new ApiError(409, "conflict", "device session changed", {
+              reason: "session-changed",
+            });
+          }
         }
       } catch (err) {
         return apiFailureResponse(err, "internal_error", req);
@@ -812,6 +825,7 @@ export async function startServer(
     },
     // Each socket keeps the handlers of the device endpoint that upgraded it.
     websocket: {
+      perMessageDeflate: false,
       maxPayloadLength: primary.ws.handlers.maxPayloadLength,
       open: (ws) => ws.data.handlers.open?.(ws),
       message: (ws, message) => ws.data.handlers.message(ws, message),
@@ -879,7 +893,5 @@ export async function startServer(
 
 function withPathname(req: Request, url: URL, path: string): Request {
   if (url.pathname === path) return req;
-  const rewritten = new URL(url);
-  rewritten.pathname = path;
-  return new Request(rewritten, req);
+  return new Request(`${url.origin}${path}${url.search}`, req);
 }

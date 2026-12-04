@@ -1,14 +1,22 @@
 import { timingSafeEqual } from "node:crypto";
-import { ApiError, apiErrorResponse } from "../api/api-error.ts";
 import {
   createHostAllowlist,
   fetchMetadataAllowed,
   normalizeHostname,
 } from "./request-policy.ts";
-import { splitDevicePath } from "./device-path.ts";
 
 const SESSION_COOKIE = "semu_session";
 const MAX_ORIGIN_CACHE_ENTRIES = 128;
+const JSON_CONTENT_HEADERS = { "Content-Type": "application/json; charset=utf-8" } as const;
+const UNAUTHORIZED_HEADERS = {
+  "Content-Type": "application/json; charset=utf-8",
+  "WWW-Authenticate": "Bearer",
+} as const;
+const UNAUTHORIZED_BODY = JSON.stringify({
+  ok: false,
+  error: { code: "unauthorized", message: "unauthorized" },
+});
+const forbiddenBodies = new Map<string, string>();
 
 /** Constant-time compare against a pre-encoded secret using a reusable scratch buffer. */
 function safeEqualBuffer(
@@ -78,16 +86,20 @@ function originAllowed(req: Request): boolean {
     } catch {
       originHost = null;
     }
-    if (originHostCache.size >= MAX_ORIGIN_CACHE_ENTRIES) {
-      originHostCache.clear();
+    if (originHostCache.size < MAX_ORIGIN_CACHE_ENTRIES) {
+      originHostCache.set(origin, originHost);
     }
-    originHostCache.set(origin, originHost);
   }
   return originHost !== null && originHost === req.headers.get("host");
 }
 
 function forbiddenResponse(message: string): Response {
-  return apiErrorResponse(new ApiError(403, "forbidden", message));
+  let body = forbiddenBodies.get(message);
+  if (body === undefined) {
+    body = JSON.stringify({ ok: false, error: { code: "forbidden", message } });
+    forbiddenBodies.set(message, body);
+  }
+  return new Response(body, { status: 403, headers: JSON_CONTENT_HEADERS });
 }
 
 /**
@@ -162,6 +174,7 @@ export function createRequestGate(options: {
       authTokenBuf &&
       compareScratch &&
       req.method === "GET" &&
+      url.search.includes("token=") &&
       (req.headers.get("accept") ?? "").includes("text/html")
     ) {
       const queryToken = url.searchParams.get("token");
@@ -179,18 +192,19 @@ export function createRequestGate(options: {
     }
 
     if (!tokenValid(req, url)) {
-      return apiErrorResponse(
-        new ApiError(401, "unauthorized", "unauthorized", {
-          headers: { "WWW-Authenticate": "Bearer" },
-        }),
-      );
+      return new Response(UNAUTHORIZED_BODY, {
+        status: 401,
+        headers: UNAUTHORIZED_HEADERS,
+      });
     }
 
     // CSRF / cross-origin guard: reject upgrades and state-changing requests
     // whose Origin does not match the host. Applied even without auth so the
     // control channel is never open to arbitrary cross-origin pages.
+    const pathname = url.pathname;
     if (
-      splitDevicePath(url.pathname)?.path === "/ws" ||
+      pathname === "/ws" ||
+      (pathname.startsWith("/d/") && pathname.endsWith("/ws")) ||
       (req.method !== "GET" && req.method !== "HEAD")
     ) {
       if (!originAllowed(req)) return forbiddenResponse("forbidden origin");

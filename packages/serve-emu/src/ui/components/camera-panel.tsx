@@ -22,14 +22,25 @@ async function imagePng(file: File): Promise<Blob> {
 export function CameraTool() {
   const session = useDeviceSessionSnapshot();
   const [result, setResult] = useState<{ revision: number; state: CameraResponse } | null>(null);
+  const state = result?.revision === session.revision ? result.state : null;
+  const hasUploaded = state?.back === "uploaded" || state?.front === "uploaded";
   usePoll({
     poll: ({ signal }) => apiRequest("/api/camera", { method: "GET", signal, cache: "no-store" }),
-    onResult: (state, context) => setResult({ revision: context.key, state }),
-    onError: () => setResult(null),
-    intervalMs: 3_000, pollKey: session.revision, enabled: !session.transitioning,
+    onResult: (nextState, context) =>
+      setResult((prev) =>
+        prev &&
+        prev.revision === context.key &&
+        prev.state.back === nextState.back &&
+        prev.state.front === nextState.front
+          ? prev
+          : { revision: context.key, state: nextState },
+      ),
+    onError: () => setResult((prev) => (prev === null ? prev : null)),
+    intervalMs: 3_000,
+    pollKey: session.revision,
+    enabled: !session.transitioning && (state === null || hasUploaded),
   });
-  const state = result?.revision === session.revision ? result.state : null;
-  if (state?.back !== "uploaded" && state?.front !== "uploaded") return null;
+  if (!hasUploaded || !state) return null;
   return <ToolSection id="camera-tool" title="Camera"><CameraPanel key={session.revision} state={state} /></ToolSection>;
 }
 

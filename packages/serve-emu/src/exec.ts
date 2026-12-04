@@ -8,7 +8,7 @@ import type { Readable } from "node:stream";
 // emulator commands go through this bounded executor so request bursts cannot
 // create an unbounded promise queue or subprocess fan-out.
 
-const DEFAULT_EXEC_MAX_ACTIVE = 4;
+const DEFAULT_EXEC_MAX_ACTIVE = 8;
 const DEFAULT_EXEC_MAX_QUEUED = 64;
 const DEFAULT_EXEC_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
 const DEFAULT_EXEC_INTERACTIVE_ACTIVE_RESERVE = 1;
@@ -218,6 +218,7 @@ export class ProcessExecutor {
   readonly #clock: ExecClock;
   readonly #queue: ExecJob[] = [];
   readonly #active = new Map<number, ExecJob>();
+  #activeInteractive = 0;
   readonly #totals = {
     submitted: 0,
     started: 0,
@@ -290,19 +291,17 @@ export class ProcessExecutor {
       Object.keys(LANE_PRIORITY).map((lane) => [lane, { active: 0, queued: 0 }]),
     ) as ExecSnapshot["lanes"];
     for (const job of this.#active.values()) lanes[job.opts.lane].active++;
-    for (const job of this.#queue) lanes[job.opts.lane].queued++;
+    let oldestSubmittedAt = Infinity;
+    for (const job of this.#queue) {
+      lanes[job.opts.lane].queued++;
+      if (job.submittedAt < oldestSubmittedAt) oldestSubmittedAt = job.submittedAt;
+    }
     const now = this.#clock.now();
     return {
       active: this.#active.size,
       queued: this.#queue.length,
       oldestQueuedAgeMs:
-        this.#queue.length === 0
-          ? null
-          : Math.max(
-              0,
-              now -
-                Math.min(...this.#queue.map((job) => job.submittedAt)),
-            ),
+        this.#queue.length === 0 ? null : Math.max(0, now - oldestSubmittedAt),
       limits: {
         active: this.#maxActive,
         queued: this.#maxQueued,
@@ -413,6 +412,7 @@ export class ProcessExecutor {
     if (job.state !== "queued") return;
     job.state = "active";
     this.#active.set(job.id, job);
+    if (job.opts.lane === "interactive") this.#activeInteractive++;
     this.#totals.started++;
 
     let child: ExecChild;
@@ -514,8 +514,20 @@ export class ProcessExecutor {
     if (job.state !== "active") return;
     job.state = "settled";
     this.#active.delete(job.id);
+    if (job.opts.lane === "interactive") this.#activeInteractive--;
 
-    const stdoutBuffer = Buffer.concat(job.stdoutChunks);
+    const stdoutBuffer =
+      job.stdoutChunks.length === 0
+        ? Buffer.alloc(0)
+        : job.stdoutChunks.length === 1
+          ? job.stdoutChunks[0]!
+          : Buffer.concat(job.stdoutChunks);
+    const stderr =
+      job.stderrChunks.length === 0
+        ? ""
+        : job.stderrChunks.length === 1
+          ? job.stderrChunks[0]!.toString("utf8")
+          : Buffer.concat(job.stderrChunks).toString("utf8");
     const result: ExecResult<ExecOutput> = {
       status,
       signal,
@@ -523,7 +535,7 @@ export class ProcessExecutor {
         job.encoding === "buffer"
           ? stdoutBuffer
           : stdoutBuffer.toString("utf8"),
-      stderr: Buffer.concat(job.stderrChunks).toString("utf8"),
+      stderr,
       timedOut: job.timedOut,
       error: job.terminalError,
     };
@@ -553,11 +565,7 @@ export class ProcessExecutor {
   #canStartLane(lane: ExecLane): boolean {
     if (this.#active.size >= this.#maxActive) return false;
     if (lane !== "background") return true;
-    let interactive = 0;
-    for (const job of this.#active.values()) {
-      if (job.opts.lane === "interactive") interactive++;
-    }
-    const reserve = Math.max(0, this.#interactiveActiveReserve - interactive);
+    const reserve = Math.max(0, this.#interactiveActiveReserve - this.#activeInteractive);
     return this.#active.size < this.#maxActive - reserve;
   }
 

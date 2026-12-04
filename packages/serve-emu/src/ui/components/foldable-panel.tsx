@@ -21,11 +21,22 @@ export function FoldablePanel() {
   const noticeMessage = notice?.revision === session.revision ? notice.message : null;
   const { refresh } = usePoll({
     poll: ({ signal }) => apiRequest("/api/foldable", { method: "GET", signal, cache: "no-store" }),
-    onResult: (json, context) => { setResult({ revision: context.key, state: json.foldable }); setError(null); },
+    onResult: (json, context) => {
+      setResult((prev) =>
+        prev &&
+        prev.revision === context.key &&
+        prev.state.supported === json.foldable.supported &&
+        prev.state.posture === json.foldable.posture &&
+        prev.state.reason === json.foldable.reason
+          ? prev
+          : { revision: context.key, state: json.foldable },
+      );
+      setError((prev) => (prev === null ? prev : null));
+    },
     onError: (err, context) => setError({ revision: context.key, message: apiErrorMessage(err) }),
     intervalMs: 2_000,
     pollKey: session.revision,
-    enabled: !session.transitioning && !busy,
+    enabled: !session.transitioning && !busy && state?.supported !== false,
   });
 
   async function change(posture: FoldPosture) {

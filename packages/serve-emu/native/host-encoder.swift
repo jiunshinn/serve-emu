@@ -24,10 +24,15 @@ func packet(_ data: Data, _ flags: UInt8, _ pts: UInt64) {
 
 let startCode = Data([0, 0, 0, 1])
 let outputLock = NSLock()
+let outputQueue = DispatchQueue(label: "host-encoder.output")
 let keyFrameLock = NSLock()
 var forceKey = true
 var keyFrameRequestedAfterPTS: UInt64 = 0
+var inFlight = 0
 let callback: VTCompressionOutputCallback = { _, _, status, infoFlags, sample in
+    keyFrameLock.lock()
+    inFlight = max(0, inFlight - 1)
+    keyFrameLock.unlock()
     check(status, "Encoder output failed")
     guard !infoFlags.contains(.frameDropped), let sample else { return }
     guard let format = CMSampleBufferGetFormatDescription(sample),
@@ -38,8 +43,7 @@ let callback: VTCompressionOutputCallback = { _, _, status, infoFlags, sample in
     keyFrameLock.lock()
     if key && pts > keyFrameRequestedAfterPTS { forceKey = false }
     keyFrameLock.unlock()
-    outputLock.lock()
-    defer { outputLock.unlock() }
+    var configPacket: Data?
     if key {
         var config = Data()
         for index in 0..<2 {
@@ -52,23 +56,28 @@ let callback: VTCompressionOutputCallback = { _, _, status, infoFlags, sample in
             config.append(startCode)
             config.append(pointer, count: size)
         }
-        packet(config, 2, pts)
+        configPacket = config
     }
     let size = CMBlockBufferGetDataLength(block)
     var bytes = [UInt8](repeating: 0, count: size)
     check(CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: size, destination: &bytes), "Copy encoded data")
-    var frame = Data()
+    var frame = Data(capacity: size + 64)
     var offset = 0
     while offset < size {
         guard offset + 4 <= size else { fail("Truncated AVCC length") }
-        let length = bytes[offset..<offset + 4].reduce(0) { ($0 << 8) | Int($1) }
+        let length = (Int(bytes[offset]) << 24) | (Int(bytes[offset + 1]) << 16) | (Int(bytes[offset + 2]) << 8) | Int(bytes[offset + 3])
         offset += 4
         guard length > 0, length <= size - offset else { fail("Invalid AVCC length") }
         frame.append(startCode)
         frame.append(contentsOf: bytes[offset..<offset + length])
         offset += length
     }
-    packet(frame, key ? 1 : 0, pts)
+    outputLock.lock()
+    outputQueue.async {
+        if let configPacket { packet(configPacket, 2, pts) }
+        packet(frame, key ? 1 : 0, pts)
+    }
+    outputLock.unlock()
 }
 
 guard CommandLine.arguments.count == 7,
@@ -105,7 +114,19 @@ for (key, value) in [
 ] { check(VTSessionSetProperty(session, key: key, value: value), "Set \(key)") }
 check(VTCompressionSessionPrepareToEncodeFrames(session), "Prepare encoder")
 
+var pixelPool: CVPixelBufferPool?
+let poolAttributes: [CFString: Any] = [
+    kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_32BGRA,
+    kCVPixelBufferWidthKey: width,
+    kCVPixelBufferHeightKey: height,
+    kCVPixelBufferIOSurfacePropertiesKey: [:] as CFDictionary,
+]
+check(CVPixelBufferPoolCreate(nil, [kCVPixelBufferPoolMinimumBufferCountKey: 3] as CFDictionary, poolAttributes as CFDictionary, &pixelPool), "Create pixel pool")
+guard let pixelPool else { fail("No pixel pool") }
+
+let permuteMap: [UInt8] = [2, 1, 0, 3]
 var lastFrame: CVPixelBuffer?
+var dirty = false
 var lastEncode = DispatchTime.now().uptimeNanoseconds
 let epoch = lastEncode
 let frameInterval = UInt64(ceil(1_000_000_000 / Double(fps)))
@@ -113,14 +134,34 @@ let idleInterval = max(200_000_000, frameInterval)
 var encodePending = false
 var previousPTS: UInt64 = 0
 func encode() {
-    guard let frame = lastFrame else { return }
+    guard dirty || lastFrame != nil else { return }
     let now = DispatchTime.now().uptimeNanoseconds
     guard previousPTS == 0 || now - lastEncode >= frameInterval else { return }
-    let pts = max(previousPTS + 1, (now - epoch) / 1000)
-    previousPTS = pts
     keyFrameLock.lock()
+    let busy = inFlight >= 2
+    if !busy { inFlight += 1 }
     let properties = forceKey ? [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary : nil
     keyFrameLock.unlock()
+    if busy {
+        encodePending = true
+        return
+    }
+    if dirty {
+        var pixel: CVPixelBuffer?
+        check(CVPixelBufferPoolCreatePixelBuffer(nil, pixelPool, &pixel), "Create pixel buffer")
+        guard let pixel else { fail("No pixel buffer") }
+        check(CVPixelBufferLockBaseAddress(pixel, []), "Lock pixels")
+        guard let destination = CVPixelBufferGetBaseAddress(pixel) else { fail("No pixel storage") }
+        var source = vImage_Buffer(data: mapped, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: width * 4)
+        var target = vImage_Buffer(data: destination, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: CVPixelBufferGetBytesPerRow(pixel))
+        guard vImagePermuteChannels_ARGB8888(&source, &target, permuteMap, vImage_Flags(kvImageNoFlags)) == kvImageNoError else { fail("Convert pixels failed") }
+        check(CVPixelBufferUnlockBaseAddress(pixel, []), "Unlock pixels")
+        lastFrame = pixel
+        dirty = false
+    }
+    guard let frame = lastFrame else { return }
+    let pts = max(previousPTS + 1, (now - epoch) / 1000)
+    previousPTS = pts
     check(VTCompressionSessionEncodeFrame(session, imageBuffer: frame, presentationTimeStamp: CMTime(value: Int64(pts), timescale: 1_000_000), duration: .invalid, frameProperties: properties, sourceFrameRefcon: nil, infoFlagsOut: nil), "Encode frame")
     lastEncode = now
     encodePending = false
@@ -131,7 +172,7 @@ while true {
     let elapsed = DispatchTime.now().uptimeNanoseconds - lastEncode
     let interval = encodePending ? frameInterval : idleInterval
     let remaining = elapsed < interval ? interval - elapsed : 0
-    let timeout = lastFrame == nil ? 20 : Int32(min(20, (remaining + 999_999) / 1_000_000))
+    let timeout = (!dirty && lastFrame == nil) ? 20 : Int32(min(20, (remaining + 999_999) / 1_000_000))
     let result = poll(&input, 1, timeout)
     if result < 0 { if errno == EINTR { continue }; fail("stdin poll failed") }
     if result > 0 {
@@ -140,17 +181,7 @@ while true {
         if count == 0 { break }
         if count < 0 { fail("stdin read failed") }
         if command == 102 {
-            var pixel: CVPixelBuffer?
-            check(CVPixelBufferCreate(nil, width, height, kCVPixelFormatType_32BGRA, [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &pixel), "Create pixel buffer")
-            guard let pixel else { fail("No pixel buffer") }
-            check(CVPixelBufferLockBaseAddress(pixel, []), "Lock pixels")
-            guard let destination = CVPixelBufferGetBaseAddress(pixel) else { fail("No pixel storage") }
-            var source = vImage_Buffer(data: mapped, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: width * 4)
-            var target = vImage_Buffer(data: destination, height: vImagePixelCount(height), width: vImagePixelCount(width), rowBytes: CVPixelBufferGetBytesPerRow(pixel))
-            let map: [UInt8] = [2, 1, 0, 3]
-            guard vImagePermuteChannels_ARGB8888(&source, &target, map, vImage_Flags(kvImageNoFlags)) == kvImageNoError else { fail("Convert pixels failed") }
-            check(CVPixelBufferUnlockBaseAddress(pixel, []), "Unlock pixels")
-            lastFrame = pixel
+            dirty = true
             encodePending = true
         } else if command == 107 {
             keyFrameLock.lock()
@@ -163,3 +194,4 @@ while true {
     if encodePending || DispatchTime.now().uptimeNanoseconds - lastEncode >= idleInterval { encode() }
 }
 check(VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: .invalid), "Flush encoder")
+outputQueue.sync {}

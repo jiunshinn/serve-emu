@@ -63,7 +63,10 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
   const workerRef = useRef<Worker | null>(null);
   const clientEpochRef = useRef(0);
   const requestSequenceRef = useRef(0);
-  const clearControlError = useCallback(() => setState((s) => ({ ...s, controlError: null })), []);
+  const clearControlError = useCallback(
+    () => setState((s) => (s.controlError === null ? s : { ...s, controlError: null })),
+    [],
+  );
 
   const send = useCallback<Sender>((msg, ack = true) => {
     const clientEpoch = clientEpochRef.current;
@@ -239,7 +242,7 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
     }
 
     lifecycleTimer = setInterval(() => {
-      if (cancelled || !currentLifecycle) return;
+      if (cancelled || !currentLifecycle || (typeof document !== "undefined" && document.hidden)) return;
       const status = displayStatus();
       setState((prev) => (prev.status === status ? prev : { ...prev, status }));
     }, 1_000);

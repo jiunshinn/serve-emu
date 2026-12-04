@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { gzipSync } from "node:zlib";
+import { brotliCompressSync, gzipSync } from "node:zlib";
 
 const uiDir = join(import.meta.dir, "../dist/ui");
 for await (const asset of new Bun.Glob("assets/**/*.{js,css}").scan(uiDir)) {
@@ -8,5 +8,9 @@ for await (const asset of new Bun.Glob("assets/**/*.{js,css}").scan(uiDir)) {
   const compressed = gzipSync(source);
   if (compressed.byteLength < source.byteLength) {
     await Bun.write(`${path}.gz`, compressed);
+  }
+  const brotli = brotliCompressSync(source);
+  if (brotli.byteLength < source.byteLength) {
+    await Bun.write(`${path}.br`, brotli);
   }
 }

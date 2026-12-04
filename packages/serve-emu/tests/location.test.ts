@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { createServer } from "node:net";
 import type { execText } from "../src/exec.ts";
 import { parseGeoFix, setEmulatorLocationAsync } from "../src/location.ts";
 import { execResult, execResultOf } from "./helpers/exec-fake.ts";
@@ -262,5 +263,45 @@ describe("setEmulatorLocationAsync", () => {
         { signal: controller.signal, execText: runExec },
       ),
     ).rejects.toThrow("location update aborted");
+  });
+
+  test("reuses a persistent TCP emulator console socket for repeated geo fix calls", async () => {
+    let connections = 0;
+    const received: string[] = [];
+    const server = createServer((socket) => {
+      connections++;
+      socket.write("Android Console: type 'help' for a list of commands\r\nOK\r\n");
+      let buf = "";
+      socket.on("data", (chunk) => {
+        buf += chunk.toString("utf8");
+        let nl: number;
+        while ((nl = buf.indexOf("\n")) !== -1) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (line.startsWith("auth ")) {
+            socket.write("OK\r\n");
+          } else {
+            received.push(line);
+            socket.write(line.includes("99.9") ? "KO: bad coordinates\r\n" : "OK\r\n");
+          }
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    try {
+      await setEmulatorLocationAsync(`emulator-${port}`, { latitude: 37.5, longitude: 127.0 });
+      await setEmulatorLocationAsync(`emulator-${port}`, { latitude: 37.6, longitude: 127.1 });
+      expect(connections).toBe(1);
+      expect(received).toEqual([
+        "geo fix 127 37.5",
+        "geo fix 127.1 37.6",
+      ]);
+      await expect(
+        setEmulatorLocationAsync(`emulator-${port}`, { latitude: 99.9, longitude: 0 }),
+      ).rejects.toThrow("KO: bad coordinates");
+    } finally {
+      server.close();
+    }
   });
 });

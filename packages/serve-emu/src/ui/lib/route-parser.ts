@@ -65,7 +65,29 @@ export type RouteParseResult = {
   complexity: number;
 };
 
-const DEFAULT_YIELD_EVERY = 512;
+const DEFAULT_YIELD_EVERY = 2_048;
+
+function createMacroYield(): () => Promise<void> {
+  const scheduler = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
+  if (typeof scheduler?.yield === "function") {
+    return () => scheduler.yield!();
+  }
+  if (typeof MessageChannel !== "undefined") {
+    return () =>
+      new Promise<void>((resolve) => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => {
+          channel.port1.close();
+          channel.port2.close();
+          resolve();
+        };
+        channel.port2.postMessage(0);
+      });
+  }
+  return () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+}
+
+const DEFAULT_YIELD_CONTROL = createMacroYield();
 
 function positiveInteger(value: number | undefined, fallback: number): number {
   if (value === undefined) return fallback;
@@ -104,8 +126,7 @@ class ParseBudget {
     this.signal = options.signal;
     this.onProgress = options.onProgress;
     this.yieldEvery = positiveInteger(options.yieldEvery, DEFAULT_YIELD_EVERY);
-    this.yieldControl =
-      options.yieldControl ?? (() => new Promise<void>((resolve) => setTimeout(resolve, 0)));
+    this.yieldControl = options.yieldControl ?? DEFAULT_YIELD_CONTROL;
   }
 
   throwIfCancelled(): void {

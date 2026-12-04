@@ -23,9 +23,10 @@ const screenshot: ApiRouteHandler<ApiDependencies> = jsonHandler(
         data: png.toString("base64"),
       });
     }
-    return new Response(new Uint8Array(png), {
-      headers: { "Content-Type": "image/png" },
-    });
+    return new Response(
+      new Uint8Array(png.buffer as ArrayBuffer, png.byteOffset, png.byteLength),
+      { headers: { "Content-Type": "image/png" } },
+    );
   },
 );
 
@@ -41,14 +42,12 @@ const accessibilityTap: ApiRouteHandler<ApiDependencies> = jsonHandler(
     const selector = parseAccessibilitySelector(body.selector ?? body);
     const snapshot = await deps.readAccessibilitySnapshot(context, 1_000);
     const node = findAccessibilityNode(snapshot.nodes, selector);
-    const width = Math.max(
-      context.screen.width,
-      ...snapshot.nodes.map((entry) => entry.bounds.right),
-    );
-    const height = Math.max(
-      context.screen.height,
-      ...snapshot.nodes.map((entry) => entry.bounds.bottom),
-    );
+    let width = context.screen.width;
+    let height = context.screen.height;
+    for (const entry of snapshot.nodes) {
+      if (entry.bounds.right > width) width = entry.bounds.right;
+      if (entry.bounds.bottom > height) height = entry.bounds.bottom;
+    }
     const x = (node.bounds.left + node.bounds.right) / 2 / width;
     const y = (node.bounds.top + node.bounds.bottom) / 2 / height;
     if (![x, y].every((value) => Number.isFinite(value) && value >= 0 && value <= 1)) {

@@ -463,8 +463,7 @@ const feedFrame = (raw: ArrayBuffer, generation: number) => {
   }
   const needsScan =
     packet.isKey === null ||
-    (packet.isKey &&
-      (!decoder || decoder.state !== "configured" || droppingUntilKeyframe));
+    (packet.isKey && (!decoder || decoder.state !== "configured"));
   const scanned = needsScan ? scanAU(packet.data) : null;
   const isKey = packet.isKey ?? scanned?.isKey ?? false;
   const spsBytes = scanned?.spsBytes ?? null;
@@ -645,7 +644,12 @@ const connect = (reason: "connect" | "reconnect") => {
       return;
     }
     restartClosesWithoutFrame = 0;
-    feedFrame(e.data as ArrayBuffer, lifecycle.generation);
+    try {
+      feedFrame(e.data as ArrayBuffer, lifecycle.generation);
+    } catch (error) {
+      console.error("frame handler failed", error);
+      beginDecoderRecovery();
+    }
   };
 };
 

@@ -30,7 +30,8 @@ export type ParsedFramePacket = {
   serverTsMs: number | null;
 };
 
-export const epochNowMs = () => performance.timeOrigin + performance.now();
+const TIME_ORIGIN = performance.timeOrigin;
+export const epochNowMs = () => TIME_ORIGIN + performance.now();
 
 const UINT32_RANGE = 0x100000000;
 const MAX_SAFE_HIGH32 = 0x001fffff;

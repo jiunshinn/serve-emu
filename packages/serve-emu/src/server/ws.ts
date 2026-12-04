@@ -197,13 +197,13 @@ export function createWebSocketEndpoint(deps: {
           ...(requestId === undefined ? {} : { requestId }),
         });
       const settle = (accepted: ControlPacketHandle) => {
+        if (!acknowledge) {
+          void accepted.completion.catch(() => {});
+          return;
+        }
         void accepted.completion
-          .then((result) => {
-            if (acknowledge) reply({ ok: true, status: result.status });
-          })
-          .catch((err) => {
-            if (acknowledge) reply(inputErrorPayload(err, "failed"));
-          });
+          .then((result) => reply({ ok: true, status: result.status }))
+          .catch((err) => reply(inputErrorPayload(err, "failed")));
       };
       try {
         const payload = JSON.parse(raw);

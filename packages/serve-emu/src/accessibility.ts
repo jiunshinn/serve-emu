@@ -117,17 +117,27 @@ export function findAccessibilityNode(
   nodes: AccessibilityNode[],
   selector: AccessibilitySelector,
 ): AccessibilityNode {
-  const matches = nodes.filter((node) => matchesSelector(node, selector));
-  if (matches.length === 0) throw new Error("no accessibility node matched selector");
-  if (selector.index !== undefined) {
-    const node = matches[selector.index];
-    if (!node) throw new Error(`selector matched ${matches.length} nodes, index is out of range`);
-    return node;
+  const index = selector.index;
+  let count = 0;
+  let target: AccessibilityNode | undefined;
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i]!;
+    if (!matchesSelector(node, selector)) continue;
+    if (index !== undefined) {
+      if (count === index) return node;
+    } else if (count === 0) {
+      target = node;
+    }
+    count++;
   }
-  if (matches.length > 1) {
-    throw new Error(`selector matched ${matches.length} nodes; provide index to disambiguate`);
+  if (count === 0) throw new Error("no accessibility node matched selector");
+  if (index !== undefined) {
+    throw new Error(`selector matched ${count} nodes, index is out of range`);
   }
-  return matches[0]!;
+  if (count > 1) {
+    throw new Error(`selector matched ${count} nodes; provide index to disambiguate`);
+  }
+  return target!;
 }
 
 function decodeXml(value: string): string {
@@ -189,7 +199,7 @@ async function dumpXml(
         continue;
       }
       const result = await runAdb(serial, ["shell", "cat", path], {
-        maxBuffer: 16 * 1024 * 1024,
+        maxBuffer: 64 * 1024 * 1024,
         timeout: 8_000,
         signal,
         lane: "interactive",

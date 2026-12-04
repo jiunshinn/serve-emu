@@ -66,12 +66,19 @@ function touchPacket(
   x: number,
   y: number,
   screen: Screen,
-  pointerId = PRIMARY_POINTER_ID,
+  pointerId: number | bigint = PRIMARY_POINTER_ID,
 ): Buffer {
   const buf = Buffer.allocUnsafe(32);
   buf[0] = TYPE_INJECT_TOUCH;
   buf[1] = action;
-  if (pointerId >= 0n && pointerId <= 0xffffffffn) {
+  if (typeof pointerId === "number") {
+    if (pointerId >= 0 && pointerId <= 0xffffffff) {
+      buf.writeUInt32BE(0, 2);
+      buf.writeUInt32BE(pointerId, 6);
+    } else {
+      buf.writeBigUInt64BE(BigInt(pointerId), 2);
+    }
+  } else if (pointerId >= 0n && pointerId <= 0xffffffffn) {
     buf.writeUInt32BE(0, 2);
     buf.writeUInt32BE(Number(pointerId), 6);
   } else {
@@ -199,7 +206,7 @@ export function compileGesture(
           px(normalized.x),
           py(normalized.y),
           screen,
-          BigInt(normalized.pointerId ?? 0),
+          normalized.pointerId ?? 0,
         ),
       );
       break;

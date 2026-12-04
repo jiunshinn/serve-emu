@@ -102,7 +102,7 @@ export function createSessionServices(deps: {
 
   const readAccessibilitySnapshot = async (
     context: DeviceContext,
-    cacheMs = 2_500,
+    cacheMs = 5_000,
   ) => {
     const snapshot = await context.readAccessibilitySnapshot(
       loadAccessibility,

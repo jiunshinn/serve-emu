@@ -135,6 +135,15 @@ async function* grpcMessages(chunks: AsyncIterable<Buffer>): AsyncGenerator<Buff
   let total = 0;
   let size: number | undefined;
   const take = (length: number) => {
+    const first = queue[head]!;
+    if (length <= first.length - headOffset) {
+      const result = first.subarray(headOffset, headOffset + length);
+      headOffset += length;
+      if (headOffset === first.length) { head++; headOffset = 0; }
+      total -= length;
+      if (head > 64 || head === queue.length) { queue.splice(0, head); head = 0; }
+      return result;
+    }
     const result = Buffer.allocUnsafe(length);
     let written = 0;
     while (written < length) {

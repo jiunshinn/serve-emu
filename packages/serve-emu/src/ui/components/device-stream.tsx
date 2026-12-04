@@ -25,7 +25,7 @@ type Props = {
 };
 
 type Point = NormalizedPoint;
-type PointerSample = { point: Point; pointerId: number };
+type PointerSample = { clientX: number; clientY: number; pointerId: number };
 
 const clamp01 = (n: number) => Math.min(1, Math.max(0, n));
 
@@ -95,7 +95,9 @@ export const DeviceStream = memo(function DeviceStream({
   };
 
   if (!pointerMoveSchedulerRef.current) {
-    pointerMoveSchedulerRef.current = createLatestAnimationFrameScheduler(({ point, pointerId }) => {
+    pointerMoveSchedulerRef.current = createLatestAnimationFrameScheduler(({ clientX, clientY, pointerId }) => {
+      const point = pointFromClient(clientX, clientY);
+      if (!point) return;
       const active = activeRef.current;
       if (active && pointerId === active.id) {
         active.x = point.x;
@@ -174,8 +176,11 @@ export const DeviceStream = memo(function DeviceStream({
       typeof native.getCoalescedEvents === "function" ? native.getCoalescedEvents() : null;
     if (active && e.pointerId === active.id) e.preventDefault();
     const latest = coalesced && coalesced.length > 0 ? coalesced[coalesced.length - 1] : e;
-    const point = pointFromClient(latest.clientX, latest.clientY);
-    if (point) pointerMoveSchedulerRef.current?.schedule({ point, pointerId: e.pointerId });
+    pointerMoveSchedulerRef.current?.schedule({
+      clientX: latest.clientX,
+      clientY: latest.clientY,
+      pointerId: e.pointerId,
+    });
   };
 
   const stopPointer = (e: PointerEvent<HTMLCanvasElement>) => {

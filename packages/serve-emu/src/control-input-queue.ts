@@ -629,10 +629,22 @@ export class ControlInputQueue {
   }
 
   async #dispatch(steps: ControlStep[]): Promise<void> {
+    let behindMs = 0;
     for (const step of steps) {
       this.#assertDispatchOpen();
       if (step.delayMs > 0) {
-        await this.#clock.sleep(step.delayMs, this.#controller.signal);
+        const targetDelayMs = step.delayMs - behindMs;
+        if (targetDelayMs > 0) {
+          const startedAt = performance.now();
+          await this.#clock.sleep(targetDelayMs, this.#controller.signal);
+          const actualMs = performance.now() - startedAt;
+          // Carry real timer overshoot forward so multi-step swipes stay close
+          // to their requested duration. Instant fake clocks report ~0 ms,
+          // which clamps behindMs to 0 and keeps scheduled delays exact.
+          behindMs = Math.max(0, behindMs + actualMs - step.delayMs);
+        } else {
+          behindMs = Math.max(0, behindMs - step.delayMs);
+        }
       }
       this.#assertDispatchOpen();
       // Between two steps of a long gesture, let a waiting priority packet
