@@ -34,6 +34,7 @@ describe("package README generation", () => {
       "[`packages/serve-emu/package.json`](packages/serve-emu/package.json)",
       "[`packages/serve-emu/CHANGELOG.md`](packages/serve-emu/CHANGELOG.md)",
       "[protocol](packages/serve-emu/docs/protocol.md)",
+      "[skill](skills/serve-emu/SKILL.md)",
       "[contributing](CONTRIBUTING.md)",
       "Vendored at `packages/serve-emu/vendor/`.",
       "",
@@ -48,6 +49,7 @@ describe("package README generation", () => {
         "[`package.json`](package.json)",
         "[`CHANGELOG.md`](CHANGELOG.md)",
         "[protocol](docs/protocol.md)",
+        "[skill](https://github.com/jiunshinn/serve-emu/blob/main/skills/serve-emu/SKILL.md)",
         "[contributing](https://github.com/jiunshinn/serve-emu/blob/main/CONTRIBUTING.md)",
         "Vendored at `vendor/`.",
         "",
@@ -80,6 +82,9 @@ describe("package README generation", () => {
     );
     expect(packageReadme).toContain(
       "[protocol reference](docs/protocol.md)",
+    );
+    expect(packageReadme).toContain(
+      "[`skills/serve-emu/SKILL.md`](https://github.com/jiunshinn/serve-emu/blob/main/skills/serve-emu/SKILL.md)",
     );
     expect(packageReadme).toContain(
       "[`CONTRIBUTING.md`](https://github.com/jiunshinn/serve-emu/blob/main/CONTRIBUTING.md)",

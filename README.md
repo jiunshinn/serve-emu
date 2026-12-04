@@ -26,27 +26,27 @@ Current package version: see [`packages/serve-emu/package.json`](packages/serve-
 
 Working:
 
-- Live H.264 video stream from device to WebCodecs canvas
+- Live H.264 video stream from device to WebCodecs canvas (plus `--host-capture` VideoToolbox encoding for macOS emulators)
 - Tap, swipe, text, keyevent, Back, Home, Recents, and Power input
 - Keyboard passthrough in the browser UI: editing/navigation keys, Ctrl/Cmd shortcuts (select all, copy, paste, cut, undo, redo), and IME composition for CJK text
 - Multi-client streaming, so multiple browser tabs can share one device
+- Multi-device streaming and routing (`/d/<serial>/`) plus a live `/grid` overview
 - SPS/PPS replay and metadata headers for clients joining mid-stream
 - Device discovery, current-device switching, and AVD create/start/stop controls
 - Headless emulator launch (`--no-emulator-window`) for servers, SSH sessions, and CI
 - Fold, half-open, and unfold postures for foldable emulator profiles
-- Screenshot, foreground app, accessibility tree, and logcat APIs for agent inspection
+- Screenshot, foreground app, accessibility tree, selector-based tapping (`/api/accessibility/tap`), and logcat SSE APIs for agent inspection
 - Orientation, dark/light mode, font scale, and network on/off controls
 - Emulator GPS location control and route playback from GPX, GeoJSON, KML, or waypoint JSON
 - Session recording and replay for REST, WebSocket, and location events
-- APK install, app launch, clear data, force stop, permission grant, and media/file import helpers
+- APK install, app launch, deep links (`/api/deep-link`), clear data, force stop, permission grant, and media/file import helpers
 
 Experimental:
 
-- Host webcam or still image as the emulator's Android camera (`--camera-back`, `--camera-front`). The preview can be slow; see [Camera](#camera)
+- Host webcam, still image, or API-uploaded PNG (`--camera-back uploaded`, `PUT /api/camera/image`) as the emulator's Android camera for scanner/QR testing. The preview can be slow; see [Camera](#camera)
 
 Planned:
 
-- Multi-device routing
 - Embeddable Connect-style middleware (`serve-emu/middleware`)
 - Compiled single binary
 
@@ -93,6 +93,33 @@ bun run packages/serve-emu/src/cli.ts
 ```
 
 `setup` downloads the pinned `scrcpy-server-v4.0` into `packages/serve-emu/vendor/`, checks it against the SHA-256 from upstream's `SHA256SUMS.txt`, and builds the browser UI. The CLI also runs the scrcpy setup lazily on first start, so you can skip the setup step for a quick local run. A server file whose SHA-256 does not match is downloaded again and is never pushed to a device. The npm package ships the verified server.
+
+## Use with Coding Agents
+
+Install the reusable [`serve-emu` Agent Skill](skills/serve-emu/SKILL.md) so Claude Code, Codex, Cursor, and other skill-aware agents know how to drive your emulator without shelling out to `adb shell input`:
+
+```sh
+npx skills add jiunshinn/serve-emu
+```
+
+Or copy [`skills/serve-emu/SKILL.md`](skills/serve-emu/SKILL.md) into your project's `.agents/skills/serve-emu/SKILL.md` (or `.claude/skills/serve-emu/SKILL.md`).
+
+If you prefer a minimal `AGENTS.md` / `CLAUDE.md` rule instead of a skill, add:
+
+```markdown
+An Android emulator/device is available via `serve-emu` at `http://127.0.0.1:3300` (start with `bunx serve-emu@latest` if `/health` is unreachable).
+Use `GET /api/accessibility`, `POST /api/accessibility/tap`, `GET /api/screenshot`, `GET /api/foreground`, `POST /api/tap|swipe|text|key`, and `GET /api/logcat` (with `--max-time`) instead of `adb shell input`. Run `GET /api` for all endpoints.
+```
+
+Typical observe → act → verify loop:
+
+```sh
+curl -s http://127.0.0.1:3300/health
+curl -s -X POST http://127.0.0.1:3300/api/accessibility/tap \
+  -H 'Content-Type: application/json' \
+  -d '{"selector":{"textContains":"Continue","clickable":true}}'
+curl -s http://127.0.0.1:3300/api/screenshot --output screen.png
+```
 
 ## CLI
 
