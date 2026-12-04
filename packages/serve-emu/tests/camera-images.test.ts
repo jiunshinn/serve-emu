@@ -51,3 +51,16 @@ test("PNG header validation rejects empty, non-PNG, missing IHDR and invalid dim
     expect(() => cameraImageSize(bytes)).toThrow();
   }
 });
+
+test("concurrent cleanups both wait until the camera directory is gone", async () => {
+  // The emulator's exit handler and stop() can clean up at the same time.
+  for (let i = 0; i < 25; i++) {
+    const cameras = await createCameraImages("pixel", "uploaded", "uploaded");
+    const [, mode] = cameras.args(["-camera-back", "uploaded"]);
+    const directory = dirname(mode!.slice("imagefile:".length));
+    const first = cameras.cleanup();
+    await cameras.cleanup();
+    expect(existsSync(directory)).toBe(false);
+    await first;
+  }
+});

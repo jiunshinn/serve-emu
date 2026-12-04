@@ -13,6 +13,7 @@ import {
 const PROTOCOL_DOC = Bun.file(
   new URL("../docs/protocol.md", import.meta.url),
 );
+const INPUT_SOURCE = Bun.file(new URL("../src/input.ts", import.meta.url));
 
 describe("canonical protocol documentation", () => {
   test("the implementation, fixture, and docs pin one version and its server digest", async () => {
@@ -33,6 +34,20 @@ describe("canonical protocol documentation", () => {
         docs,
         `${name} golden is missing or mislabeled in docs/protocol.md`,
       ).toMatch(new RegExp(`^${name}:\\s+${value}$`, "m"));
+    }
+  });
+
+  test("every control message type src/input.ts writes has a row in the control packet table", async () => {
+    const source = await INPUT_SOURCE.text();
+    const types = [...source.matchAll(/^const TYPE_[A-Z_]+ = (\d+);$/gm)].map((m) => m[1]!);
+    expect(types.length).toBeGreaterThan(0);
+    const docs = await PROTOCOL_DOC.text();
+    const table = docs.slice(docs.indexOf("## Control socket packets"), docs.indexOf("## Key frames"));
+    for (const type of types) {
+      expect(
+        table,
+        `control type ${type} is encoded in src/input.ts but missing from docs/protocol.md`,
+      ).toMatch(new RegExp(`^\\| [^|]+ \\| \`${type}\` \\|`, "m"));
     }
   });
 });
