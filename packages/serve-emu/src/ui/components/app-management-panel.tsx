@@ -72,7 +72,9 @@ export function AppManagementPanel() {
   const onDrop = async (event: DragEvent) => {
     event.preventDefault();
     setDragOver(false);
-    for (const file of event.dataTransfer.files) await uploadFile(file);
+    // Snapshot the live FileList before awaiting; browsers clear dataTransfer after drop returns.
+    const files = Array.from(event.dataTransfer.files);
+    for (const file of files) await uploadFile(file);
   };
 
   const packageBody = () => ({ packageName: packageName.trim() });

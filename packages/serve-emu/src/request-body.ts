@@ -157,11 +157,16 @@ export async function readBodyLimited(
       () => {},
       () => {},
     ));
-  const onAbort = () => {
-    abortFailure ??= abortedError(abortSignal!);
-    void cancel(abortFailure);
-  };
-  abortSignal!.addEventListener("abort", onAbort, { once: true });
+  const onAbort = abortSignal
+    ? () => {
+        abortFailure ??= abortedError(abortSignal);
+        void cancel(abortFailure);
+      }
+    : null;
+  if (abortSignal && onAbort) {
+    abortSignal.addEventListener("abort", onAbort, { once: true });
+    if (abortSignal.aborted) onAbort();
+  }
 
   const chunks: Uint8Array[] = [];
   let received = 0;
@@ -217,7 +222,9 @@ export async function readBodyLimited(
     await cancel(error);
     throw error;
   } finally {
-    abortSignal!.removeEventListener("abort", onAbort);
+    if (abortSignal && onAbort) {
+      abortSignal.removeEventListener("abort", onAbort);
+    }
     reader.releaseLock();
   }
 }

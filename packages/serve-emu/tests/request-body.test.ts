@@ -273,6 +273,23 @@ describe("readBodyLimited", () => {
     );
     expect(error.cause).toBe(sourceError);
   });
+
+  test("reads a synthetic request without a signal and releases the reader", async () => {
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode("hello"));
+        controller.close();
+      },
+    });
+    const request = {
+      headers: new Headers(),
+      body,
+    } as unknown as Request;
+
+    const bytes = await readBodyLimited(request, 16);
+    expect(new TextDecoder().decode(bytes)).toBe("hello");
+    expect(body.locked).toBe(false);
+  });
 });
 
 describe("readJsonLimited", () => {
