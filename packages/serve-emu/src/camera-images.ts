@@ -31,7 +31,11 @@ export async function createCameraImages(avd: string, back?: string, front?: str
   const directory = [back, front].includes("uploaded") ? await mkdtemp(join(tmpdir(), "serve-emu-camera-")) : null;
   const paths: Partial<Record<"back" | "front", string>> = {};
   const modes = { back: back?.split(":", 1)[0] ?? null, front: front?.split(":", 1)[0] ?? null };
-  const cleanup = async () => { if (directory) await rm(directory, { recursive: true, force: true }); };
+  // The process-exit handler and stop() can both clean up; share one removal
+  // so neither returns while the other is still deleting the directory.
+  let removal: Promise<void> | undefined;
+  const cleanup = () =>
+    (removal ??= directory ? rm(directory, { recursive: true, force: true }) : Promise.resolve());
   try {
     for (const camera of ["back", "front"] as const) {
       if (modes[camera] !== "uploaded" || !directory) continue;
