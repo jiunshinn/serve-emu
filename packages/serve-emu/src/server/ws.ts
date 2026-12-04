@@ -216,16 +216,16 @@ export function createWebSocketEndpoint(deps: {
             client,
             "client requested keyframe",
           );
+          if (!acknowledge) {
+            void accepted.completion.catch(() => {});
+            return;
+          }
           void accepted.completion
             .then((result) => {
-              if (acknowledge) {
-                reply({ ok: true, status: result.status });
-              }
+              reply({ ok: true, status: result.status });
             })
             .catch((err) => {
-              if (acknowledge) {
-                reply(inputErrorPayload(err, "failed"));
-              }
+              reply(inputErrorPayload(err, "failed"));
             });
           return;
         }
@@ -234,16 +234,16 @@ export function createWebSocketEndpoint(deps: {
           msg,
           shouldRecordPayload(payload),
         );
+        if (!acknowledge) {
+          void accepted.completion.catch(() => {});
+          return;
+        }
         void accepted.completion
           .then((result) => {
-            if (acknowledge) {
-              reply({ ok: true, status: result.status });
-            }
+            reply({ ok: true, status: result.status });
           })
           .catch((err) => {
-            if (acknowledge) {
-              reply(inputErrorPayload(err, "failed"));
-            }
+            reply(inputErrorPayload(err, "failed"));
           });
       } catch (err) {
         if (acknowledge) {

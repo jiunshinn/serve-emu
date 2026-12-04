@@ -112,6 +112,7 @@ function abortReason(signal: AbortSignal): Error {
 
 function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.reject(abortReason(signal));
+  if (ms <= 0) return Promise.resolve();
   return new Promise((resolve, reject) => {
     let settled = false;
     const finish = (fn: () => void) => {
@@ -345,7 +346,8 @@ export class SessionRecorder {
       maxBytes: this.#maxBytes,
       clock: this.#clock,
     });
-    recorder.#events = this.#events.slice();
+    recorder.#events = this.#events.slice(this.#head);
+    recorder.#eventBytes = this.#eventBytes.slice(this.#head);
     recorder.#retainedBytes = this.#retainedBytes;
     recorder.#droppedEvents = this.#droppedEvents;
     recorder.#nextId = this.#nextId;
@@ -382,7 +384,7 @@ export class SessionRecorder {
     const replay: ActiveReplay = {
       id: this.#nextReplayId++,
       controller: new AbortController(),
-      completion: Promise.resolve(this.snapshot()),
+      completion: null!,
     };
     this.#activeReplay = replay;
     this.#replaying = true;
@@ -474,17 +476,21 @@ export class SessionRecorder {
     pressed: Map<string, HeldGesture>,
     handlers: ReplayHandlers,
   ): Promise<void> {
+    if (pressed.size === 0) return;
     // Runs after cancellation too, so it needs its own (never aborted) signal;
     // the handlers still refuse to touch a different device session.
     const signal = new AbortController().signal;
-    for (const gesture of pressed.values()) {
-      try {
-        await handlers.dispatchGesture({ ...gesture, action: "up" }, signal);
-      } catch {
-        // The session ended or changed; its input state went with it.
-      }
-    }
+    const held = Array.from(pressed.values());
     pressed.clear();
+    await Promise.all(
+      held.map(async (gesture) => {
+        try {
+          await handlers.dispatchGesture({ ...gesture, action: "up" }, signal);
+        } catch {
+          // The session ended or changed; its input state went with it.
+        }
+      }),
+    );
   }
 
   #assertReplayActive(replay: ActiveReplay): void {

@@ -1,3 +1,7 @@
+import { readFile } from "node:fs/promises";
+import { createConnection, type Socket } from "node:net";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import {
   adbCommandFailure,
   adbSucceeded,
@@ -91,13 +95,197 @@ export function parseGeoFix(value: unknown): GeoFix {
   return { latitude, longitude, altitude, satellites, velocity };
 }
 
+const CONSOLE_IDLE_MS = 30_000;
+const CONSOLE_TIMEOUT_MS = 2_000;
+
+let cachedConsoleToken: string | null | undefined;
+async function readConsoleAuthToken(): Promise<string | null> {
+  if (cachedConsoleToken !== undefined) return cachedConsoleToken;
+  try {
+    const raw = (await readFile(join(homedir(), ".emulator_console_auth_token"), "utf8")).trim();
+    cachedConsoleToken = raw && !/[\r\n\0]/.test(raw) ? raw : null;
+  } catch {
+    cachedConsoleToken = null;
+  }
+  return cachedConsoleToken;
+}
+
+class EmulatorConsoleClient {
+  readonly #port: number;
+  #socket: Socket | null = null;
+  #buffer = "";
+  #ready: Promise<void> | null = null;
+  #chain: Promise<unknown> = Promise.resolve();
+  #idleTimer: ReturnType<typeof setTimeout> | null = null;
+  #waiter: { resolve: (reply: string) => void; reject: (err: Error) => void } | null = null;
+
+  constructor(port: number) {
+    this.#port = port;
+  }
+
+  sendGeoFix(command: string, signal?: AbortSignal): Promise<string> {
+    const run = this.#chain.then(() => this.#execute(command, signal));
+    this.#chain = run.catch(() => {});
+    return run;
+  }
+
+  #resetIdle(): void {
+    if (this.#idleTimer) clearTimeout(this.#idleTimer);
+    this.#idleTimer = setTimeout(() => this.#close(), CONSOLE_IDLE_MS);
+    this.#idleTimer.unref?.();
+  }
+
+  #close(error?: Error): void {
+    if (this.#idleTimer) {
+      clearTimeout(this.#idleTimer);
+      this.#idleTimer = null;
+    }
+    const waiter = this.#waiter;
+    this.#waiter = null;
+    if (waiter) waiter.reject(error ?? new Error("emulator console closed"));
+    const socket = this.#socket;
+    this.#socket = null;
+    this.#ready = null;
+    this.#buffer = "";
+    socket?.destroy();
+  }
+
+  #readResponse(signal?: AbortSignal): Promise<string> {
+    return new Promise<string>((resolve, reject) => {
+      if (signal?.aborted) {
+        reject(new Error("location update aborted"));
+        return;
+      }
+      const timer = setTimeout(() => {
+        this.#close(new Error("emulator console timed out"));
+      }, CONSOLE_TIMEOUT_MS);
+      const onAbort = () => {
+        this.#close(new Error("location update aborted"));
+      };
+      signal?.addEventListener("abort", onAbort, { once: true });
+      const settle = (fn: () => void) => {
+        clearTimeout(timer);
+        signal?.removeEventListener("abort", onAbort);
+        this.#waiter = null;
+        fn();
+      };
+      this.#waiter = {
+        resolve: (reply) => settle(() => resolve(reply)),
+        reject: (err) => settle(() => reject(err)),
+      };
+      this.#tryFlushResponse();
+    });
+  }
+
+  #tryFlushResponse(): void {
+    if (!this.#waiter) return;
+    const match = /(?:^|\r?\n)(OK|KO:[^\r\n]*)\r?\n/.exec(this.#buffer);
+    if (!match) return;
+    const end = match.index + match[0].length;
+    const reply = match[1]!;
+    this.#buffer = this.#buffer.slice(end);
+    this.#waiter.resolve(reply);
+  }
+
+  async #ensureConnected(signal?: AbortSignal): Promise<Socket> {
+    if (this.#socket && !this.#socket.destroyed && this.#ready) {
+      await this.#ready;
+      if (this.#socket && !this.#socket.destroyed) return this.#socket;
+    }
+    const connectPromise = (async () => {
+      const socket = createConnection({ host: "127.0.0.1", port: this.#port });
+      socket.setNoDelay(true);
+      socket.setEncoding("utf8");
+      this.#socket = socket;
+      this.#buffer = "";
+      socket.on("data", (chunk: string) => {
+        this.#buffer += chunk;
+        this.#tryFlushResponse();
+      });
+      socket.on("error", (err) => this.#close(err));
+      socket.on("close", () => this.#close());
+      await new Promise<void>((resolve, reject) => {
+        const onConnect = () => {
+          socket.off("error", onError);
+          resolve();
+        };
+        const onError = (err: Error) => {
+          socket.off("connect", onConnect);
+          reject(err);
+        };
+        socket.once("connect", onConnect);
+        socket.once("error", onError);
+      });
+      // Read initial banner terminating in OK.
+      const banner = await this.#readResponse(signal);
+      if (banner.startsWith("KO")) throw new Error(banner);
+      const token = await readConsoleAuthToken();
+      if (token) {
+        socket.write(`auth ${token}\n`);
+        const authReply = await this.#readResponse(signal);
+        if (authReply.startsWith("KO")) throw new Error(authReply);
+      }
+    })();
+    this.#ready = connectPromise;
+    try {
+      await connectPromise;
+      return this.#socket!;
+    } catch (err) {
+      this.#close(err instanceof Error ? err : new Error(String(err)));
+      throw err;
+    }
+  }
+
+  async #execute(command: string, signal?: AbortSignal): Promise<string> {
+    const socket = await this.#ensureConnected(signal);
+    const pending = this.#readResponse(signal);
+    socket.write(`${command}\n`);
+    const reply = await pending;
+    this.#resetIdle();
+    return reply;
+  }
+}
+
+const consoleClients = new Map<number, EmulatorConsoleClient>();
+
+function consoleClientFor(serial: string): EmulatorConsoleClient | null {
+  const match = /^emulator-(\d+)$/.exec(serial);
+  if (!match) return null;
+  const port = Number(match[1]);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+  let client = consoleClients.get(port);
+  if (!client) {
+    client = new EmulatorConsoleClient(port);
+    consoleClients.set(port, client);
+  }
+  return client;
+}
+
 export async function setEmulatorLocationAsync(
   serial: string,
   fix: GeoFix,
   deps: AdbDeps = {},
 ): Promise<void> {
   throwIfAdbAborted(deps.signal, "location update aborted");
-  const result = await runAdb(serial, geoFixArgs(serial, fix), {
+  const args = geoFixArgs(serial, fix);
+  if (!deps.execText) {
+    const consoleClient = consoleClientFor(serial);
+    if (consoleClient) {
+      try {
+        // Strip leading "emu" — the console socket expects `geo fix ...` directly.
+        const reply = await consoleClient.sendGeoFix(args.slice(1).join(" "), deps.signal);
+        throwIfAdbAborted(deps.signal, "location update aborted");
+        assertGeoFixOutput(0, reply);
+        return;
+      } catch (error) {
+        if (error instanceof CommandFailureError) throw error;
+        throwIfAdbAborted(deps.signal, "location update aborted");
+        // Fall back transparently to `adb emu geo fix` if the direct console
+        // socket is unavailable or uses a non-default auth configuration.
+      }
+    }
+  }
+  const result = await runAdb(serial, args, {
     timeout: 5_000,
     maxBuffer: 64 * 1024,
     lane: "interactive",

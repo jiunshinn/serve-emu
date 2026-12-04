@@ -2,7 +2,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { DeviceContext } from "./types.ts";
 
 const FIRST_RETRY_MS = 500;
-const MAX_RETRY_MS = 10_000;
+const MAX_RETRY_MS = 30_000;
 const STABLE_STREAM_MS = 10_000;
 
 /** Reopens the selected session after transport teardown, with one loop at a time. */

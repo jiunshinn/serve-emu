@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test";
+import type { Socket } from "node:net";
+import { PassThrough } from "node:stream";
+import { FramedReader } from "../src/scrcpy.ts";
 import { parseHealthResponse } from "../src/shared/api-contracts.ts";
 import { createHarness, fakeScrcpy, response, waitFor } from "./helpers/server-harness.ts";
 import { ManualClock } from "./helpers/manual-clock.ts";
@@ -38,4 +41,23 @@ test.each(["exit", "close"])("host capture still terminates if scrcpy control %s
   else session.fakeControlSocket.emit("close");
   await waitFor(async () => (await (await response(h.request("/health"))).json()).status === "error");
   expect(session.closeCalls).toBe(1);
+});
+
+test("host capture pumps readFrame even if a discarded videoReader is present on the session", async () => {
+  const session = fakeScrcpy();
+  session.transport = "host-capture";
+  const discarded = new FramedReader(new PassThrough() as unknown as Socket);
+  discarded.discard();
+  session.videoReader = discarded;
+  const h = await createHarness({ sessions: [session] });
+  try {
+    const ws = await h.openWebSocket();
+    session.pushFrame({ type: "frame", data: Buffer.from([0, 0, 0, 1, 0x67, 0x4d, 0, 0x1f]), pts: 1n, isConfig: true, isKey: false });
+    session.pushFrame({ type: "frame", data: Buffer.from([0, 0, 0, 1, 0x65]), pts: 2n, isConfig: false, isKey: true });
+    await waitFor(() => ws.sent.some((item) => item instanceof Uint8Array));
+    const health = parseHealthResponse(await (await response(h.request("/health"))).json());
+    expect(health.frames).toBe(1);
+  } finally {
+    await h.started.stop();
+  }
 });

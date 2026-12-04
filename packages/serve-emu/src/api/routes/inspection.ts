@@ -28,9 +28,12 @@ const screenshot: ApiRouteHandler<ApiDependencies> = async ({
         data: png.toString("base64"),
       });
     }
-    return new Response(new Uint8Array(png), {
-      headers: { "Content-Type": "image/png" },
-    });
+    return new Response(
+      new Uint8Array(png.buffer as ArrayBuffer, png.byteOffset, png.byteLength),
+      {
+        headers: { "Content-Type": "image/png" },
+      },
+    );
   } catch (err) {
     return errorResponse(err);
   }
@@ -64,14 +67,16 @@ const accessibilityTap: ApiRouteHandler<ApiDependencies> = async ({
     const node = findAccessibilityNode(snapshot.nodes, selector);
     const centerX = (node.bounds.left + node.bounds.right) / 2;
     const centerY = (node.bounds.top + node.bounds.bottom) / 2;
-    const accessibilityWidth = Math.max(
-      ...snapshot.nodes.map((n) => n.bounds.right),
-      context.screen.width,
-    );
-    const accessibilityHeight = Math.max(
-      ...snapshot.nodes.map((n) => n.bounds.bottom),
-      context.screen.height,
-    );
+    let accessibilityWidth = context.screen.width;
+    let accessibilityHeight = context.screen.height;
+    for (const candidate of snapshot.nodes) {
+      if (candidate.bounds.right > accessibilityWidth) {
+        accessibilityWidth = candidate.bounds.right;
+      }
+      if (candidate.bounds.bottom > accessibilityHeight) {
+        accessibilityHeight = candidate.bounds.bottom;
+      }
+    }
     const x = centerX / accessibilityWidth;
     const y = centerY / accessibilityHeight;
     if (

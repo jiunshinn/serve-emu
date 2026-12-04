@@ -1,14 +1,29 @@
-import { FoldablePanel } from "./foldable-panel";
-import { CameraTool } from "./camera-panel";
-import { memo, type ComponentType } from "react";
+import { lazy, memo, Suspense, useCallback, type ComponentType } from "react";
 import type { AccessibilityNode } from "../../shared/api-contracts";
-import { AccessibilityPanel } from "./accessibility-panel";
-import { AppManagementPanel } from "./app-management-panel";
+import { CameraTool } from "./camera-panel";
 import { FontScalePanel, NetworkPanel, NightModePanel, OrientationPanel } from "./device-panel";
-import { LocationPanel } from "./location-panel";
-import { LogcatPanel } from "./logcat-panel";
-import { SessionPanel } from "./session-panel";
 import { ToolSection } from "./tool-section";
+
+const FoldablePanel = lazy(() =>
+  import("./foldable-panel").then((mod) => ({ default: mod.FoldablePanel })),
+);
+const AccessibilityPanel = lazy(() =>
+  import("./accessibility-panel").then((mod) => ({ default: mod.AccessibilityPanel })),
+);
+const LocationPanel = lazy(() =>
+  import("./location-panel").then((mod) => ({ default: mod.LocationPanel })),
+);
+const AppManagementPanel = lazy(() =>
+  import("./app-management-panel").then((mod) => ({ default: mod.AppManagementPanel })),
+);
+const LogcatPanel = lazy(() =>
+  import("./logcat-panel").then((mod) => ({ default: mod.LogcatPanel })),
+);
+const SessionPanel = lazy(() =>
+  import("./session-panel").then((mod) => ({ default: mod.SessionPanel })),
+);
+
+const EMPTY_NODES: AccessibilityNode[] = [];
 
 type Props = {
   accessibilityEnabled: boolean;
@@ -28,7 +43,9 @@ type StaticToolProps = {
 const StaticTool = memo(function StaticTool({ id, title, panel: Panel }: StaticToolProps) {
   return (
     <ToolSection id={id} title={title}>
-      <Panel />
+      <Suspense fallback={null}>
+        <Panel />
+      </Suspense>
     </ToolSection>
   );
 });
@@ -46,6 +63,16 @@ export const SideTools = memo(function SideTools({
   onAccessibilityNodesChange,
   onAccessibilityHighlight,
 }: Props) {
+  const onAccessibilityExpandedChange = useCallback(
+    (expanded: boolean) => {
+      if (expanded) return;
+      onAccessibilityEnabledChange(false);
+      onAccessibilityNodesChange(EMPTY_NODES);
+      onAccessibilityHighlight(null);
+    },
+    [onAccessibilityEnabledChange, onAccessibilityNodesChange, onAccessibilityHighlight],
+  );
+
   return (
     <>
       <CameraTool />
@@ -57,21 +84,18 @@ export const SideTools = memo(function SideTools({
       <ToolSection
         id="accessibility-tool"
         title="Accessibility"
-        onExpandedChange={(expanded) => {
-          if (expanded) return;
-          onAccessibilityEnabledChange(false);
-          onAccessibilityNodesChange([]);
-          onAccessibilityHighlight(null);
-        }}
+        onExpandedChange={onAccessibilityExpandedChange}
       >
-        <AccessibilityPanel
-          enabled={accessibilityEnabled}
-          nodes={accessibilityNodes}
-          highlightedId={highlightedAccessibilityId}
-          onEnabledChange={onAccessibilityEnabledChange}
-          onNodesChange={onAccessibilityNodesChange}
-          onHighlight={onAccessibilityHighlight}
-        />
+        <Suspense fallback={null}>
+          <AccessibilityPanel
+            enabled={accessibilityEnabled}
+            nodes={accessibilityNodes}
+            highlightedId={highlightedAccessibilityId}
+            onEnabledChange={onAccessibilityEnabledChange}
+            onNodesChange={onAccessibilityNodesChange}
+            onHighlight={onAccessibilityHighlight}
+          />
+        </Suspense>
       </ToolSection>
       <StaticTool id="location-tool" title="Location" panel={LocationPanel} />
       <StaticTool id="apps-tool" title="Apps" panel={AppManagementPanel} />

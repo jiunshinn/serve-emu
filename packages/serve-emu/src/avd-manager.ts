@@ -141,7 +141,26 @@ export const avdManager: AvdManager = {
   create: (options) => createAvd(options),
 };
 
+const CATALOG_CACHE_TTL_MS = 60_000;
+let catalogCache: { at: number; value: Promise<AvdCatalog> } | null = null;
+
+function isDefaultDeps(deps: Dependencies): boolean {
+  return Object.values(deps).every((value) => value === undefined);
+}
+
 export async function getAvdCatalog(deps: Dependencies = {}): Promise<AvdCatalog> {
+  if (isDefaultDeps(deps)) {
+    const now = Date.now();
+    if (catalogCache && now - catalogCache.at < CATALOG_CACHE_TTL_MS) {
+      return catalogCache.value;
+    }
+    const value = loadCatalog(resolveTools(deps), deps).catch((error) => {
+      if (catalogCache?.value === value) catalogCache = null;
+      throw error;
+    });
+    catalogCache = { at: now, value };
+    return value;
+  }
   return loadCatalog(resolveTools(deps), deps);
 }
 
@@ -170,7 +189,9 @@ export async function createAvd(value: unknown, deps: Dependencies = {}): Promis
   creating = true;
   try {
     const tools = resolveTools(deps);
-    const catalog = await loadCatalog(tools, deps);
+    const catalog = isDefaultDeps(deps)
+      ? await getAvdCatalog(deps)
+      : await loadCatalog(tools, deps);
     if (!catalog.profiles.some((profile) => profile.id === options.profile)) {
       throw new AvdManagerError("invalid", "Unknown hardware profile. Refresh the available options.");
     }

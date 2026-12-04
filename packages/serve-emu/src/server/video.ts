@@ -162,7 +162,7 @@ export function createVideoPipeline(deps: {
       clock,
       clients: () => context.clients,
       startedMs: clock.now(),
-      intervalMs: 1_000,
+      intervalMs: 250,
       sessionResetCooldownMs: VIDEO_RESET_COOLDOWN_MS,
       firstFrameResetMs: FIRST_FRAME_RESET_MS,
       sourceStallResetMs: SOURCE_STALL_RESET_MS,
@@ -277,15 +277,14 @@ export function createVideoPipeline(deps: {
     if (frames?.length) {
       for (const frame of frames) {
         const config = frame.isKey ? context.cachedConfig : null;
+        const framed = withFrameMeta(frame.data, frame, config);
+        const raw = framed.subarray(FRAME_META_HEADER_BYTES);
         const sent = deliverFrameToClient(
           context,
           client,
           frame.isKey,
           recovery,
-          (meta) =>
-            meta
-              ? withFrameMeta(frame.data, frame, config)
-              : withConfig(frame.data, config),
+          (meta) => (meta ? framed : raw),
         );
         if (!sent) break;
       }
@@ -373,7 +372,10 @@ export function createVideoPipeline(deps: {
 
     // Push path for real `FramedReader` sessions: parses packets directly inside
     // `sock.on("data")` with no per-frame Promise or microtask overhead.
-    const reader = context.scrcpy.videoReader;
+    const reader =
+      context.scrcpy.transport === "host-capture"
+        ? undefined
+        : context.scrcpy.videoReader;
     if (reader) {
       let finishPump!: () => void;
       const pump = new Promise<void>((resolve) => {

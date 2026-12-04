@@ -130,8 +130,9 @@ export async function readBodyLimited(
 ): Promise<Uint8Array> {
   assertMaxBytes(maxBytes);
 
+  let declaredLength: number | null = null;
   try {
-    parseContentLength(request, maxBytes);
+    declaredLength = parseContentLength(request, maxBytes);
   } catch (error) {
     await cancelUnlockedBody(request.body, error);
     throw error;
@@ -212,9 +213,10 @@ export async function readBodyLimited(
           singleChunk = chunk;
           received = nextReceived;
         } else {
+          const initialHint = declaredLength ?? 16 * 1024;
           const capacity = Math.min(
             maxBytes,
-            Math.max(nextReceived, Math.min(maxBytes, 16 * 1024)),
+            Math.max(nextReceived, Math.min(maxBytes, initialHint)),
           );
           body = new Uint8Array(capacity);
           body.set(singleChunk, 0);

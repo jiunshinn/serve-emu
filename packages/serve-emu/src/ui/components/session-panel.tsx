@@ -49,8 +49,27 @@ export function SessionPanel() {
         signal,
       }),
     onResult: (page) => {
-      setSession(page.session);
-      setEvents(page.events.slice(-RECENT_EVENT_LIMIT));
+      const nextEvents = page.events.slice(-RECENT_EVENT_LIMIT);
+      setSession((current) =>
+        current &&
+        current.recording === page.session.recording &&
+        current.replaying === page.session.replaying &&
+        current.eventCount === page.session.eventCount &&
+        current.retainedBytes === page.session.retainedBytes &&
+        current.droppedEvents === page.session.droppedEvents &&
+        current.newestEventId === page.session.newestEventId &&
+        current.replayStartedAt === page.session.replayStartedAt &&
+        current.replayCompletedAt === page.session.replayCompletedAt &&
+        current.lastError === page.session.lastError
+          ? current
+          : page.session,
+      );
+      setEvents((current) =>
+        current.length === nextEvents.length &&
+        current.every((item, index) => item.id === nextEvents[index]?.id)
+          ? current
+          : nextEvents,
+      );
       setStatus((current) => {
         if (current === "Session unavailable") return "Ready";
         if (current === "Replaying" && !page.session.replaying) {

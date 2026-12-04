@@ -66,6 +66,7 @@ export function screencapPng(serial: string, deps: AdbDeps = {}): Promise<Buffer
     ["exec-out", "screencap", "-p"],
     {
       operation: "screencap",
+      lane: "interactive",
       maxBuffer: 64 * 1024 * 1024,
       timeout: ADB_SCREENSHOT_TIMEOUT_MS,
     },
@@ -275,10 +276,11 @@ export async function setNetworkEnabled(
   deps: AdbDeps = {},
 ): Promise<NetworkStatus> {
   const action = enabled ? "enable" : "disable";
-  for (const service of ["wifi", "data"]) {
-    const args = ["svc", service, action];
-    await adbText(serial, ["shell", ...args], mutation(`svc ${service} ${action}`), deps);
-  }
+  await Promise.all(
+    (["wifi", "data"] as const).map((service) =>
+      adbText(serial, ["shell", "svc", service, action], mutation(`svc ${service} ${action}`), deps),
+    ),
+  );
   return getNetworkStatus(serial, deps);
 }
 

@@ -1161,14 +1161,28 @@ export class FramedReader {
       const headroom =
         !pending.isConfig && !pending.isKey ? pump.headroomBytes : 0;
       const consumed = this.consumePayload(pending.size, headroom);
-      pump.onPacket({
-        type: "frame",
-        data: consumed.data,
-        ...(consumed.frameBuffer ? { frameBuffer: consumed.frameBuffer } : {}),
-        pts: pending.pts,
-        isConfig: pending.isConfig,
-        isKey: pending.isKey,
-      });
+      try {
+        pump.onPacket({
+          type: "frame",
+          data: consumed.data,
+          ...(consumed.frameBuffer ? { frameBuffer: consumed.frameBuffer } : {}),
+          pts: pending.pts,
+          isConfig: pending.isConfig,
+          isKey: pending.isKey,
+        });
+      } catch (err) {
+        this.fail(
+          err instanceof ScrcpyStreamError
+            ? err
+            : new ScrcpyStreamError(
+                "protocol-parse",
+                `frame handler failed: ${err instanceof Error ? err.message : String(err)}`,
+                undefined,
+                { cause: err },
+              ),
+        );
+        return;
+      }
     }
 
     if (this.pump === pump && this.ended && !this.err) {

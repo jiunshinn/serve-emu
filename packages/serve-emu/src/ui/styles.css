@@ -58,7 +58,6 @@ main {
 .app-layout {
   min-height: 0;
   align-items: stretch;
-  transition: grid-template-columns 0.18s ease;
 }
 .app-layout.devices-open {
   grid-template-columns: 300px minmax(0, 1fr) 380px;
@@ -117,6 +116,7 @@ main {
   background: #000;
   border-radius: 24px;
   overflow: hidden;
+  contain: paint;
   box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
 }
 canvas {
@@ -222,6 +222,7 @@ input[type="checkbox"] {
   align-self: stretch;
   min-height: 0;
   overflow: auto;
+  contain: layout paint;
   border-left: 1px solid #1f1f24;
   padding-left: 20px;
   display: flex;
@@ -233,6 +234,7 @@ input[type="checkbox"] {
   border-radius: 10px;
   background: #141419;
   overflow: clip;
+  contain: layout paint;
 }
 .tool-section-heading {
   margin: 0;
@@ -329,6 +331,7 @@ input[type="checkbox"] {
   position: relative;
   height: 220px;
   overflow: hidden;
+  contain: layout paint;
   border: 1px solid #25252d;
   border-radius: 8px;
   background: #15151a;
@@ -789,6 +792,7 @@ input[type="checkbox"] {
   margin: 0;
   padding: 10px;
   overflow: auto;
+  contain: layout paint;
   border: 1px solid #25252d;
   border-radius: 8px;
   background: #070709;

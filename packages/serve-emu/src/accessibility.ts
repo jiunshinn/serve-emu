@@ -130,17 +130,27 @@ export function findAccessibilityNode(
   nodes: AccessibilityNode[],
   selector: AccessibilitySelector,
 ): AccessibilityNode {
-  const matches = nodes.filter((node) => matchesSelector(node, selector));
-  if (matches.length === 0) throw new Error("no accessibility node matched selector");
-  if (selector.index !== undefined) {
-    const node = matches[selector.index];
-    if (!node) throw new Error(`selector matched ${matches.length} nodes, index is out of range`);
-    return node;
+  const index = selector.index;
+  let count = 0;
+  let target: AccessibilityNode | undefined;
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i]!;
+    if (!matchesSelector(node, selector)) continue;
+    if (index !== undefined) {
+      if (count === index) return node;
+    } else if (count === 0) {
+      target = node;
+    }
+    count++;
   }
-  if (matches.length > 1) {
-    throw new Error(`selector matched ${matches.length} nodes; provide index to disambiguate`);
+  if (count === 0) throw new Error("no accessibility node matched selector");
+  if (index !== undefined) {
+    throw new Error(`selector matched ${count} nodes, index is out of range`);
   }
-  return matches[0]!;
+  if (count > 1) {
+    throw new Error(`selector matched ${count} nodes; provide index to disambiguate`);
+  }
+  return target!;
 }
 
 function decodeXml(value: string): string {
@@ -273,7 +283,7 @@ async function dumpXml(
         continue;
       }
       const result = await runAdb(serial, ["shell", "cat", path], {
-        maxBuffer: 16 * 1024 * 1024,
+        maxBuffer: 64 * 1024 * 1024,
         timeout: 8_000,
         signal,
         lane: "interactive",
@@ -344,7 +354,7 @@ export function parseAccessibilityXml(xml: string): AccessibilityNode[] {
       if (lastChar === 116) {
         const s = eq - 4;
         if (s > p && isXmlWhitespace(xml.charCodeAt(s - 1)) && xml.startsWith("text", s)) {
-          text = decodeXml(xml.slice(valStart, valEnd));
+          if (valEnd > valStart) text = decodeXml(xml.slice(valStart, valEnd));
         }
       } else if (lastChar === 115) {
         const s6 = eq - 6;
@@ -354,13 +364,13 @@ export function parseAccessibilityXml(xml: string): AccessibilityNode[] {
         } else {
           const s5 = eq - 5;
           if (s5 > p && isXmlWhitespace(xml.charCodeAt(s5 - 1)) && xml.startsWith("class", s5)) {
-            className = decodeXml(xml.slice(valStart, valEnd));
+            if (valEnd > valStart) className = decodeXml(xml.slice(valStart, valEnd));
           }
         }
       } else if (lastChar === 101) {
         const s7 = eq - 7;
         if (s7 > p && isXmlWhitespace(xml.charCodeAt(s7 - 1)) && xml.startsWith("package", s7)) {
-          packageName = decodeXml(xml.slice(valStart, valEnd));
+          if (valEnd > valStart) packageName = decodeXml(xml.slice(valStart, valEnd));
         } else {
           const s9 = eq - 9;
           if (s9 > p && isXmlWhitespace(xml.charCodeAt(s9 - 1)) && xml.startsWith("clickable", s9)) {
@@ -374,13 +384,13 @@ export function parseAccessibilityXml(xml: string): AccessibilityNode[] {
         } else {
           const s11 = eq - 11;
           if (s11 > p && isXmlWhitespace(xml.charCodeAt(s11 - 1)) && xml.startsWith("resource-id", s11)) {
-            resourceId = decodeXml(xml.slice(valStart, valEnd));
+            if (valEnd > valStart) resourceId = decodeXml(xml.slice(valStart, valEnd));
           }
         }
       } else if (lastChar === 99) {
         const s12 = eq - 12;
         if (s12 > p && isXmlWhitespace(xml.charCodeAt(s12 - 1)) && xml.startsWith("content-desc", s12)) {
-          contentDescription = decodeXml(xml.slice(valStart, valEnd));
+          if (valEnd > valStart) contentDescription = decodeXml(xml.slice(valStart, valEnd));
         }
       }
       p = valEnd + 1;

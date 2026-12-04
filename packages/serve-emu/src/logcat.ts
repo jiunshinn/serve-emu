@@ -101,6 +101,11 @@ function positiveInteger(value: number, name: string): number {
   return value;
 }
 
+const PID_CACHE_TTL_MS = 1_000;
+const MAX_PID_CACHE_ENTRIES = 32;
+const pidCache = new Map<string, { pids: Set<string>; at: number }>();
+const pidInFlight = new Map<string, Promise<Set<string>>>();
+
 // Short-lived, so it goes through the bounded executor (unlike the
 // long-running logcat stream). A failed lookup rejects, which keeps the
 // subscriber's previous PIDs.
@@ -109,9 +114,29 @@ async function resolvePackagePids(
   packageName: string,
   signal: AbortSignal,
 ): Promise<Set<string>> {
-  return new Set(
-    await packagePids(serial, packageName, { signal, lane: "background" }),
-  );
+  const key = `${serial}\u0000${packageName}`;
+  const now = Date.now();
+  const cached = pidCache.get(key);
+  if (cached && now - cached.at < PID_CACHE_TTL_MS) {
+    return new Set(cached.pids);
+  }
+  const existing = pidInFlight.get(key);
+  if (existing) return new Set(await existing);
+  const lookup = packagePids(serial, packageName, { signal, lane: "background" })
+    .then((pids) => {
+      const set = new Set(pids);
+      if (pidCache.size >= MAX_PID_CACHE_ENTRIES) {
+        const oldest = pidCache.keys().next().value;
+        if (oldest !== undefined) pidCache.delete(oldest);
+      }
+      pidCache.set(key, { pids: set, at: Date.now() });
+      return set;
+    })
+    .finally(() => {
+      if (pidInFlight.get(key) === lookup) pidInFlight.delete(key);
+    });
+  pidInFlight.set(key, lookup);
+  return new Set(await lookup);
 }
 
 function spawnLogcat(serial: string): LogcatChild {
@@ -524,10 +549,11 @@ export class LogcatHub {
       this.#lineBuffer += text;
     } else {
       const firstEnd = nl > 0 && text.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
-      const firstLine =
+      let firstLine =
         this.#lineBuffer.length > 0
           ? `${this.#lineBuffer}${text.slice(0, firstEnd)}`
           : text.slice(0, firstEnd);
+      if (firstLine.endsWith("\r")) firstLine = firstLine.slice(0, -1);
       this.#lineBuffer = "";
       this.#acceptSourceLine(firstLine);
       start = nl + 1;
@@ -542,7 +568,7 @@ export class LogcatHub {
       this.#lineBuffer = start < text.length ? text.slice(start) : "";
     }
     if (
-      this.#lineBuffer.length > 0 &&
+      this.#lineBuffer.length * 3 > this.#maxSourceLineBytes &&
       Buffer.byteLength(this.#lineBuffer, "utf8") >
         this.#maxSourceLineBytes
     ) {

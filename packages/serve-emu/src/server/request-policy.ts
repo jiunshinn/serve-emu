@@ -57,8 +57,7 @@ export function createHostAllowlist(
         hostname === "localhost" ||
         hostname.endsWith(".localhost") ||
         allowed.has(hostname));
-    if (cache.size >= MAX_HOST_CACHE_ENTRIES) cache.clear();
-    cache.set(hostHeader, verdict);
+    if (cache.size < MAX_HOST_CACHE_ENTRIES) cache.set(hostHeader, verdict);
     return verdict;
   };
 }

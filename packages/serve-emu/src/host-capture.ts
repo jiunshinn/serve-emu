@@ -41,7 +41,20 @@ export async function startHostCaptureSession(opts: StartOpts, deps: Dependencie
   const finish = (error: Error | null) => { if (terminal === undefined) terminal = error; wake?.(); };
   const enqueue = (packet: VideoPacket) => {
     if (closed || terminal !== undefined) return;
-    if (packets.length >= 64) throw new Error("Host capture packet queue overflow");
+    if (packets.length >= 64) {
+      // Coalesce under transient consumer stalls by dropping the oldest delta
+      // frame rather than terminating the capture session.
+      const dropIndex = packets.findIndex(
+        (queued) => queued.type === "frame" && !queued.isKey && !queued.isConfig,
+      );
+      if (dropIndex >= 0) {
+        packets.splice(dropIndex, 1);
+      } else if (packet.type === "frame" && !packet.isKey && !packet.isConfig) {
+        return;
+      } else {
+        throw new Error("Host capture packet queue overflow");
+      }
+    }
     packets.push(packet);
     wake?.();
   };
