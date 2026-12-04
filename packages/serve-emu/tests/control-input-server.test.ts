@@ -6,6 +6,7 @@ import {
 } from "../src/control-input-queue.ts";
 import {
   createHarness,
+  postJson as post,
   response,
   waitFor,
   type FakeWebSocket,
@@ -150,20 +151,6 @@ async function createInputHarness(options: {
     },
   );
   return { harness, writers, queues };
-}
-
-function post(
-  harness: Harness,
-  path: string,
-  body: unknown,
-): Promise<Response> {
-  return response(
-    harness.request(path, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }),
-  );
 }
 
 async function json(
@@ -323,6 +310,19 @@ describe("server control input integration", () => {
       );
       await new Promise((resolve) => setTimeout(resolve, 10));
       expect(ws.sent).toHaveLength(4);
+
+      // A closed queue rejects a reset-video instead of dispatching it later.
+      expect(queue.snapshot().closed).toBe(true);
+      harness.handlers.websocket.message(
+        ws,
+        JSON.stringify({ type: "reset-video" }),
+      );
+      await waitFor(() => ws.sent.length === 5, "reset rejection ACK missing");
+      expect(ws.sent[4]).toMatchObject({
+        ok: false,
+        status: "rejected",
+        code: "control-dispatch-failed",
+      });
     } finally {
       writer.release();
     }
@@ -362,45 +362,6 @@ describe("server control input integration", () => {
       ).toHaveLength(1);
     } finally {
       clock.releaseAll();
-    }
-  });
-
-  test("rejects a reset-video request during cooldown after the input queue fails", async () => {
-    const { harness, writers, queues } = await createInputHarness();
-    const writer = writers.get("device-a")!;
-    const queue = queues.get("device-a")!;
-    try {
-      const ws = await harness.openWebSocket();
-      await waitFor(
-        () => writer.packets.length === 1 && queue.snapshot().depth === 0,
-        "initial reset-video packet did not drain",
-      );
-
-      writer.failNextWrite();
-      harness.handlers.websocket.message(
-        ws,
-        JSON.stringify({ type: "key", keycode: 20, requestId: "failed-key" }),
-      );
-      await waitFor(() => ws.sent.length === 1, "failure ACK missing");
-      expect(ws.sent[0]).toMatchObject({
-        ok: false,
-        status: "failed",
-        code: "control-dispatch-failed",
-      });
-      expect(queue.snapshot().closed).toBe(true);
-
-      harness.handlers.websocket.message(
-        ws,
-        JSON.stringify({ type: "reset-video" }),
-      );
-      await waitFor(() => ws.sent.length === 2, "reset rejection ACK missing");
-      expect(ws.sent[1]).toMatchObject({
-        ok: false,
-        status: "rejected",
-        code: "control-dispatch-failed",
-      });
-    } finally {
-      writer.release();
     }
   });
 

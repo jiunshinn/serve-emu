@@ -88,9 +88,7 @@ export class ManualClock {
 
   /** Fires each active interval once. */
   fireActive(): void {
-    for (const timer of [...this.timers]) {
-      if (timer.kind === "interval" && timer.active) timer.callback();
-    }
+    for (const timer of [...this.timers]) if (timer.kind === "interval" && timer.active) timer.callback();
   }
 
   /** Fires the callbacks of intervals cleared since the last call (they should be inert). */

@@ -18,24 +18,20 @@ const benchmark = process.env.SERVE_EMU_FIXTURE_BENCHMARK === "1";
 const gop = loadGop(
   Buffer.from(await Bun.file(new URL("gop-red-green.h264", import.meta.url)).arrayBuffer()),
 );
-if (benchmark) {
-  // An Annex-B filler NAL makes the fixture exercise transport at roughly
-  // 8 Mbps and 30 fps while keeping its tiny, repeatable H.264 picture.
-  const filler = Buffer.alloc(32 * 1024, 0xff);
-  filler.set([0, 0, 0, 1, 12], 0);
-  filler[filler.length - 1] = 0x80;
-  gop.idr = Buffer.concat([gop.idr, filler]);
-  gop.deltas = gop.deltas.map((delta) => Buffer.concat([delta, filler]));
-}
+  if (benchmark) {
+    // An Annex-B filler NAL makes the fixture exercise transport at roughly
+    // 8 Mbps and 30 fps while keeping its tiny, repeatable H.264 picture.
+    const filler = Buffer.alloc(32 * 1024, 0xff);
+    filler.set([0, 0, 0, 1, 12], 0);
+    filler[filler.length - 1] = 0x80;
+    gop.idr = Buffer.concat([gop.idr, filler]);
+    gop.deltas = gop.deltas.map((delta) => Buffer.concat([delta, filler]));
+  }
 let encoderOptions: EncoderOptions = { ...DEFAULT_ENCODER_OPTIONS };
 const encoders = new Map<string, FakeEncoder>();
 let rejectInput = false;
-const packets: {
-  serial: string;
-  type: number;
-  action: number;
-  pointerId: string | null;
-}[] = [];
+type TestPacket = { serial: string; type: number; action: number; pointerId: string | null };
+const packets: TestPacket[] = [];
 const sessions = new Map<string, ControlInputQueue>();
 // The video stream is v4-framed bytes from FakeEncoder, read by the
 // production FramedReader/readFrame, as for a real scrcpy server.

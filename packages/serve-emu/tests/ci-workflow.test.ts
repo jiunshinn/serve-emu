@@ -34,14 +34,9 @@ describe("CI workflow", () => {
   });
 
   test("each check step still runs after an earlier one failed", () => {
-    for (const { step } of scriptSteps(workflow.jobs.check!)) {
-      expect(step.if).toBe(
-        "${{ !cancelled() && steps.install.outcome == 'success' }}",
-      );
-    }
-    expect(
-      workflow.jobs.check!.steps.some((step) => step.id === "install"),
-    ).toBe(true);
+    for (const { step } of scriptSteps(workflow.jobs.check!))
+      expect(step.if).toBe("${{ !cancelled() && steps.install.outcome == 'success' }}");
+    expect(workflow.jobs.check!.steps.some((step) => step.id === "install")).toBe(true);
   });
 
   test("no other job repeats a command of `check`", () => {
@@ -49,9 +44,7 @@ describe("CI workflow", () => {
       .filter(([name]) => name !== "check")
       .flatMap(([name, job]) =>
         scriptSteps(job)
-          .filter(({ script }) =>
-            [...checkScripts, "check", "test"].includes(script),
-          )
+          .filter(({ script }) => [...checkScripts, "check", "test"].includes(script))
           .map(({ script }) => `${name}: ${script}`),
       );
     expect(repeated).toEqual([]);

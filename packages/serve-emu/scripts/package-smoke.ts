@@ -1,34 +1,14 @@
 #!/usr/bin/env bun
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
-import {
-  mkdtemp,
-  mkdir,
-  readFile,
-  readdir,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { SCRCPY_SERVER_SHA256, SCRCPY_VERSION } from "./fetch-scrcpy.ts";
 
-interface CommandResult {
-  exitCode: number;
-  stdout: string;
-  stderr: string;
-}
-
-interface PackFile {
-  path: string;
-}
-
-interface PackReport {
-  filename: string;
-  files: PackFile[];
-}
+type CommandResult = { exitCode: number; stdout: string; stderr: string };
+type PackReport = { filename: string; files: { path: string }[] };
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "..");
 const npmExecutable = process.platform === "win32" ? "npm.cmd" : "npm";
@@ -59,8 +39,9 @@ const UI_SOURCE_PREFIX = "src/ui/";
  */
 function isAllowedPackageFile(path: string): boolean {
   if ((REQUIRED_PACKAGE_FILES as readonly string[]).includes(path)) return true;
-  if (path.startsWith("src/")) return !path.startsWith(UI_SOURCE_PREFIX);
-  return path.startsWith("dist/ui/") || path.startsWith("docs/");
+  return path.startsWith("src/")
+    ? !path.startsWith(UI_SOURCE_PREFIX)
+    : path.startsWith("dist/ui/") || path.startsWith("docs/");
 }
 
 function invariant(condition: unknown, message: string): asserts condition {
@@ -76,12 +57,7 @@ async function runCommand(
   cwd: string,
   environment: Record<string, string | undefined> = process.env,
 ): Promise<CommandResult> {
-  const child = Bun.spawn(command, {
-    cwd,
-    env: environment,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
+  const child = Bun.spawn(command, { cwd, env: environment, stdout: "pipe", stderr: "pipe" });
   const [exitCode, stdout, stderr] = await Promise.all([
     child.exited,
     new Response(child.stdout).text(),
@@ -90,19 +66,24 @@ async function runCommand(
   return { exitCode, stdout, stderr };
 }
 
-async function runSuccessfully(command: string[], cwd: string): Promise<CommandResult> {
+async function runSuccessfully(command: string[], cwd: string): Promise<string> {
   const result = await runCommand(command, cwd);
   invariant(
     result.exitCode === 0,
-    [
-      `Command failed (${result.exitCode}): ${displayCommand(command)}`,
-      result.stdout.trim(),
-      result.stderr.trim(),
-    ]
+    [`Command failed (${result.exitCode}): ${displayCommand(command)}`, result.stdout.trim(), result.stderr.trim()]
       .filter(Boolean)
       .join("\n"),
   );
-  return result;
+  return result.stdout;
+}
+
+/** Runs `npm pack` with `args`, validates the report, and returns its manifest. */
+async function pack(args: string[], directory: string, label: string): Promise<PackReport> {
+  const output = await runSuccessfully(
+    [npmExecutable, "pack", ...args, "--json", "--pack-destination", directory],
+    packageRoot,
+  );
+  return parsePackReport(output, label);
 }
 
 function parsePackReport(output: string, label: string): PackReport {
@@ -112,15 +93,13 @@ function parsePackReport(output: string, label: string): PackReport {
   } catch (error) {
     throw new Error(`${label} did not return valid JSON: ${String(error)}`);
   }
-
   invariant(Array.isArray(value) && value.length === 1, `${label} must describe exactly one package`);
-  const report = value[0] as Partial<PackReport>;
-  invariant(typeof report.filename === "string", `${label} is missing its tarball filename`);
+  const [report] = value as Partial<PackReport>[];
+  invariant(typeof report?.filename === "string", `${label} is missing its tarball filename`);
   invariant(Array.isArray(report.files), `${label} is missing its file manifest`);
   invariant(
     report.files.every(
-      (file): file is PackFile =>
-        typeof file === "object" && file !== null && typeof (file as Partial<PackFile>).path === "string",
+      (file) => typeof file === "object" && file !== null && typeof (file as { path?: unknown }).path === "string",
     ),
     `${label} contains an invalid file manifest entry`,
   );
@@ -129,20 +108,16 @@ function parsePackReport(output: string, label: string): PackReport {
 
 async function listFiles(directory: string): Promise<string[]> {
   const files: string[] = [];
-
-  async function visit(currentDirectory: string): Promise<void> {
-    const entries = await readdir(currentDirectory, { withFileTypes: true });
+  const visit = async (current: string): Promise<void> => {
+    const entries = await readdir(current, { withFileTypes: true });
     entries.sort((left, right) => left.name.localeCompare(right.name, "en"));
     for (const entry of entries) {
-      const absolutePath = join(currentDirectory, entry.name);
-      if (entry.isDirectory()) {
-        await visit(absolutePath);
-      } else if (entry.isFile()) {
+      const absolutePath = join(current, entry.name);
+      if (entry.isDirectory()) await visit(absolutePath);
+      else if (entry.isFile())
         files.push(relative(packageRoot, absolutePath).split(sep).join("/"));
-      }
     }
-  }
-
+  };
   await visit(directory);
   return files;
 }
@@ -166,15 +141,6 @@ function validateManifest(report: PackReport, requiredFiles: readonly string[], 
   );
 }
 
-function validateMatchingManifests(dryRun: PackReport, packed: PackReport): void {
-  const dryRunFiles = dryRun.files.map((file) => file.path).sort();
-  const packedFiles = packed.files.map((file) => file.path).sort();
-  invariant(
-    JSON.stringify(dryRunFiles) === JSON.stringify(packedFiles),
-    "npm pack --dry-run and the real tarball reported different file manifests",
-  );
-}
-
 async function expectImportFailure(specifier: string, consumerDirectory: string): Promise<void> {
   const result = await runCommand(
     [bunExecutable, "--eval", `await import(${JSON.stringify(specifier)})`],
@@ -185,42 +151,33 @@ async function expectImportFailure(specifier: string, consumerDirectory: string)
 
 async function main(): Promise<void> {
   const temporaryRoot = await mkdtemp(join(tmpdir(), "serve-emu-package-smoke-"));
-
   try {
-    const dryRunDirectory = join(temporaryRoot, "dry-run");
-    const packDirectory = join(temporaryRoot, "packed");
-    const consumerDirectory = join(temporaryRoot, "consumer");
-    await Promise.all([
-      mkdir(dryRunDirectory, { recursive: true }),
-      mkdir(packDirectory, { recursive: true }),
-      mkdir(consumerDirectory, { recursive: true }),
-    ]);
+    const [dryRunDirectory, packDirectory, consumerDirectory] = ["dry-run", "packed", "consumer"].map(
+      (name) => join(temporaryRoot, name),
+    );
+    await Promise.all(
+      [dryRunDirectory, packDirectory, consumerDirectory].map((directory) =>
+        mkdir(directory, { recursive: true }),
+      ),
+    );
 
     // The real pack runs `prepack` like `npm publish` does, so it also proves
     // that the scrcpy server is fetched and verified before packing.
-    const packResult = await runSuccessfully(
-      [npmExecutable, "pack", "--json", "--pack-destination", packDirectory],
-      packageRoot,
-    );
     const requiredFiles = await requiredPackageFiles();
-    const packReport = parsePackReport(packResult.stdout, "npm pack");
+    const packReport = await pack([], packDirectory, "npm pack");
     validateManifest(packReport, requiredFiles, "packed tarball manifest");
 
-    const dryRunResult = await runSuccessfully(
-      [
-        npmExecutable,
-        "pack",
-        "--dry-run",
-        "--ignore-scripts",
-        "--json",
-        "--pack-destination",
-        dryRunDirectory,
-      ],
-      packageRoot,
+    const dryRunReport = await pack(
+      ["--dry-run", "--ignore-scripts"],
+      dryRunDirectory,
+      "npm pack --dry-run",
     );
-    const dryRunReport = parsePackReport(dryRunResult.stdout, "npm pack --dry-run");
     validateManifest(dryRunReport, requiredFiles, "npm pack --dry-run manifest");
-    validateMatchingManifests(dryRunReport, packReport);
+    invariant(
+      JSON.stringify(dryRunReport.files.map((file) => file.path).sort()) ===
+        JSON.stringify(packReport.files.map((file) => file.path).sort()),
+      "npm pack --dry-run and the real tarball reported different file manifests",
+    );
 
     invariant(
       basename(packReport.filename) === packReport.filename,
@@ -232,15 +189,7 @@ async function main(): Promise<void> {
 
     await writeFile(
       join(consumerDirectory, "package.json"),
-      `${JSON.stringify(
-        {
-          name: "serve-emu-package-smoke-consumer",
-          private: true,
-          type: "module",
-        },
-        null,
-        2,
-      )}\n`,
+      `${JSON.stringify({ name: "serve-emu-package-smoke-consumer", private: true, type: "module" }, null, 2)}\n`,
       "utf8",
     );
     await runSuccessfully(
@@ -273,11 +222,10 @@ async function main(): Promise<void> {
       "Installed package does not contain the documented CLI-only export policy",
     );
 
-    const cliResult = await runCommand(
-      [bunExecutable, "run", "serve-emu", "--help"],
-      consumerDirectory,
-      { ...process.env, SERVE_EMU_UPDATE_CHECK: "0" },
-    );
+    const cliResult = await runCommand([bunExecutable, "run", "serve-emu", "--help"], consumerDirectory, {
+      ...process.env,
+      SERVE_EMU_UPDATE_CHECK: "0",
+    });
     invariant(
       cliResult.exitCode === 0 && cliResult.stdout.includes("Usage:") && cliResult.stdout.includes("serve-emu"),
       [
@@ -291,7 +239,6 @@ async function main(): Promise<void> {
 
     await expectImportFailure("serve-emu", consumerDirectory);
     await expectImportFailure("serve-emu/src/adb.ts", consumerDirectory);
-
     console.log(`Package smoke test passed: ${packReport.filename} (${packReport.files.length} files)`);
   } finally {
     await rm(temporaryRoot, { recursive: true, force: true, maxRetries: 3 });

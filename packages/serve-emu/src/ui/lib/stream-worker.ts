@@ -145,11 +145,7 @@ const postStats = (includeLifecycleSnapshot = true) => {
     recoveries: recoveryCount,
     clockUncertaintyMs: clockSync.estimate(epochNowMs())?.uncertaintyMs ?? null,
   };
-  renderedSinceTick = 0;
-  transitSumMs = 0;
-  transitCount = 0;
-  e2eSumMs = 0;
-  e2eCount = 0;
+  resetTickCounters();
   postDerivedStatus();
   if (includeLifecycleSnapshot) postLifecycle();
   postEvent({ type: "stats", generation, stats });
@@ -160,6 +156,14 @@ const cancelRender = () => {
     cancelFrame(renderHandle);
     renderHandle = 0;
   }
+};
+
+const resetTickCounters = () => {
+  renderedSinceTick = 0;
+  transitSumMs = 0;
+  transitCount = 0;
+  e2eSumMs = 0;
+  e2eCount = 0;
 };
 
 const closeDecoderInstance = () => {
@@ -182,11 +186,7 @@ const resetSessionResources = () => {
   lastDecoderRecoveryAt = Number.NEGATIVE_INFINITY;
   lastKeyframeRequestAt = Number.NEGATIVE_INFINITY;
   droppingUntilKeyframe = false;
-  renderedSinceTick = 0;
-  transitSumMs = 0;
-  transitCount = 0;
-  e2eSumMs = 0;
-  e2eCount = 0;
+  resetTickCounters();
   controlDropNotifiedGeneration = null;
 };
 
@@ -227,33 +227,36 @@ const applyLifecycle = (
   return true;
 };
 
+/** Sends one control message; a failed send never crashes the worker. */
+const sendControl = (message: object): boolean => {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  try {
+    ws.send(JSON.stringify(message));
+    return true;
+  } catch {
+    // The socket close callback owns reconnect.
+    return false;
+  }
+};
+
 const requestClockSync = () => {
   const now = epochNowMs();
-  if (!ws || ws.readyState !== WebSocket.OPEN || now - lastClockSyncAt < 5000)
-    return;
-  lastClockSyncAt = now;
+  if (now - lastClockSyncAt < 5000) return;
   pendingClockSync = now;
-  try {
-    ws.send(
-      JSON.stringify({ type: "clock-sync", clientTsMs: now, ack: false }),
-    );
-  } catch {
+  if (!sendControl({ type: "clock-sync", clientTsMs: now, ack: false })) {
     pendingClockSync = null;
+    return;
   }
+  lastClockSyncAt = now;
 };
 
 const requestKeyframe = (generation = lifecycle.generation) => {
   if (!isCurrentStreamGeneration(lifecycle, generation)) return;
   const now = performance.now();
-  if (!ws || ws.readyState !== WebSocket.OPEN) return;
   if (now - lastKeyframeRequestAt < KEYFRAME_REQUEST_COOLDOWN_MS) return;
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
   lastKeyframeRequestAt = now;
-  try {
-    ws.send(JSON.stringify({ type: "reset-video", ack: false }));
-  } catch {
-    // The socket close callback owns reconnect. A failed recovery request must
-    // not crash the worker or cause controls to be queued for another socket.
-  }
+  sendControl({ type: "reset-video", ack: false });
 };
 
 // Soft recovery: the pipeline fell behind but the decoder is still healthy.

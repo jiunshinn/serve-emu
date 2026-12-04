@@ -60,8 +60,7 @@ async function liveHarness() {
     listRunningAvds: async () => [
       { serial: "emulator-5558", avd: "Running_AVD", state: "device" },
     ],
-    listAvds: async () => ["Running_AVD", "Stopped_AVD"],
-    listWebcams: async () => [{ name: "webcam0", device: "Host camera" }],
+    listAvds: async () => ["Running_AVD", "Stopped_AVD"],    listWebcams: async () => [{ name: "webcam0", device: "Host camera" }],
     startEmulator: async (opts) => ({
       serial: opts.avd === "Selected_AVD" ? "emulator-5556" : "emulator-5560",
       proc: null,
@@ -99,17 +98,10 @@ async function liveHarness() {
     body?: unknown,
     query = "",
   ) {
-    const res = await response(
-      h.request(`${path}${query}`, {
-        method,
-        ...(body === undefined
-          ? {}
-          : {
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify(body),
-            }),
-      }),
-    );
+    const init = body === undefined
+      ? { method }
+      : { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
+    const res = await response(h.request(`${path}${query}`, init));
     const payload = (await res.json()) as unknown;
     expect({ path, method, status: res.status }).toEqual({
       path,
@@ -179,20 +171,10 @@ describe("shared API contracts against real server responses", () => {
       await call("/api/accessibility/tap", "POST", { selector: { text: "OK" } }),
     ).toMatchObject({ node: { text: "OK" } });
 
-    expect(
-      parseApiResponse(
-        "/api/apps/install",
-        "POST",
-        await uploadPayload("/api/apps/install"),
-      ),
-    ).toEqual({ ok: true, output: "Success" });
-    expect(
-      parseApiResponse(
-        "/api/files/import",
-        "POST",
-        await uploadPayload("/api/files/import"),
-      ),
-    ).toMatchObject({ kind: "image" });
+    expect(parseApiResponse("/api/apps/install", "POST", await uploadPayload("/api/apps/install")))
+      .toEqual({ ok: true, output: "Success" });
+    expect(parseApiResponse("/api/files/import", "POST", await uploadPayload("/api/files/import")))
+      .toMatchObject({ kind: "image" });
 
     expect(
       await call("/api/deep-link", "POST", {
@@ -205,28 +187,21 @@ describe("shared API contracts against real server responses", () => {
       await call("/api/avds/start", "POST", { avd: "Background_AVD", select: false, cameraBack: "emulated", cameraFront: "none" }),
     ).toEqual({ ok: true, serial: "emulator-5560", avd: "Background_AVD" });
     expect(await call("/api/webcams", "GET")).toEqual({ ok: true, webcams: [{ name: "webcam0", device: "Host camera" }] });
-    expect(
-      await call("/api/avds/stop", "POST", { serial: "emulator-5558" }),
-    ).toEqual({ ok: true, serial: "emulator-5558" });
+    expect(await call("/api/avds/stop", "POST", { serial: "emulator-5558" }))
+      .toEqual({ ok: true, serial: "emulator-5558" });
     expect(stopped).toEqual(["emulator-5558"]);
 
-    expect(
-      await call("/api/devices/select", "POST", { serial: "emulator-5556" }),
-    ).toMatchObject({ serial: "emulator-5556", generation: 1 });
+    expect(await call("/api/devices/select", "POST", { serial: "emulator-5556" }))
+      .toMatchObject({ serial: "emulator-5556", generation: 1 });
     expect(await call("/api/stream-quality", "GET")).toMatchObject({
-      serial: "emulator-5556",
-      quality: { maxSize: 1280, maxFps: 60 },
+      serial: "emulator-5556", quality: { maxSize: 1280, maxFps: 60 },
     });
-    expect(
-      await call("/api/stream-quality", "POST", { maxSize: 720, maxFps: 30 }),
-    ).toMatchObject({
-      serial: "emulator-5556",
-      generation: 2,
-      quality: { maxSize: 720, maxFps: 30 },
-    });
-    expect(
-      await call("/api/avds/start", "POST", { avd: "Selected_AVD" }),
-    ).toMatchObject({ serial: "emulator-5556", avd: "Selected_AVD" });
+    expect(await call("/api/stream-quality", "POST", { maxSize: 720, maxFps: 30 }))
+      .toMatchObject({
+        serial: "emulator-5556", generation: 2, quality: { maxSize: 720, maxFps: 30 },
+      });
+    expect(await call("/api/avds/start", "POST", { avd: "Selected_AVD" }))
+      .toMatchObject({ serial: "emulator-5556", avd: "Selected_AVD" });
 
     const health = await response(h.request("/health"));
     expect(health.status).toBe(200);
@@ -247,15 +222,11 @@ describe("shared API contracts against real server responses", () => {
       location: fix,
     });
     expect(await call("/api/route", "GET")).toMatchObject({ status: "idle" });
-    expect(
-      await call("/api/route", "POST", {
-        waypoints: [fix, { latitude: 37.57, longitude: 126.98 }],
-        speedKph: 30,
-      }),
-    ).toMatchObject({ route: { waypointCount: 2 } });
-    expect(
-      await call("/api/route/control", "POST", { action: "pause" }),
-    ).toMatchObject({ route: { status: "paused" } });
+    expect(await call("/api/route", "POST", {
+      waypoints: [fix, { latitude: 37.57, longitude: 126.98 }], speedKph: 30,
+    })).toMatchObject({ route: { waypointCount: 2 } });
+    expect(await call("/api/route/control", "POST", { action: "pause" }))
+      .toMatchObject({ route: { status: "paused" } });
     expect(await call("/api/route", "DELETE")).toMatchObject({
       route: { status: "idle" },
     });
@@ -269,9 +240,8 @@ describe("shared API contracts against real server responses", () => {
     expect(await call("/api/session/export", "GET")).toMatchObject({
       events: [{ kind: "location" }, { kind: "gesture" }],
     });
-    expect(
-      await call("/api/session/replay", "POST", { multiplier: 20 }),
-    ).toMatchObject({ session: { replaying: true, replayStatus: "running" } });
+    expect(await call("/api/session/replay", "POST", { multiplier: 20 }))
+      .toMatchObject({ session: { replaying: true, replayStatus: "running" } });
     expect(await call("/api/session/replay/stop", "POST")).toMatchObject({
       session: { replaying: false },
     });

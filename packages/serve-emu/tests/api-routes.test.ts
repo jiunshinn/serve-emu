@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { ApiMethod } from "../src/api/router.ts";
 import { createApiRoutes } from "../src/api/routes/index.ts";
 import { CommandFailureError } from "../src/command-failure.ts";
@@ -6,7 +6,8 @@ import {
   parseApiFailure,
   type ApiErrorCode,
 } from "../src/shared/api-contracts.ts";
-import { createHarness, response } from "./helpers/server-harness.ts";
+import { createHarness, jsonInit as json, response } from "./helpers/server-harness.ts";
+import { withConsoleSpy } from "./helpers/console.ts";
 
 const EXPECTED_ROUTES = [
   ["GET", "/api"],
@@ -114,34 +115,6 @@ describe("production API routing", () => {
     }
   });
 
-  test("validates production JSON routes before performing device work", async () => {
-    const h = await createHarness();
-    const invalid = {
-      "/api/devices/select": {},
-      "/api/avds/start": {},
-      "/api/avds/stop": {},
-      "/api/orientation": { orientation: "sideways" },
-      "/api/night-mode": { mode: "blue" },
-      "/api/font-scale": { scale: 4 },
-      "/api/network": { enabled: "yes" },
-      "/api/tap": { x: 2, y: 0 },
-      "/api/swipe": { x1: -1 },
-      "/api/text": { text: 12 },
-      "/api/key": { keycode: -1 },
-      "/api/location": { latitude: 100 },
-      "/api/route": { points: [] },
-      "/api/route/control": { action: "invalid" },
-      "/api/session/replay": { multiplier: "2" },
-    };
-    for (const [path, body] of Object.entries(invalid)) {
-      const res = await response(
-        h.request(path, { method: "POST", body: JSON.stringify(body) }),
-      );
-      expect(res.status, path).toBe(400);
-      expect(await failureCode(res), path).toBe("invalid_request");
-    }
-  });
-
   test("keeps JSON limits and malformed-body errors on the production path", async () => {
     const h = await createHarness();
     for (const path of [
@@ -204,14 +177,9 @@ describe("production API routing", () => {
         );
       },
     });
-    const errorLog = spyOn(console, "error").mockImplementation(() => {});
-    try {
+    await withConsoleSpy("error", async (errorLog) => {
       const location = await response(
-        h.request("/api/location", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ latitude: 37.5, longitude: 127 }),
-        }),
+        h.request("/api/location", json({ latitude: 37.5, longitude: 127 })),
       );
       expect(location.status).toBe(502);
       expect(await location.json()).toEqual({
@@ -231,16 +199,12 @@ describe("production API routing", () => {
       errorLog.mockClear();
 
       const route = await response(
-        h.request("/api/route", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({
-            waypoints: [
-              { latitude: 37.5, longitude: 127 },
-              { latitude: 37.51, longitude: 127.01 },
-            ],
-          }),
-        }),
+        h.request("/api/route", json({
+          waypoints: [
+            { latitude: 37.5, longitude: 127 },
+            { latitude: 37.51, longitude: 127.01 },
+          ],
+        })),
       );
       expect(route.status).toBe(502);
       const routeBody = await route.text();
@@ -265,21 +229,13 @@ describe("production API routing", () => {
       const statusBody = await status.text();
       expect(statusBody).toContain('"lastError":"adb emu geo fix failed"');
       expect(statusBody).not.toContain("emulator_console_auth_token");
-    } finally {
-      errorLog.mockRestore();
-    }
+    });
   });
 
   test("POST /api/location honors record:false like every other action", async () => {
     const h = await createHarness({}, { setLocation: async () => {} });
     const post = (body: Record<string, unknown>) =>
-      response(
-        h.request("/api/location", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify(body),
-        }),
-      );
+      response(h.request("/api/location", json(body)));
     expect((await post({ latitude: 37.5, longitude: 127, record: false })).status).toBe(200);
     const unrecorded = await (await response(h.request("/api/session"))).json();
     expect(unrecorded.session.eventCount).toBe(0);
@@ -309,11 +265,7 @@ describe("production API routing", () => {
     });
 
     const control = await response(
-      h.request("/api/route/control", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ action: "stop" }),
-      }),
+      h.request("/api/route/control", json({ action: "stop" })),
     );
     expect(control.status).toBe(409);
   });

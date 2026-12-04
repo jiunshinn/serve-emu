@@ -173,10 +173,6 @@ export function adbOperation(args: readonly string[]): string {
   return args[0] === "shell" ? `adb shell ${args[1]}` : `adb ${args[0]}`;
 }
 
-function execErrorCode(result: AdbOutcome): ExecError["code"] | null {
-  return result.error instanceof ExecError ? result.error.code : null;
-}
-
 /**
  * Why an adb command failed: it ran out of time, was cancelled, printed more
  * than its output limit, could not reach the device, or failed on a device it
@@ -184,7 +180,7 @@ function execErrorCode(result: AdbOutcome): ExecError["code"] | null {
  * decides whether the device was unavailable.
  */
 function adbFailureCode(result: AdbOutcome): CommandFailureCode {
-  const execCode = execErrorCode(result);
+  const execCode = result.error instanceof ExecError ? result.error.code : null;
   if (result.timedOut || execCode === "deadline-exceeded") return "adb-timeout";
   if (execCode === "aborted") return "adb-aborted";
   if (execCode === "output-limit") return "adb-output-limit";

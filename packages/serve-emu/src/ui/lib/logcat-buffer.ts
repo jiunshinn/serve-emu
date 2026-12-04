@@ -29,11 +29,6 @@ function utf8ByteLength(value: string): number {
   return bytes;
 }
 
-export type LogcatBufferOptions = {
-  maxLines?: number;
-  maxBytes?: number;
-};
-
 export type LogcatEntry = Readonly<{
   line: string;
   at: string;
@@ -75,25 +70,12 @@ export class LogcatRingBuffer {
   #dropped = 0;
   #cachedSnapshot: LogcatBufferSnapshot | null = null;
 
-  constructor();
-  constructor(maxLines: number, maxBytes?: number);
-  constructor(options: LogcatBufferOptions);
   constructor(
-    optionsOrMaxLines: LogcatBufferOptions | number = {},
-    positionalMaxBytes = DEFAULT_LOGCAT_MAX_BYTES,
+    maxLines = DEFAULT_LOGCAT_MAX_LINES,
+    maxBytes = DEFAULT_LOGCAT_MAX_BYTES,
   ) {
-    const options =
-      typeof optionsOrMaxLines === "number"
-        ? { maxLines: optionsOrMaxLines, maxBytes: positionalMaxBytes }
-        : optionsOrMaxLines;
-    this.maxLines = positiveInteger(
-      options.maxLines ?? DEFAULT_LOGCAT_MAX_LINES,
-      "maxLines",
-    );
-    this.maxBytes = positiveInteger(
-      options.maxBytes ?? DEFAULT_LOGCAT_MAX_BYTES,
-      "maxBytes",
-    );
+    this.maxLines = positiveInteger(maxLines, "maxLines");
+    this.maxBytes = positiveInteger(maxBytes, "maxBytes");
     this.#values = new Array(this.maxLines);
     this.#entryBytes = new Uint32Array(this.maxLines);
   }
@@ -242,18 +224,13 @@ export class LogcatBatchPublisher<Handle = number> {
     this.#requestPublish();
   }
 
-  flush(): void {
-    if (this.#disposed) return;
-    if (this.#scheduled !== null) {
-      this.#cancel(this.#scheduled);
-      this.#scheduled = null;
-    }
-    this.#publish(this.buffer.snapshot());
-  }
-
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
+    this.#cancelScheduled();
+  }
+
+  #cancelScheduled(): void {
     if (this.#scheduled !== null) {
       this.#cancel(this.#scheduled);
       this.#scheduled = null;

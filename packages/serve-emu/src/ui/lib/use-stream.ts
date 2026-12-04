@@ -22,7 +22,6 @@ import type { WsMessageOptions } from "../../shared/websocket-contracts";
 import type {
   StreamStats,
   StreamWorkerEvent,
-  WorkerCommand,
 } from "../../shared/worker-contracts";
 
 export type { DeviceSize, StreamStats };
@@ -30,8 +29,6 @@ export type { DeviceSize, StreamStats };
 export type StreamState = {
   controlError: string | null;
   status: string;
-  generation: number;
-  lastRenderedAt: number | null;
   fps: number;
   deviceSize: DeviceSize | null;
   stats: StreamStats | null;
@@ -44,16 +41,6 @@ export type Sender = (
   msg: Gesture & Pick<WsMessageOptions, "record">,
   ack?: boolean,
 ) => void;
-
-type ApiInfo = StreamHealth;
-
-function postCommand(
-  worker: Worker,
-  command: WorkerCommand<OffscreenCanvas>,
-  transfer: Transferable[] = [],
-): void {
-  worker.postMessage(command, transfer);
-}
 
 // A canvas can transfer control to an OffscreenCanvas only once, so the worker
 // that received it must be reused if the effect re-runs for the same element.
@@ -68,8 +55,6 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
   const [state, setState] = useState<StreamState>({
     status: "connecting…",
     controlError: null,
-    generation: 0,
-    lastRenderedAt: null,
     fps: 0,
     deviceSize: null,
     stats: null,
@@ -85,7 +70,7 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
     if (clientEpoch < 1) return;
     const worker = workerRef.current;
     if (!worker) return;
-    postCommand(worker, {
+    worker.postMessage({
       type: "send",
       clientEpoch,
       text: JSON.stringify({ ...msg, requestId: `${clientEpoch}:${++requestSequenceRef.current}`, ...(!ack ? { ack: false } : {}) }),
@@ -132,6 +117,13 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
     clientEpochByCanvas.set(canvas, clientEpoch);
     clientEpochRef.current = clientEpoch;
     workerRef.current = worker;
+
+    const displayStatus = () =>
+      serverTerminalStatus ??
+      workerFatalStatus ??
+      (currentLifecycle
+        ? deriveStreamDisplayStatus(currentLifecycle, Date.now())
+        : "connecting");
 
     const onMessage = (e: MessageEvent) => {
       if (cancelled) return;
@@ -193,27 +185,8 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
 
       setState((prev) => {
         let next: StreamState = isNewGeneration
-          ? {
-              ...prev,
-              status:
-                serverTerminalStatus ??
-                workerFatalStatus ??
-                (currentLifecycle
-                  ? deriveStreamDisplayStatus(currentLifecycle, Date.now())
-                  : "connecting"),
-              generation: currentGeneration,
-              lastRenderedAt,
-              fps: 0,
-              stats: null,
-            }
+          ? { ...prev, status: displayStatus(), fps: 0, stats: null }
           : prev;
-
-        if (
-          next.generation !== currentGeneration ||
-          next.lastRenderedAt !== lastRenderedAt
-        ) {
-          next = { ...next, generation: currentGeneration, lastRenderedAt };
-        }
 
         if (msg.type === "control-error") {
           next = { ...next, controlError: msg.error };
@@ -221,18 +194,13 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
           next = { ...next, controlError: "Connection unavailable. Input was not sent." };
         } else if (msg.type === "lifecycle" || msg.type === "rendered") {
           if (currentLifecycle) {
-            const status =
-              serverTerminalStatus ??
-              workerFatalStatus ??
-              deriveStreamDisplayStatus(currentLifecycle, Date.now());
+            const status = displayStatus();
             if (next.status !== status) next = { ...next, status };
           }
         } else if (msg.type === "status") {
           const workerStatus =
             msg.status === "streaming" && lastRenderedAt === null
-              ? currentLifecycle
-                ? deriveStreamDisplayStatus(currentLifecycle, Date.now())
-                : "connecting"
+              ? displayStatus()
               : msg.status;
           const status = serverTerminalStatus ?? workerFatalStatus ?? workerStatus;
           if (next.status !== status) next = { ...next, status };
@@ -256,8 +224,7 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
     // generation boundary synchronously with the command.
     if (isNewWorker) {
       const offscreen = canvas.transferControlToOffscreen();
-      postCommand(
-        worker,
+      worker.postMessage(
         { type: "init", clientEpoch, canvas: offscreen, url },
         [offscreen],
       );
@@ -265,23 +232,19 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
       setState((prev) => ({
         ...prev,
         status: "connecting",
-        lastRenderedAt: null,
         fps: 0,
         stats: null,
       }));
-      postCommand(worker, { type: "connect", clientEpoch });
+      worker.postMessage({ type: "connect", clientEpoch });
     }
 
     lifecycleTimer = setInterval(() => {
       if (cancelled || !currentLifecycle) return;
-      const status =
-        serverTerminalStatus ??
-        workerFatalStatus ??
-        deriveStreamDisplayStatus(currentLifecycle, Date.now());
+      const status = displayStatus();
       setState((prev) => (prev.status === status ? prev : { ...prev, status }));
     }, 1_000);
 
-    const applyServerStatus = (d: ApiInfo) => {
+    const applyServerStatus = (d: StreamHealth) => {
       const nextTerminalStatus =
         d.recovering
           ? "Reconnecting to device…"
@@ -358,7 +321,7 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
       healthPoll.stop();
       if (lifecycleTimer !== null) clearInterval(lifecycleTimer);
       worker.removeEventListener("message", onMessage);
-      postCommand(worker, { type: "stop", clientEpoch });
+      worker.postMessage({ type: "stop", clientEpoch });
       if (clientEpochRef.current === clientEpoch) clientEpochRef.current = 0;
       workerRef.current = null;
     };

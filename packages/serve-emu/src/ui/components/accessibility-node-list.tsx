@@ -12,6 +12,15 @@ export const ACCESSIBILITY_ROW_HEIGHT = 40;
 export const ACCESSIBILITY_VIEWPORT_HEIGHT = 220;
 export const ACCESSIBILITY_OVERSCAN = 3;
 
+function listGeometry(itemCount: number, scrollTop: number) {
+  return {
+    itemCount,
+    scrollTop,
+    rowHeight: ACCESSIBILITY_ROW_HEIGHT,
+    viewportHeight: ACCESSIBILITY_VIEWPORT_HEIGHT,
+  };
+}
+
 type Props = {
   nodes: readonly AccessibilityNode[];
   highlightedId: string | null;
@@ -49,18 +58,12 @@ export const AccessibilityNodeList = memo(function AccessibilityNodeList({
   const focusedIndexRef = useRef(0);
   const pendingFocusRef = useRef<number | null>(null);
   const range = getFixedVirtualRange({
-    itemCount: nodes.length,
-    scrollTop,
-    rowHeight: ACCESSIBILITY_ROW_HEIGHT,
-    viewportHeight: ACCESSIBILITY_VIEWPORT_HEIGHT,
+    ...listGeometry(nodes.length, scrollTop),
     overscan: ACCESSIBILITY_OVERSCAN,
   });
   const rovingIndex = getFixedRovingIndex({
+    ...listGeometry(nodes.length, scrollTop),
     preferredIndex: focusedIndex,
-    itemCount: nodes.length,
-    scrollTop,
-    rowHeight: ACCESSIBILITY_ROW_HEIGHT,
-    viewportHeight: ACCESSIBILITY_VIEWPORT_HEIGHT,
   });
 
   useEffect(
@@ -96,11 +99,8 @@ export const AccessibilityNodeList = memo(function AccessibilityNodeList({
       if (!listOwnsFocus) return;
 
       const nextFocusedIndex = getFixedRovingIndex({
+        ...listGeometry(nodes.length, nextScrollTop),
         preferredIndex: focusedIndexRef.current,
-        itemCount: nodes.length,
-        scrollTop: nextScrollTop,
-        rowHeight: ACCESSIBILITY_ROW_HEIGHT,
-        viewportHeight: ACCESSIBILITY_VIEWPORT_HEIGHT,
       });
       if (nextFocusedIndex < 0 || nextFocusedIndex === focusedIndexRef.current) return;
       focusedIndexRef.current = nextFocusedIndex;
@@ -120,11 +120,8 @@ export const AccessibilityNodeList = memo(function AccessibilityNodeList({
 
     event.preventDefault();
     const nextScrollTop = getFixedScrollTopForIndex({
+      ...listGeometry(nodes.length, scrollTop),
       index: nextFocusedIndex,
-      itemCount: nodes.length,
-      scrollTop,
-      rowHeight: ACCESSIBILITY_ROW_HEIGHT,
-      viewportHeight: ACCESSIBILITY_VIEWPORT_HEIGHT,
     });
     if (scrollFrameRef.current !== null) cancelAnimationFrame(scrollFrameRef.current);
     scrollFrameRef.current = null;

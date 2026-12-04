@@ -144,38 +144,31 @@ type ExecJob = {
 };
 
 function integer(
-  value: number,
+  value: number | undefined,
+  fallback: number,
   name: string,
   minimum: number,
   maximum = Number.MAX_SAFE_INTEGER,
 ): number {
-  if (
-    !Number.isSafeInteger(value) ||
-    value < minimum ||
-    value > maximum
-  ) {
+  const parsed = value ?? fallback;
+  if (!Number.isSafeInteger(parsed) || parsed < minimum || parsed > maximum) {
     throw new TypeError(
       `${name} must be an integer from ${minimum} through ${maximum}`,
     );
   }
-  return value;
+  return parsed;
+}
+
+function isSettled(job: ExecJob): boolean {
+  return job.state === "settled";
 }
 
 function normalizedOptions(
   options: ExecOpts,
   defaultMaxBuffer: number,
 ): NormalizedExecOpts {
-  const timeout = integer(
-    options.timeout ?? 0,
-    "timeout",
-    0,
-    MAX_EXEC_TIMEOUT_MS,
-  );
-  const maxBuffer = integer(
-    options.maxBuffer ?? defaultMaxBuffer,
-    "maxBuffer",
-    0,
-  );
+  const timeout = integer(options.timeout, 0, "timeout", 0, MAX_EXEC_TIMEOUT_MS);
+  const maxBuffer = integer(options.maxBuffer, defaultMaxBuffer, "maxBuffer", 0);
   const lane = options.lane ?? "default";
   if (
     lane !== "interactive" &&
@@ -193,10 +186,6 @@ function abortError(signal: AbortSignal): ExecError {
   });
 }
 
-function emptyOutput(encoding: ExecEncoding): ExecOutput {
-  return encoding === "buffer" ? Buffer.alloc(0) : "";
-}
-
 function emptyResult(
   encoding: ExecEncoding,
   error: Error,
@@ -205,15 +194,11 @@ function emptyResult(
   return {
     status: null,
     signal: null,
-    stdout: emptyOutput(encoding),
+    stdout: encoding === "buffer" ? Buffer.alloc(0) : "",
     stderr: "",
     timedOut,
     error,
   };
-}
-
-function isSettled(job: ExecJob): boolean {
-  return job.state === "settled";
 }
 
 /**
@@ -247,40 +232,29 @@ export class ProcessExecutor {
   #nextId = 1;
 
   constructor(options: ProcessExecutorOptions = {}) {
-    this.#maxActive = integer(
-      options.maxActive ?? DEFAULT_EXEC_MAX_ACTIVE,
-      "maxActive",
-      1,
-    );
-    this.#maxQueued = integer(
-      options.maxQueued ?? DEFAULT_EXEC_MAX_QUEUED,
-      "maxQueued",
-      0,
-    );
+    const maxActive = integer(options.maxActive, DEFAULT_EXEC_MAX_ACTIVE, "maxActive", 1);
+    this.#maxActive = maxActive;
+    const maxQueued = integer(options.maxQueued, DEFAULT_EXEC_MAX_QUEUED, "maxQueued", 0);
+    this.#maxQueued = maxQueued;
     this.#defaultMaxBuffer = integer(
-      options.defaultMaxBuffer ?? DEFAULT_EXEC_MAX_OUTPUT_BYTES,
+      options.defaultMaxBuffer,
+      DEFAULT_EXEC_MAX_OUTPUT_BYTES,
       "defaultMaxBuffer",
       0,
     );
     this.#interactiveActiveReserve = integer(
-      options.interactiveActiveReserve ??
-        Math.min(
-          DEFAULT_EXEC_INTERACTIVE_ACTIVE_RESERVE,
-          this.#maxActive - 1,
-        ),
+      options.interactiveActiveReserve,
+      Math.min(DEFAULT_EXEC_INTERACTIVE_ACTIVE_RESERVE, maxActive - 1),
       "interactiveActiveReserve",
       0,
-      this.#maxActive - 1,
+      maxActive - 1,
     );
     this.#interactiveQueueReserve = integer(
-      options.interactiveQueueReserve ??
-        Math.min(
-          DEFAULT_EXEC_INTERACTIVE_QUEUE_RESERVE,
-          Math.floor(this.#maxQueued / 4),
-        ),
+      options.interactiveQueueReserve,
+      Math.min(DEFAULT_EXEC_INTERACTIVE_QUEUE_RESERVE, Math.floor(maxQueued / 4)),
       "interactiveQueueReserve",
       0,
-      this.#maxQueued,
+      maxQueued,
     );
     this.#spawn =
       options.spawn ??
@@ -312,11 +286,9 @@ export class ProcessExecutor {
   }
 
   snapshot(): ExecSnapshot {
-    const lanes: ExecSnapshot["lanes"] = {
-      interactive: { active: 0, queued: 0 },
-      default: { active: 0, queued: 0 },
-      background: { active: 0, queued: 0 },
-    };
+    const lanes = Object.fromEntries(
+      Object.keys(LANE_PRIORITY).map((lane) => [lane, { active: 0, queued: 0 }]),
+    ) as ExecSnapshot["lanes"];
     for (const job of this.#active.values()) lanes[job.opts.lane].active++;
     for (const job of this.#queue) lanes[job.opts.lane].queued++;
     const now = this.#clock.now();
@@ -354,23 +326,20 @@ export class ProcessExecutor {
     this.#totals.submitted++;
 
     if (opts.signal?.aborted) {
-      this.#totals.settled++;
-      this.#totals.failed++;
-      this.#totals.aborted++;
-      return Promise.resolve(emptyResult(encoding, abortError(opts.signal)));
+      return this.#failEarly(encoding, abortError(opts.signal), "aborted");
     }
     if (
       !this.#canStartLane(opts.lane) &&
       !this.#queueHasCapacity(opts.lane)
     ) {
-      const error = new ExecError(
-        "queue-full",
-        `command queue has no capacity for ${opts.lane} work`,
+      return this.#failEarly(
+        encoding,
+        new ExecError(
+          "queue-full",
+          `command queue has no capacity for ${opts.lane} work`,
+        ),
+        "rejected",
       );
-      this.#totals.settled++;
-      this.#totals.failed++;
-      this.#totals.rejected++;
-      return Promise.resolve(emptyResult(encoding, error));
     }
 
     let resolve!: (result: ExecResult<ExecOutput>) => void;
@@ -398,7 +367,8 @@ export class ProcessExecutor {
     };
 
     if (opts.signal) {
-      const onAbort = () => this.#abort(job, abortError(opts.signal!));
+      const onAbort = () =>
+        this.#stop(job, abortError(opts.signal!), false);
       job.abortListener = onAbort;
       opts.signal.addEventListener("abort", onAbort, { once: true });
       if (opts.signal.aborted) onAbort();
@@ -407,7 +377,15 @@ export class ProcessExecutor {
 
     if (opts.timeout > 0) {
       const timer = this.#clock.setTimeout(
-        () => this.#expire(job),
+        () =>
+          this.#stop(
+            job,
+            new ExecError(
+              "deadline-exceeded",
+              `command deadline exceeded after ${opts.timeout}ms`,
+            ),
+            true,
+          ),
         opts.timeout,
       );
       if (isSettled(job)) this.#clock.clearTimeout(timer);
@@ -418,6 +396,17 @@ export class ProcessExecutor {
     if (this.#canStartLane(job.opts.lane)) this.#start(job);
     else this.#queue.push(job);
     return promise;
+  }
+
+  #failEarly(
+    encoding: ExecEncoding,
+    error: Error,
+    key: "aborted" | "rejected",
+  ): Promise<ExecResult<ExecOutput>> {
+    this.#totals.settled++;
+    this.#totals.failed++;
+    this.#totals[key]++;
+    return Promise.resolve(emptyResult(encoding, error));
   }
 
   #start(job: ExecJob): void {
@@ -481,36 +470,19 @@ export class ProcessExecutor {
     this.#kill(job);
   }
 
-  #abort(job: ExecJob, error: ExecError): void {
+  #stop(job: ExecJob, error: ExecError, timedOut: boolean): void {
     if (job.state === "settled") return;
+    const key = timedOut ? "timedOut" : "aborted";
     if (job.state === "queued") {
-      this.#totals.aborted++;
-      this.#finishQueued(job, error, false);
+      if (timedOut) job.timedOut = true;
+      this.#totals[key]++;
+      this.#finishQueued(job, error, timedOut);
       return;
     }
     if (!job.terminalError) {
+      if (timedOut) job.timedOut = true;
       job.terminalError = error;
-      this.#totals.aborted++;
-    }
-    this.#kill(job);
-  }
-
-  #expire(job: ExecJob): void {
-    if (job.state === "settled") return;
-    const error = new ExecError(
-      "deadline-exceeded",
-      `command deadline exceeded after ${job.opts.timeout}ms`,
-    );
-    if (job.state === "queued") {
-      job.timedOut = true;
-      this.#totals.timedOut++;
-      this.#finishQueued(job, error, true);
-      return;
-    }
-    if (!job.terminalError) {
-      job.timedOut = true;
-      job.terminalError = error;
-      this.#totals.timedOut++;
+      this.#totals[key]++;
     }
     this.#kill(job);
   }
@@ -531,11 +503,7 @@ export class ProcessExecutor {
     job.state = "settled";
     const index = this.#queue.indexOf(job);
     if (index >= 0) this.#queue.splice(index, 1);
-    this.#dispose(job);
-    this.#totals.settled++;
-    this.#totals.failed++;
-    job.resolve(emptyResult(job.encoding, error, timedOut));
-    this.#drain();
+    this.#settle(job, emptyResult(job.encoding, error, timedOut), false);
   }
 
   #finishActive(
@@ -546,7 +514,6 @@ export class ProcessExecutor {
     if (job.state !== "active") return;
     job.state = "settled";
     this.#active.delete(job.id);
-    this.#dispose(job);
 
     const stdoutBuffer = Buffer.concat(job.stdoutChunks);
     const result: ExecResult<ExecOutput> = {
@@ -560,10 +527,14 @@ export class ProcessExecutor {
       timedOut: job.timedOut,
       error: job.terminalError,
     };
-    const succeeded = status === 0 && !result.error;
+    this.#settle(job, result, status === 0 && !result.error);
+  }
+
+  /** Releases a settled job's resources, counts it, and starts the next one. */
+  #settle(job: ExecJob, result: ExecResult<ExecOutput>, succeeded: boolean): void {
+    this.#dispose(job);
     this.#totals.settled++;
-    if (succeeded) this.#totals.succeeded++;
-    else this.#totals.failed++;
+    this.#totals[succeeded ? "succeeded" : "failed"]++;
     job.resolve(result);
     this.#drain();
   }
@@ -581,31 +552,23 @@ export class ProcessExecutor {
 
   #canStartLane(lane: ExecLane): boolean {
     if (this.#active.size >= this.#maxActive) return false;
-    if (lane === "background") {
-      const activeInteractive = Array.from(this.#active.values()).reduce(
-        (count, job) => count + (job.opts.lane === "interactive" ? 1 : 0),
-        0,
-      );
-      const reserveNeeded = Math.max(
-        0,
-        this.#interactiveActiveReserve - activeInteractive,
-      );
-      if (this.#active.size >= this.#maxActive - reserveNeeded) return false;
+    if (lane !== "background") return true;
+    let interactive = 0;
+    for (const job of this.#active.values()) {
+      if (job.opts.lane === "interactive") interactive++;
     }
-    return true;
+    const reserve = Math.max(0, this.#interactiveActiveReserve - interactive);
+    return this.#active.size < this.#maxActive - reserve;
   }
 
   #queueHasCapacity(lane: ExecLane): boolean {
     if (this.#queue.length >= this.#maxQueued) return false;
     if (lane === "interactive") return true;
-    const nonInteractiveQueued = this.#queue.reduce(
-      (count, job) => count + (job.opts.lane === "interactive" ? 0 : 1),
-      0,
-    );
-    return (
-      nonInteractiveQueued <
-      this.#maxQueued - this.#interactiveQueueReserve
-    );
+    let nonInteractive = 0;
+    for (const job of this.#queue) {
+      if (job.opts.lane !== "interactive") nonInteractive++;
+    }
+    return nonInteractive < this.#maxQueued - this.#interactiveQueueReserve;
   }
 
   #drain(): void {

@@ -1,4 +1,4 @@
-import type { AvdCatalog, AvdProfile, AvdSystemImage } from "./avd-contracts";
+import type { AvdCatalog } from "./avd-contracts";
 import { FOLD_POSTURES, type FoldPosture, type FoldableState } from "./foldable-contracts";
 import { parseGesture, type Gesture } from "./control-contracts";
 
@@ -39,116 +39,13 @@ export type SessionStatus = "streaming" | "stopped" | "error";
 export type DeviceSize = { width: number; height: number };
 export type Device = { serial: string; state: string };
 
-export type GridDeviceKind = "physical" | "emulator" | "avd";
-export type GridDevice = {
-  id: string;
-  kind: GridDeviceKind;
-  serial: string | null;
-  avd: string | null;
-  name: string;
-  state: string;
-  current: boolean;
-  canSelect: boolean;
-  canStart: boolean;
-  canStop: boolean;
-};
-
-export type DeviceGridResponse = ApiSuccess<{
-  currentSerial: string;
-  sessionStatus: SessionStatus;
-  devices: GridDevice[];
-}>;
-
-export type DeviceListResponse = ApiSuccess<{
-  currentSerial: string;
-  devices: Array<Device & { current: boolean }>;
-}>;
-
-export type DeviceSelectionResponse = ApiSuccess<{
-  serial: string;
-  generation: number;
-  device: string;
-}>;
-
-/** scrcpy encoder settings for one device's stream. */
-export type StreamQuality = {
-  /** Longest screen edge in pixels; 0 keeps the native size. */
-  maxSize: number;
-  maxFps: number;
-  bitRate: number;
-};
-
-export type StreamQualityResponse = ApiSuccess<{
-  serial: string;
-  generation: number;
-  quality: StreamQuality;
-}>;
-
-export type AvdStartResponse = ApiSuccess<{
-  serial: string;
-  avd: string;
-  /** Present when the started AVD was also selected. */
-  generation?: number;
-  device?: string;
-}>;
-
-export type AvdStopResponse = ApiSuccess<{ serial: string }>;
-export type WebcamsResponse = ApiSuccess<{ webcams: { name: string; device: string }[] }>;
-export type CameraResponse = ApiSuccess<{ back: string | null; front: string | null }>;
-export type CameraImageResponse = ApiSuccess<{ camera: "back" | "front"; width: number; height: number; bytes: number; restartedApp?: string }>;
-
 export type OrientationMode = "auto" | "portrait" | "landscape";
-export type OrientationStatus = {
-  mode: "free" | "lock" | "unknown";
-  rotation: number | null;
-  orientation: OrientationMode | "unknown";
-  raw: string;
-};
-export type OrientationResponse = ApiSuccess<{ orientation: OrientationStatus }>;
-
 export type NightMode = "auto" | "dark" | "light";
-export type NightModeStatus = { mode: NightMode | "unknown"; raw: string };
-export type NightModeResponse = ApiSuccess<{ nightMode: NightModeStatus }>;
-
 export type FoldableResponse = ApiSuccess<{ foldable: FoldableState }>;
 export type AvdCatalogResponse = ApiSuccess<AvdCatalog>;
 export type AvdCreateResponse = ApiSuccess<{ avd: string }>;
 
-export type FontScaleStatus = { scale: number; raw: string };
-export type FontScaleResponse = ApiSuccess<{ fontScale: FontScaleStatus }>;
-
 export type NetworkRadioStatus = "enabled" | "disabled" | "unknown";
-export type NetworkStatus = {
-  enabled: boolean | null;
-  wifi: NetworkRadioStatus;
-  mobileData: NetworkRadioStatus;
-  raw: { wifi: string; mobileData: string };
-};
-export type NetworkResponse = ApiSuccess<{ network: NetworkStatus }>;
-
-export type ForegroundApp = {
-  packageName: string | null;
-  activity: string | null;
-  pid: number | null;
-  label: string | null;
-  versionName: string | null;
-  versionCode: string | null;
-  debuggable: boolean | null;
-};
-export type ForegroundResponse = ApiSuccess<{ app: ForegroundApp }>;
-
-export type AccessibilityBounds = { left: number; top: number; right: number; bottom: number };
-export type AccessibilityNode = {
-  id: string;
-  text: string;
-  contentDescription: string;
-  resourceId: string;
-  className: string;
-  packageName: string;
-  clickable: boolean;
-  enabled: boolean;
-  bounds: AccessibilityBounds;
-};
 export type AccessibilitySelector = {
   id?: string;
   text?: string;
@@ -163,29 +60,7 @@ export type AccessibilitySelector = {
   enabled?: boolean;
   index?: number;
 };
-export type AccessibilitySnapshot = ApiSuccess<{
-  capturedAt: string;
-  nodes: AccessibilityNode[];
-}>;
-export type AccessibilityTapResponse = ApiSuccess<{
-  node: AccessibilityNode;
-  capturedAt: string;
-}>;
-
-export type GeoFix = {
-  latitude: number;
-  longitude: number;
-  altitude?: number;
-  satellites?: number;
-  velocity?: number;
-};
 export type AppliedGeoFix = GeoFix & { appliedAt: string };
-export type LocationResponse = {
-  serial: string;
-  emulator: boolean;
-  location: AppliedGeoFix | null;
-};
-export type LocationUpdateResponse = ApiSuccess<{ location: AppliedGeoFix }>;
 
 export type RouteWaypoint = GeoFix;
 export type RoutePlaybackRequest = {
@@ -202,24 +77,6 @@ export type RoutePlaybackStatus =
   | "completed"
   | "error"
   | "closed";
-export type RoutePlaybackSnapshot = {
-  status: RoutePlaybackStatus;
-  waypointCount: number;
-  totalMeters: number;
-  progressMeters: number;
-  speedKph: number;
-  multiplier: number;
-  intervalMs: number;
-  loop: boolean;
-  startedAt: string | null;
-  updatedAt: string | null;
-  pausedAt: string | null;
-  completedAt: string | null;
-  lastError: string | null;
-  currentLocation: AppliedGeoFix | null;
-};
-export type RouteMutationResponse = ApiSuccess<{ route: RoutePlaybackSnapshot }>;
-
 export type GestureSessionEvent = {
   id: number;
   at: string;
@@ -248,66 +105,6 @@ export type SessionEvent =
   | GestureSessionEvent
   | LocationSessionEvent
   | PostureSessionEvent;
-export type SessionReplayStatus =
-  | "idle"
-  | "running"
-  | "completed"
-  | "cancelled"
-  | "error";
-/** Full recorder state, returned when replay starts or stops. */
-export type SessionSnapshot = {
-  events: SessionEvent[];
-  recording: boolean;
-  replaying: boolean;
-  replayStatus: SessionReplayStatus;
-  replayStartedAt: string | null;
-  replayCompletedAt: string | null;
-  replayCancelledAt: string | null;
-  lastError: string | null;
-};
-/** Bounded recorder state without events, used by /health and clear. */
-export type SessionSummary = {
-  eventCount: number;
-  retainedBytes: number;
-  limits: { maxEvents: number; maxBytes: number };
-  droppedEvents: number;
-  oldestEventId: number | null;
-  newestEventId: number | null;
-  oldestEventAt: string | null;
-  newestEventAt: string | null;
-  recording: boolean;
-  replaying: boolean;
-  replayStartedAt: string | null;
-  replayCompletedAt: string | null;
-  lastError: string | null;
-};
-/** `GET /api/session`: newest-first pages of retained events. */
-export type SessionPage = {
-  session: SessionSummary;
-  events: SessionEvent[];
-  nextBefore: number | null;
-  hasMore: boolean;
-};
-/** `GET /api/session/export`: every retained event, oldest first. */
-export type SessionExport = {
-  session: SessionSummary;
-  events: SessionEvent[];
-};
-export type SessionMutationResponse = ApiSuccess<{ session: SessionSnapshot }>;
-export type SessionClearResponse = ApiSuccess<{ session: SessionSummary }>;
-
-export type AppActionResponse = ApiSuccess<{ output: string }>;
-export type FileImportResponse = ApiSuccess<{
-  output: string;
-  path: string;
-  kind: "image" | "video" | "file";
-}>;
-
-export type ScreenshotBase64Response = ApiSuccess<{
-  mimeType: "image/png";
-  data: string;
-}>;
-
 export type LogcatLine = { line: string; at: string };
 export type LogcatEventMap = {
   ready: {
@@ -325,78 +122,6 @@ export type LogcatEventMap = {
   error: { error: string; at: string };
   /** `code`/`signal` when logcat exits; `reason` when the server ends the stream. */
   close: { code: number | null; signal: string | null } | { reason: string };
-};
-
-export type FrameStatsSummary = {
-  windowFrames: number;
-  intervalMs: { p50: number; p95: number; max: number } | null;
-  avgKeyFrameBytes: number | null;
-  avgDeltaFrameBytes: number | null;
-  keyFramesInWindow: number;
-};
-
-export type HealthClient = {
-  id: number;
-  frameMeta: boolean;
-  sentFrames: number;
-  droppedFrames: number;
-  backpressureEvents: number;
-  bufferedBytes: number;
-  awaitingKeyFrame: boolean;
-};
-
-export type DeviceContention = {
-  otherScrcpySessions: number;
-  checkedAt: string;
-};
-
-export type HealthResponse = {
-  stream: { capture: "host" | "scrcpy" };
-  hostCaptureFallbackReason?: string;
-  ok: boolean;
-  status: SessionStatus;
-  /** The selected device's scrcpy transport is being reopened. */
-  recovering?: boolean;
-  serial: string;
-  device: string;
-  codec: string;
-  size: DeviceSize;
-  clients: number;
-  frames: number;
-  sourceFps: number;
-  frameStats: FrameStatsSummary | null;
-  configPackets: number;
-  droppedFrames: number;
-  backpressureEvents: number;
-  videoResetRequests: number;
-  lastVideoResetAt: string | null;
-  lastVideoResetReason: string | null;
-  /** Accepted video resets by reason, since the session started. */
-  videoResetsByReason: Record<string, number>;
-  videoResetsLastMinute: number;
-  /** Other scrcpy sessions on the device; null until the first probe answers. */
-  contention: DeviceContention | null;
-  location: AppliedGeoFix | null;
-  route: RoutePlaybackSnapshot;
-  session: SessionSummary;
-  clientsDetail: HealthClient[];
-  startedAt: string;
-  stoppedAt: string | null;
-  lastFrameAt: string | null;
-  lastError: string | null;
-  lastErrorCode: string | null;
-  lastErrorMeta: Record<string, string | number> | null;
-  /** Changes whenever the active scrcpy device session changes. */
-  generation: number;
-};
-
-export type ApiInfoResponse = {
-  serial: string;
-  device: string;
-  codec: string;
-  size: DeviceSize;
-  status: SessionStatus;
-  clients: number;
 };
 
 export type EmptyResponse = ApiSuccess;
@@ -422,113 +147,90 @@ export type EndpointContract<Request, Response> = {
   response: Response;
 };
 
+/** Shorthand for one endpoint's request and success response. */
+type E<Request, Response> = EndpointContract<Request, Response>;
+
 /**
  * Compile-time source of truth for JSON API request and response bodies.
  * Errors are added by ApiResponse so endpoint success shapes stay readable.
  */
 export type ApiContractMap = {
-  "/api": { GET: EndpointContract<undefined, ApiInfoResponse> };
-  "/api/devices": { GET: EndpointContract<undefined, DeviceListResponse> };
-  "/api/device-grid": { GET: EndpointContract<undefined, DeviceGridResponse> };
-  "/api/devices/select": {
-    POST: EndpointContract<{ serial: string }, DeviceSelectionResponse>;
-  };
+  "/api": { GET: E<undefined, ApiInfoResponse> };
+  "/api/devices": { GET: E<undefined, DeviceListResponse> };
+  "/api/device-grid": { GET: E<undefined, DeviceGridResponse> };
+  "/api/devices/select": { POST: E<{ serial: string }, DeviceSelectionResponse> };
   "/api/avds/start": {
-    POST: EndpointContract<{ avd: string; select?: boolean; cameraBack?: string; cameraFront?: string }, AvdStartResponse>;
+    POST: E<{ avd: string; select?: boolean; cameraBack?: string; cameraFront?: string }, AvdStartResponse>;
   };
   "/api/stream-quality": {
-    GET: EndpointContract<undefined, StreamQualityResponse>;
-    POST: EndpointContract<Partial<StreamQuality>, StreamQualityResponse>;
+    GET: E<undefined, StreamQualityResponse>;
+    POST: E<Partial<StreamQuality>, StreamQualityResponse>;
   };
-  "/api/avds/stop": {
-    POST: EndpointContract<{ serial?: string; avd?: string }, AvdStopResponse>;
-  };
-  "/api/webcams": { GET: EndpointContract<undefined, WebcamsResponse> };
-  "/api/camera": { GET: EndpointContract<undefined, CameraResponse> };
-  "/api/camera/image": { PUT: EndpointContract<Blob, CameraImageResponse> };
-  "/api/avds/catalog": { GET: EndpointContract<undefined, AvdCatalogResponse> };
-  "/api/avds/create": {
-    POST: EndpointContract<
-      { name: string; profile: string; image: string },
-      AvdCreateResponse
-    >;
-  };
+  "/api/avds/stop": { POST: E<{ serial?: string; avd?: string }, AvdStopResponse> };
+  "/api/webcams": { GET: E<undefined, WebcamsResponse> };
+  "/api/camera": { GET: E<undefined, CameraResponse> };
+  "/api/camera/image": { PUT: E<Blob, CameraImageResponse> };
+  "/api/avds/catalog": { GET: E<undefined, AvdCatalogResponse> };
+  "/api/avds/create": { POST: E<{ name: string; profile: string; image: string }, AvdCreateResponse> };
   "/api/foldable": {
-    GET: EndpointContract<undefined, FoldableResponse>;
-    POST: EndpointContract<{ posture: FoldPosture; record?: boolean }, FoldableResponse>;
+    GET: E<undefined, FoldableResponse>;
+    POST: E<{ posture: FoldPosture; record?: boolean }, FoldableResponse>;
   };
   "/api/orientation": {
-    GET: EndpointContract<undefined, OrientationResponse>;
-    POST: EndpointContract<{ orientation: OrientationMode }, OrientationResponse>;
+    GET: E<undefined, OrientationResponse>;
+    POST: E<{ orientation: OrientationMode }, OrientationResponse>;
   };
   "/api/night-mode": {
-    GET: EndpointContract<undefined, NightModeResponse>;
-    POST: EndpointContract<{ mode: NightMode }, NightModeResponse>;
+    GET: E<undefined, NightModeResponse>;
+    POST: E<{ mode: NightMode }, NightModeResponse>;
   };
   "/api/font-scale": {
-    GET: EndpointContract<undefined, FontScaleResponse>;
-    POST: EndpointContract<{ scale: number }, FontScaleResponse>;
+    GET: E<undefined, FontScaleResponse>;
+    POST: E<{ scale: number }, FontScaleResponse>;
   };
   "/api/network": {
-    GET: EndpointContract<undefined, NetworkResponse>;
-    POST: EndpointContract<{ enabled: boolean }, NetworkResponse>;
+    GET: E<undefined, NetworkResponse>;
+    POST: E<{ enabled: boolean }, NetworkResponse>;
   };
-  "/api/logcat": { GET: EndpointContract<undefined, never> };
+  "/api/logcat": { GET: E<undefined, never> };
   "/api/screenshot": {
-    GET: EndpointContract<undefined, ScreenshotBase64Response | BinaryPngResponse>;
-    POST: EndpointContract<undefined, ScreenshotBase64Response | BinaryPngResponse>;
+    GET: E<undefined, ScreenshotBase64Response | BinaryPngResponse>;
+    POST: E<undefined, ScreenshotBase64Response | BinaryPngResponse>;
   };
-  "/api/foreground": { GET: EndpointContract<undefined, ForegroundResponse> };
-  "/api/accessibility": { GET: EndpointContract<undefined, AccessibilitySnapshot> };
+  "/api/foreground": { GET: E<undefined, ForegroundResponse> };
+  "/api/accessibility": { GET: E<undefined, AccessibilitySnapshot> };
   "/api/accessibility/tap": {
-    POST: EndpointContract<
-      { selector: AccessibilitySelector; record?: boolean },
-      AccessibilityTapResponse
-    >;
+    POST: E<{ selector: AccessibilitySelector; record?: boolean }, AccessibilityTapResponse>;
   };
-  "/api/tap": { POST: EndpointContract<TapRequest, EmptyResponse> };
-  "/api/swipe": { POST: EndpointContract<SwipeRequest, EmptyResponse> };
-  "/api/text": { POST: EndpointContract<TextRequest, EmptyResponse> };
-  "/api/key": { POST: EndpointContract<KeyRequest, EmptyResponse> };
+  "/api/tap": { POST: E<TapRequest, EmptyResponse> };
+  "/api/swipe": { POST: E<SwipeRequest, EmptyResponse> };
+  "/api/text": { POST: E<TextRequest, EmptyResponse> };
+  "/api/key": { POST: E<KeyRequest, EmptyResponse> };
   "/api/session": {
-    GET: EndpointContract<undefined, SessionPage>;
-    DELETE: EndpointContract<undefined, SessionClearResponse>;
+    GET: E<undefined, SessionPage>;
+    DELETE: E<undefined, SessionClearResponse>;
   };
-  "/api/session/export": { GET: EndpointContract<undefined, SessionExport> };
-  "/api/session/replay": {
-    POST: EndpointContract<{ multiplier?: number }, SessionMutationResponse>;
-  };
-  "/api/session/replay/stop": {
-    POST: EndpointContract<undefined, SessionMutationResponse>;
-  };
-  "/api/apps/install": { POST: EndpointContract<FormData, AppActionResponse> };
-  "/api/files/import": { POST: EndpointContract<FormData, FileImportResponse> };
-  "/api/apps/launch": {
-    POST: EndpointContract<{ packageName: string; activity?: string }, AppActionResponse>;
-  };
-  "/api/deep-link": {
-    POST: EndpointContract<{ url: string; packageName?: string }, AppActionResponse>;
-  };
-  "/api/apps/clear": {
-    POST: EndpointContract<{ packageName: string }, AppActionResponse>;
-  };
-  "/api/apps/force-stop": {
-    POST: EndpointContract<{ packageName: string }, AppActionResponse>;
-  };
-  "/api/apps/grant": {
-    POST: EndpointContract<{ packageName: string; permission: string }, AppActionResponse>;
-  };
+  "/api/session/export": { GET: E<undefined, SessionExport> };
+  "/api/session/replay": { POST: E<{ multiplier?: number }, SessionMutationResponse> };
+  "/api/session/replay/stop": { POST: E<undefined, SessionMutationResponse> };
+  "/api/apps/install": { POST: E<FormData, AppActionResponse> };
+  "/api/files/import": { POST: E<FormData, FileImportResponse> };
+  "/api/apps/launch": { POST: E<{ packageName: string; activity?: string }, AppActionResponse> };
+  "/api/deep-link": { POST: E<{ url: string; packageName?: string }, AppActionResponse> };
+  "/api/apps/clear": { POST: E<{ packageName: string }, AppActionResponse> };
+  "/api/apps/force-stop": { POST: E<{ packageName: string }, AppActionResponse> };
+  "/api/apps/grant": { POST: E<{ packageName: string; permission: string }, AppActionResponse> };
   "/api/location": {
-    GET: EndpointContract<undefined, LocationResponse>;
-    POST: EndpointContract<LocationRequest, LocationUpdateResponse>;
+    GET: E<undefined, LocationResponse>;
+    POST: E<LocationRequest, LocationUpdateResponse>;
   };
   "/api/route": {
-    GET: EndpointContract<undefined, RoutePlaybackSnapshot>;
-    POST: EndpointContract<RoutePlaybackRequest, RouteMutationResponse>;
-    DELETE: EndpointContract<undefined, RouteMutationResponse>;
+    GET: E<undefined, RoutePlaybackSnapshot>;
+    POST: E<RoutePlaybackRequest, RouteMutationResponse>;
+    DELETE: E<undefined, RouteMutationResponse>;
   };
   "/api/route/control": {
-    POST: EndpointContract<{ action: "pause" | "resume" | "stop" }, RouteMutationResponse>;
+    POST: E<{ action: "pause" | "resume" | "stop" }, RouteMutationResponse>;
   };
 };
 
@@ -587,6 +289,10 @@ function nullableBoolean(value: unknown, name: string): boolean | null {
   return value === null ? null : boolean(value, name);
 }
 
+function nullableNumber(value: unknown, name: string): number | null {
+  return value === null ? null : number(value, name);
+}
+
 function oneOf<const Values extends readonly string[]>(
   value: unknown,
   values: Values,
@@ -595,6 +301,114 @@ function oneOf<const Values extends readonly string[]>(
   return typeof value === "string" && values.includes(value)
     ? (value as Values[number])
     : fail(`${name} is invalid`);
+}
+
+function generation(value: unknown, name: string): number {
+  const parsed = number(value, name);
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    fail(`${name} must be a non-negative safe integer`);
+  }
+  return parsed;
+}
+
+/** A field parser: parses `value`, blaming `name` in its rejection. */
+type Parser<T> = (value: unknown, name: string) => T;
+
+declare const optionalField: unique symbol;
+type OptionalField<T> = { readonly [optionalField]: T };
+type FieldValue<Field> = Field extends Parser<infer Value>
+  ? Value extends OptionalField<infer Inner>
+    ? Inner
+    : Value
+  : never;
+type IsOptional<Field> = Field extends Parser<infer Value>
+  ? [Extract<Value, OptionalField<unknown>>] extends [never]
+    ? false
+    : true
+  : false;
+type OptionalKeys<Spec> = {
+  [Key in keyof Spec]-?: IsOptional<Spec[Key]> extends true ? Key : never;
+}[keyof Spec];
+type InferSchema<Spec> = {
+  [Key in Exclude<keyof Spec, OptionalKeys<Spec>>]: FieldValue<Spec[Key]>;
+} & {
+  [Key in OptionalKeys<Spec>]?: FieldValue<Exclude<Spec[Key], undefined>>;
+};
+type Schema = Record<string, Parser<unknown>>;
+
+/** Parses an optional field; the key is omitted from the result when absent. */
+function opt<T>(parse: Parser<T>): Parser<OptionalField<T> | undefined> {
+  return (value, name) =>
+    value === undefined
+      ? undefined
+      : (parse(value, name) as unknown as OptionalField<T>);
+}
+
+/** Parses `null` as `null`, otherwise delegates; the key is always present. */
+function nullable<T>(parse: Parser<T>): Parser<T | null> {
+  return (value, name) => (value === null ? null : parse(value, name));
+}
+
+function array<T>(parse: Parser<T>): Parser<T[]> {
+  return (value, name) => {
+    if (!Array.isArray(value)) fail(`${name} must be an array`);
+    return value.map((entry, index) => parse(entry, `${name}[${index}]`));
+  };
+}
+
+/** Parses a value under a fixed name; the hand-written baseline parsers each had their own root. */
+function named<T>(parse: Parser<T>, name: string): (value: unknown) => T {
+  return (value) => parse(value, name);
+}
+
+/** Parses an array whose entries are named `entry[i]`; `message` overrides the array error. */
+function entries<T>(entry: string, parse: Parser<T>, message?: string): Parser<T[]> {
+  return (value, name) => {
+    if (!Array.isArray(value)) fail(message ?? `${name} must be an array`);
+    return value.map((item, index) => parse(item, `${entry}[${index}]`));
+  };
+}
+
+function enumOf<const Values extends readonly string[]>(
+  values: Values,
+): Parser<Values[number]> {
+  return (value, name) => oneOf(value, values, name);
+}
+
+/** Builds an object field by field, omitting fields whose parser returned undefined. */
+function obj<const Spec extends Schema>(
+  spec: Spec,
+  pre?: (item: Record<string, unknown>, name: string) => void,
+): Parser<InferSchema<Spec>> {
+  return (value, name) => {
+    const item = record(value, name);
+    pre?.(item, name);
+    const result: Record<string, unknown> = {};
+    for (const key of Object.keys(spec)) {
+      const parsed = spec[key]!(item[key], `${name}.${key}`);
+      if (parsed !== undefined) result[key] = parsed;
+    }
+    return result as unknown as InferSchema<Spec>;
+  };
+}
+
+/** Parses a `{ ok: true, ... }` success envelope plus its fields. */
+function okObj<const Spec extends Schema>(
+  name: string,
+  spec: Spec,
+  pre?: (root: Record<string, unknown>) => void,
+): (value: unknown) => ApiSuccess<InferSchema<Spec>> {
+  return (value) => {
+    const root = record(value, name);
+    if (root.ok !== true) fail(`${name}.ok must be true`);
+    pre?.(root);
+    const result: Record<string, unknown> = { ok: true };
+    for (const key of Object.keys(spec)) {
+      const parsed = spec[key]!(root[key], `${name}.${key}`);
+      if (parsed !== undefined) result[key] = parsed;
+    }
+    return result as unknown as ApiSuccess<InferSchema<Spec>>;
+  };
 }
 
 /** Parse the stable failure envelope; throws when a server violates the contract. */
@@ -622,6 +436,8 @@ export function isApiFailure(value: unknown): value is ApiFailure {
   }
 }
 
+const sessionStatus = enumOf(["streaming", "stopped", "error"]);
+
 function parseDeviceSize(value: unknown, name = "size"): DeviceSize {
   const item = record(value, name);
   const width = number(item.width, `${name}.width`);
@@ -630,362 +446,236 @@ function parseDeviceSize(value: unknown, name = "size"): DeviceSize {
   return { width, height };
 }
 
-export function parseApiInfoResponse(value: unknown): ApiInfoResponse {
-  const root = record(value, "API info response");
-  return {
-    serial: string(root.serial, "API info response.serial"),
-    device: string(root.device, "API info response.device"),
-    codec: string(root.codec, "API info response.codec"),
-    size: parseDeviceSize(root.size, "API info response.size"),
-    status: oneOf(
-      root.status,
-      ["streaming", "stopped", "error"] as const,
-      "API info response.status",
-    ),
-    clients: number(root.clients, "API info response.clients"),
-  };
-}
+const apiInfoSchema = obj({
+  serial: string,
+  device: string,
+  codec: string,
+  size: parseDeviceSize,
+  status: sessionStatus,
+  clients: number,
+});
+export type ApiInfoResponse = ReturnType<typeof apiInfoSchema>;
 
-export function parseDeviceListResponse(value: unknown): DeviceListResponse {
-  const root = record(value, "device list response");
-  if (root.ok !== true) fail("device list response.ok must be true");
-  if (!Array.isArray(root.devices)) fail("device list response.devices must be an array");
-  return {
-    ok: true,
-    currentSerial: string(root.currentSerial, "device list response.currentSerial"),
-    devices: root.devices.map((value, index) => {
-      const item = record(value, `devices[${index}]`);
-      return {
-        serial: string(item.serial, `devices[${index}].serial`),
-        state: string(item.state, `devices[${index}].state`),
-        current: boolean(item.current, `devices[${index}].current`),
-      };
-    }),
-  };
-}
+const gridDeviceSchema = obj({
+  id: string,
+  kind: enumOf(["physical", "emulator", "avd"]),
+  serial: nullableString,
+  avd: nullableString,
+  name: string,
+  state: string,
+  current: boolean,
+  canSelect: boolean,
+  canStart: boolean,
+  canStop: boolean,
+});
+export type GridDevice = ReturnType<typeof gridDeviceSchema>;
 
-function generation(value: unknown, name: string): number {
-  const parsed = number(value, name);
-  if (!Number.isSafeInteger(parsed) || parsed < 0) {
-    fail(`${name} must be a non-negative safe integer`);
-  }
-  return parsed;
-}
+const deviceGridSchema = okObj("device grid response", {
+  devices: entries("devices", gridDeviceSchema),
+  currentSerial: string,
+  sessionStatus,
+});
+export type DeviceGridResponse = ReturnType<typeof deviceGridSchema>;
 
-function parseOkDeviceResponse(value: unknown, kind: "selection" | "avd-start"): DeviceSelectionResponse | AvdStartResponse {
-  const root = record(value, `${kind} response`);
-  if (root.ok !== true) fail(`${kind} response.ok must be true`);
-  const serial = string(root.serial, `${kind} response.serial`);
-  if (kind === "selection") {
-    return {
-      ok: true,
-      serial,
-      generation: generation(root.generation, "selection response.generation"),
-      device: string(root.device, "selection response.device"),
-    };
+const deviceListSchema = okObj("device list response", {
+  devices: entries("devices", obj({ serial: string, state: string, current: boolean })),
+  currentSerial: string,
+});
+export type DeviceListResponse = ReturnType<typeof deviceListSchema>;
+
+const deviceSelectionSchema = okObj("selection response", {
+  serial: string,
+  generation,
+  device: string,
+});
+export type DeviceSelectionResponse = ReturnType<typeof deviceSelectionSchema>;
+
+const qualitySchema = obj({ maxSize: number, maxFps: number, bitRate: number });
+export type StreamQuality = ReturnType<typeof qualitySchema>;
+
+const streamQualitySchema = okObj("stream quality response", {
+  serial: string,
+  generation,
+  quality: qualitySchema,
+});
+export type StreamQualityResponse = ReturnType<typeof streamQualitySchema>;
+
+const avdStartSchema = okObj("avd-start response", {
+  serial: string,
+  avd: string,
+  generation: opt(generation),
+  device: opt(string),
+});
+export type AvdStartResponse = ReturnType<typeof avdStartSchema>;
+
+const avdStopSchema = okObj("AVD stop response", { serial: string });
+export type AvdStopResponse = ReturnType<typeof avdStopSchema>;
+
+const webcamSchema = obj({ name: string, device: string });
+
+const webcamsSchema = okObj("webcams response", {
+  webcams: (value) => {
+    if (!Array.isArray(value)) fail("webcams must be an array");
+    return value.map((webcam) => webcamSchema(webcam, "webcam"));
+  },
+});
+export type WebcamsResponse = ReturnType<typeof webcamsSchema>;
+
+/** A camera mode, or `null`; a path- or GPU-bearing value is rejected. */
+const cameraMode: Parser<string | null> = (value, name) => {
+  const result = nullableString(value, name);
+  if (
+    result !== null &&
+    !/^(uploaded|emulated|none|environment|virtualscene|webcam\d+|imagefile|videofile|image360)$/.test(result)
+  ) {
+    fail(`${name} must be a camera mode without a file path`);
   }
-  const result: AvdStartResponse = {
-    ok: true,
-    serial,
-    avd: string(root.avd, "avd-start response.avd"),
-  };
-  if (root.generation !== undefined) {
-    result.generation = generation(root.generation, "avd-start response.generation");
-  }
-  if (root.device !== undefined) result.device = string(root.device, "avd-start response.device");
   return result;
-}
+};
 
-export function parseDeviceSelectionResponse(value: unknown): DeviceSelectionResponse {
-  return parseOkDeviceResponse(value, "selection") as DeviceSelectionResponse;
-}
+const cameraSchema = okObj("camera response", {
+  back: named(cameraMode, "camera.back"),
+  front: named(cameraMode, "camera.front"),
+});
+export type CameraResponse = ReturnType<typeof cameraSchema>;
 
-function parseStreamQualityResponse(value: unknown): StreamQualityResponse {
-  const root = record(value, "stream quality response");
-  if (root.ok !== true) fail("stream quality response.ok must be true");
-  const quality = record(root.quality, "stream quality response.quality");
-  return {
-    ok: true,
-    serial: string(root.serial, "stream quality response.serial"),
-    generation: generation(root.generation, "stream quality response.generation"),
-    quality: {
-      maxSize: number(quality.maxSize, "stream quality response.quality.maxSize"),
-      maxFps: number(quality.maxFps, "stream quality response.quality.maxFps"),
-      bitRate: number(quality.bitRate, "stream quality response.quality.bitRate"),
-    },
-  };
-}
-
-export function parseAvdStartResponse(value: unknown): AvdStartResponse {
-  return parseOkDeviceResponse(value, "avd-start") as AvdStartResponse;
-}
-
-function parseWebcamsResponse(value: unknown): WebcamsResponse {
-  const root = record(value, "webcams response");
-  if (root.ok !== true) fail("webcams response.ok must be true");
-  if (!Array.isArray(root.webcams)) fail("webcams must be an array");
-  return { ok: true, webcams: root.webcams.map((value: unknown) => {
-    const webcam = record(value, "webcam");
-    return { name: string(webcam.name, "webcam.name"), device: string(webcam.device, "webcam.device") };
-  }) };
-}
-
-function parseCameraResponse(value: unknown): CameraResponse {
-  const root = record(value, "camera response");
-  if (root.ok !== true) fail("camera response.ok must be true");
-  const mode = (value: unknown, name: string) => {
-    const result = nullableString(value, name);
-    if (result !== null && !/^(uploaded|emulated|none|environment|virtualscene|webcam\d+|imagefile|videofile|image360)$/.test(result)) fail(`${name} must be a camera mode without a file path`);
-    return result;
-  };
-  return { ok: true, back: mode(root.back, "camera.back"), front: mode(root.front, "camera.front") };
-}
-
-function parseCameraImageResponse(value: unknown): CameraImageResponse {
-  const root = record(value, "camera image response");
-  if (root.ok !== true) fail("camera image response.ok must be true");
-  if (root.camera !== "back" && root.camera !== "front") fail("camera must be back or front");
-  const positive = (value: unknown, name: string, max: number) => {
+function positive(max: number): Parser<number> {
+  return (value, name) => {
     const result = number(value, name);
-    if (!Number.isInteger(result) || result < 1 || result > max) fail(`${name} is out of range`);
+    if (!Number.isInteger(result) || result < 1 || result > max) {
+      fail(`${name} is out of range`);
+    }
     return result;
   };
-  return { ok: true, camera: root.camera, width: positive(root.width, "width", 4096), height: positive(root.height, "height", 4096), bytes: positive(root.bytes, "bytes", 8 * 1024 * 1024), ...(root.restartedApp !== undefined ? { restartedApp: string(root.restartedApp, "restartedApp") } : {}) };
 }
 
-export function parseAvdStopResponse(value: unknown): AvdStopResponse {
-  const root = record(value, "AVD stop response");
-  if (root.ok !== true) fail("AVD stop response.ok must be true");
-  return { ok: true, serial: string(root.serial, "AVD stop response.serial") };
-}
+const backOrFront: Parser<"back" | "front"> = (value) => {
+  if (value !== "back" && value !== "front") fail("camera must be back or front");
+  return value;
+};
 
-export function parseDeviceGridResponse(value: unknown): DeviceGridResponse {
-  const root = record(value, "device grid response");
-  if (root.ok !== true) fail("device grid response.ok must be true");
-  const devices = Array.isArray(root.devices)
-    ? root.devices.map((value, index): GridDevice => {
-        const item = record(value, `devices[${index}]`);
-        return {
-          id: string(item.id, `devices[${index}].id`),
-          kind: oneOf(item.kind, ["physical", "emulator", "avd"] as const, `devices[${index}].kind`),
-          serial: nullableString(item.serial, `devices[${index}].serial`),
-          avd: nullableString(item.avd, `devices[${index}].avd`),
-          name: string(item.name, `devices[${index}].name`),
-          state: string(item.state, `devices[${index}].state`),
-          current: boolean(item.current, `devices[${index}].current`),
-          canSelect: boolean(item.canSelect, `devices[${index}].canSelect`),
-          canStart: boolean(item.canStart, `devices[${index}].canStart`),
-          canStop: boolean(item.canStop, `devices[${index}].canStop`),
-        };
-      })
-    : fail("device grid response.devices must be an array");
-  return {
-    ok: true,
-    currentSerial: string(root.currentSerial, "device grid response.currentSerial"),
-    sessionStatus: oneOf(
-      root.sessionStatus,
-      ["streaming", "stopped", "error"] as const,
-      "device grid response.sessionStatus",
-    ),
-    devices,
-  };
-}
+const cameraImageSchema = okObj("camera image response", {
+  camera: backOrFront,
+  width: named(positive(4096), "width"),
+  height: named(positive(4096), "height"),
+  bytes: named(positive(8 * 1024 * 1024), "bytes"),
+  restartedApp: opt(string),
+});
+export type CameraImageResponse = ReturnType<typeof cameraImageSchema>;
 
-function parseOrientationStatus(value: unknown): OrientationStatus {
-  const item = record(value, "orientation");
-  const rotation = item.rotation === null ? null : number(item.rotation, "orientation.rotation");
-  return {
-    mode: oneOf(item.mode, ["free", "lock", "unknown"] as const, "orientation.mode"),
-    rotation,
-    orientation: oneOf(
-      item.orientation,
-      ["auto", "portrait", "landscape", "unknown"] as const,
-      "orientation.orientation",
-    ),
-    raw: string(item.raw, "orientation.raw"),
-  };
-}
+const orientationStatusSchema = obj(
+  {
+    mode: enumOf(["free", "lock", "unknown"]),
+    rotation: nullableNumber,
+    orientation: enumOf(["auto", "portrait", "landscape", "unknown"]),
+    raw: string,
+  },
+  (item, name) => {
+    nullableNumber(item.rotation, `${name}.rotation`);
+  },
+);
+export type OrientationStatus = ReturnType<typeof orientationStatusSchema>;
 
-export function parseOrientationResponse(value: unknown): OrientationResponse {
-  const root = record(value, "orientation response");
-  if (root.ok !== true) fail("orientation response.ok must be true");
-  return { ok: true, orientation: parseOrientationStatus(root.orientation) };
-}
+const orientationSchema = okObj("orientation response", {
+  orientation: named(orientationStatusSchema, "orientation"),
+});
+export type OrientationResponse = ReturnType<typeof orientationSchema>;
 
-export function parseNightModeResponse(value: unknown): NightModeResponse {
-  const root = record(value, "night mode response");
-  if (root.ok !== true) fail("night mode response.ok must be true");
-  const status = record(root.nightMode, "nightMode");
-  return {
-    ok: true,
-    nightMode: {
-      mode: oneOf(status.mode, ["auto", "dark", "light", "unknown"] as const, "nightMode.mode"),
-      raw: string(status.raw, "nightMode.raw"),
-    },
-  };
-}
+const nightModeStatusSchema = obj({
+  mode: enumOf(["auto", "dark", "light", "unknown"]),
+  raw: string,
+});
+export type NightModeStatus = ReturnType<typeof nightModeStatusSchema>;
 
-function parseFoldableResponse(value: unknown): FoldableResponse {
-  const root = record(value, "foldable response");
-  if (root.ok !== true) fail("foldable response.ok must be true");
-  const item = record(root.foldable, "foldable");
-  return {
-    ok: true,
-    foldable: {
-      supported: boolean(item.supported, "foldable.supported"),
-      posture: oneOf(item.posture, [...FOLD_POSTURES, "unknown"] as const, "foldable.posture"),
-      ...(item.reason === undefined ? {} : { reason: string(item.reason, "foldable.reason") }),
-      ...(item.displayChanged === undefined
-        ? {}
-        : { displayChanged: boolean(item.displayChanged, "foldable.displayChanged") }),
-    },
-  };
-}
+const nightModeSchema = okObj("night mode response", {
+  nightMode: named(nightModeStatusSchema, "nightMode"),
+});
+export type NightModeResponse = ReturnType<typeof nightModeSchema>;
 
-function parseAvdProfile(value: unknown, index: number): AvdProfile {
-  const item = record(value, `profiles[${index}]`);
-  return {
-    id: string(item.id, `profiles[${index}].id`),
-    name: string(item.name, `profiles[${index}].name`),
-    manufacturer: string(item.manufacturer, `profiles[${index}].manufacturer`),
-    foldable: boolean(item.foldable, `profiles[${index}].foldable`),
-  };
-}
+const fontScaleStatusSchema = obj({ scale: number, raw: string });
+export type FontScaleStatus = ReturnType<typeof fontScaleStatusSchema>;
 
-function parseAvdSystemImage(value: unknown, index: number): AvdSystemImage {
-  const item = record(value, `images[${index}]`);
-  return {
-    id: string(item.id, `images[${index}].id`),
-    name: string(item.name, `images[${index}].name`),
-    abi: string(item.abi, `images[${index}].abi`),
-  };
-}
+const fontScaleSchema = okObj("font scale response", {
+  fontScale: named(fontScaleStatusSchema, "fontScale"),
+});
+export type FontScaleResponse = ReturnType<typeof fontScaleSchema>;
 
-function parseAvdCatalogResponse(value: unknown): AvdCatalogResponse {
-  const root = record(value, "avd catalog response");
-  if (root.ok !== true) fail("avd catalog response.ok must be true");
-  if (!Array.isArray(root.profiles)) fail("profiles must be an array");
-  if (!Array.isArray(root.images)) fail("images must be an array");
-  return {
-    ok: true,
-    profiles: root.profiles.map(parseAvdProfile),
-    images: root.images.map(parseAvdSystemImage),
-  };
-}
+const networkStatusSchema = obj(
+  {
+    enabled: nullableBoolean,
+    wifi: enumOf(["enabled", "disabled", "unknown"]),
+    mobileData: enumOf(["enabled", "disabled", "unknown"]),
+    raw: obj({ wifi: string, mobileData: string }),
+  },
+  (item, name) => {
+    record(item.raw, `${name}.raw`);
+  },
+);
+export type NetworkStatus = ReturnType<typeof networkStatusSchema>;
 
-function parseAvdCreateResponse(value: unknown): AvdCreateResponse {
-  const root = record(value, "avd create response");
-  if (root.ok !== true) fail("avd create response.ok must be true");
-  return { ok: true, avd: string(root.avd, "avd") };
-}
+const networkSchema = okObj("network response", {
+  network: named(networkStatusSchema, "network"),
+});
+export type NetworkResponse = ReturnType<typeof networkSchema>;
 
-export function parseFontScaleResponse(value: unknown): FontScaleResponse {
-  const root = record(value, "font scale response");
-  if (root.ok !== true) fail("font scale response.ok must be true");
-  const status = record(root.fontScale, "fontScale");
-  return {
-    ok: true,
-    fontScale: {
-      scale: number(status.scale, "fontScale.scale"),
-      raw: string(status.raw, "fontScale.raw"),
-    },
-  };
-}
+const foregroundAppSchema = obj({
+  packageName: nullableString,
+  activity: nullableString,
+  pid: nullableNumber,
+  label: nullableString,
+  versionName: nullableString,
+  versionCode: nullableString,
+  debuggable: nullableBoolean,
+});
+export type ForegroundApp = ReturnType<typeof foregroundAppSchema>;
 
-export function parseNetworkResponse(value: unknown): NetworkResponse {
-  const root = record(value, "network response");
-  if (root.ok !== true) fail("network response.ok must be true");
-  const status = record(root.network, "network");
-  const raw = record(status.raw, "network.raw");
-  return {
-    ok: true,
-    network: {
-      enabled: nullableBoolean(status.enabled, "network.enabled"),
-      wifi: oneOf(status.wifi, ["enabled", "disabled", "unknown"] as const, "network.wifi"),
-      mobileData: oneOf(
-        status.mobileData,
-        ["enabled", "disabled", "unknown"] as const,
-        "network.mobileData",
-      ),
-      raw: {
-        wifi: string(raw.wifi, "network.raw.wifi"),
-        mobileData: string(raw.mobileData, "network.raw.mobileData"),
-      },
-    },
-  };
-}
+const foregroundSchema = okObj("foreground response", {
+  app: named(foregroundAppSchema, "foreground app"),
+});
+export type ForegroundResponse = ReturnType<typeof foregroundSchema>;
 
-function parseForegroundApp(value: unknown): ForegroundApp {
-  const item = record(value, "foreground app");
-  return {
-    packageName: nullableString(item.packageName, "foreground app.packageName"),
-    activity: nullableString(item.activity, "foreground app.activity"),
-    pid: item.pid === null ? null : number(item.pid, "foreground app.pid"),
-    label: nullableString(item.label, "foreground app.label"),
-    versionName: nullableString(item.versionName, "foreground app.versionName"),
-    versionCode: nullableString(item.versionCode, "foreground app.versionCode"),
-    debuggable: nullableBoolean(item.debuggable, "foreground app.debuggable"),
-  };
-}
+const accessibilityNodeSchema = obj(
+  {
+    id: string,
+    text: string,
+    contentDescription: string,
+    resourceId: string,
+    className: string,
+    packageName: string,
+    clickable: boolean,
+    enabled: boolean,
+    bounds: obj({ left: number, top: number, right: number, bottom: number }),
+  },
+  (item, name) => {
+    record(item.bounds, `${name}.bounds`);
+  },
+);
+export type AccessibilityNode = ReturnType<typeof accessibilityNodeSchema>;
+export type AccessibilityBounds = AccessibilityNode["bounds"];
 
-export function parseForegroundResponse(value: unknown): ForegroundResponse {
-  const root = record(value, "foreground response");
-  if (root.ok !== true) fail("foreground response.ok must be true");
-  return { ok: true, app: parseForegroundApp(root.app) };
-}
+const accessibilitySnapshotSchema = okObj("accessibility snapshot", {
+  nodes: entries("nodes", accessibilityNodeSchema),
+  capturedAt: string,
+});
+export type AccessibilitySnapshot = ReturnType<typeof accessibilitySnapshotSchema>;
 
-function parseAccessibilityNode(value: unknown, name = "accessibility node"): AccessibilityNode {
-  const item = record(value, name);
-  const bounds = record(item.bounds, `${name}.bounds`);
-  return {
-    id: string(item.id, `${name}.id`),
-    text: string(item.text, `${name}.text`),
-    contentDescription: string(item.contentDescription, `${name}.contentDescription`),
-    resourceId: string(item.resourceId, `${name}.resourceId`),
-    className: string(item.className, `${name}.className`),
-    packageName: string(item.packageName, `${name}.packageName`),
-    clickable: boolean(item.clickable, `${name}.clickable`),
-    enabled: boolean(item.enabled, `${name}.enabled`),
-    bounds: {
-      left: number(bounds.left, `${name}.bounds.left`),
-      top: number(bounds.top, `${name}.bounds.top`),
-      right: number(bounds.right, `${name}.bounds.right`),
-      bottom: number(bounds.bottom, `${name}.bounds.bottom`),
-    },
-  };
-}
+const accessibilityTapSchema = okObj("accessibility tap response", {
+  node: named(accessibilityNodeSchema, "accessibility node"),
+  capturedAt: string,
+});
+export type AccessibilityTapResponse = ReturnType<typeof accessibilityTapSchema>;
 
-export function parseAccessibilitySnapshot(value: unknown): AccessibilitySnapshot {
-  const root = record(value, "accessibility snapshot");
-  if (root.ok !== true) fail("accessibility snapshot.ok must be true");
-  if (!Array.isArray(root.nodes)) fail("accessibility snapshot.nodes must be an array");
-  return {
-    ok: true,
-    capturedAt: string(root.capturedAt, "accessibility snapshot.capturedAt"),
-    nodes: root.nodes.map((node, index) => parseAccessibilityNode(node, `nodes[${index}]`)),
-  };
-}
-
-export function parseAccessibilityTapResponse(value: unknown): AccessibilityTapResponse {
-  const root = record(value, "accessibility tap response");
-  if (root.ok !== true) fail("accessibility tap response.ok must be true");
-  return {
-    ok: true,
-    node: parseAccessibilityNode(root.node),
-    capturedAt: string(root.capturedAt, "accessibility tap response.capturedAt"),
-  };
-}
+const geoFixSchema = obj({
+  latitude: number,
+  longitude: number,
+  altitude: opt(number),
+  satellites: opt(number),
+  velocity: opt(number),
+});
+export type GeoFix = ReturnType<typeof geoFixSchema>;
 
 function parseGeoFix(value: unknown, name = "location"): GeoFix {
-  const item = record(value, name);
-  const result: GeoFix = {
-    latitude: number(item.latitude, `${name}.latitude`),
-    longitude: number(item.longitude, `${name}.longitude`),
-  };
-  if (item.altitude !== undefined) result.altitude = number(item.altitude, `${name}.altitude`);
-  if (item.satellites !== undefined) result.satellites = number(item.satellites, `${name}.satellites`);
-  if (item.velocity !== undefined) result.velocity = number(item.velocity, `${name}.velocity`);
-  return result;
+  return geoFixSchema(value, name);
 }
 
 function parseAppliedGeoFix(value: unknown, name = "location"): AppliedGeoFix {
@@ -993,199 +683,139 @@ function parseAppliedGeoFix(value: unknown, name = "location"): AppliedGeoFix {
   return { ...parseGeoFix(item, name), appliedAt: string(item.appliedAt, `${name}.appliedAt`) };
 }
 
-export function parseLocationResponse(value: unknown): LocationResponse {
-  const root = record(value, "location response");
-  return {
-    serial: string(root.serial, "location response.serial"),
-    emulator: boolean(root.emulator, "location response.emulator"),
-    location: root.location === null ? null : parseAppliedGeoFix(root.location),
-  };
-}
+const locationSchema = obj({
+  serial: string,
+  emulator: boolean,
+  location: nullable(named(parseAppliedGeoFix, "location")),
+});
+export type LocationResponse = ReturnType<typeof locationSchema>;
 
-export function parseLocationUpdateResponse(value: unknown): LocationUpdateResponse {
-  const root = record(value, "location update response");
-  if (root.ok !== true) fail("location update response.ok must be true");
-  return { ok: true, location: parseAppliedGeoFix(root.location) };
-}
+const locationUpdateSchema = okObj("location update response", {
+  location: named(parseAppliedGeoFix, "location"),
+});
+export type LocationUpdateResponse = ReturnType<typeof locationUpdateSchema>;
 
-export function parseRoutePlaybackSnapshot(value: unknown): RoutePlaybackSnapshot {
-  const root = record(value, "route snapshot");
-  return {
-    status: oneOf(
-      root.status,
-      ["idle", "running", "paused", "completed", "error", "closed"] as const,
-      "route snapshot.status",
-    ),
-    waypointCount: number(root.waypointCount, "route snapshot.waypointCount"),
-    totalMeters: number(root.totalMeters, "route snapshot.totalMeters"),
-    progressMeters: number(root.progressMeters, "route snapshot.progressMeters"),
-    speedKph: number(root.speedKph, "route snapshot.speedKph"),
-    multiplier: number(root.multiplier, "route snapshot.multiplier"),
-    intervalMs: number(root.intervalMs, "route snapshot.intervalMs"),
-    loop: boolean(root.loop, "route snapshot.loop"),
-    startedAt: nullableString(root.startedAt, "route snapshot.startedAt"),
-    updatedAt: nullableString(root.updatedAt, "route snapshot.updatedAt"),
-    pausedAt: nullableString(root.pausedAt, "route snapshot.pausedAt"),
-    completedAt: nullableString(root.completedAt, "route snapshot.completedAt"),
-    lastError: nullableString(root.lastError, "route snapshot.lastError"),
-    currentLocation:
-      root.currentLocation === null
-        ? null
-        : parseAppliedGeoFix(root.currentLocation, "route snapshot.currentLocation"),
-  };
-}
+const routeSnapshotSchema = obj({
+  status: enumOf(["idle", "running", "paused", "completed", "error", "closed"]),
+  waypointCount: number,
+  totalMeters: number,
+  progressMeters: number,
+  speedKph: number,
+  multiplier: number,
+  intervalMs: number,
+  loop: boolean,
+  startedAt: nullableString,
+  updatedAt: nullableString,
+  pausedAt: nullableString,
+  completedAt: nullableString,
+  lastError: nullableString,
+  currentLocation: nullable(parseAppliedGeoFix),
+});
+export type RoutePlaybackSnapshot = ReturnType<typeof routeSnapshotSchema>;
 
-export function parseRouteMutationResponse(value: unknown): RouteMutationResponse {
-  const root = record(value, "route mutation response");
-  if (root.ok !== true) fail("route mutation response.ok must be true");
-  return { ok: true, route: parseRoutePlaybackSnapshot(root.route) };
-}
+const routeMutationSchema = okObj("route mutation response", {
+  route: named(routeSnapshotSchema, "route snapshot"),
+});
+export type RouteMutationResponse = ReturnType<typeof routeMutationSchema>;
 
-function parseSessionEvent(value: unknown, index: number): SessionEvent {
-  const item = record(value, `session.events[${index}]`);
+function parseSessionEvent(value: unknown, name: string): SessionEvent {
+  const item = record(value, name);
   const base = {
-    id: number(item.id, `session.events[${index}].id`),
-    at: string(item.at, `session.events[${index}].at`),
-    delayMs: number(item.delayMs, `session.events[${index}].delayMs`),
-    source: string(item.source, `session.events[${index}].source`),
+    id: number(item.id, `${name}.id`),
+    at: string(item.at, `${name}.at`),
+    delayMs: number(item.delayMs, `${name}.delayMs`),
+    source: string(item.source, `${name}.source`),
   };
   if (item.kind === "gesture") {
-    const gesture = parseGesture(item.gesture);
-    return { ...base, kind: "gesture", gesture };
+    return { ...base, kind: "gesture", gesture: parseGesture(item.gesture) };
   }
   if (item.kind === "location") {
-    return {
-      ...base,
-      kind: "location",
-      location: parseGeoFix(item.location, `session.events[${index}].location`),
-    };
+    return { ...base, kind: "location", location: parseGeoFix(item.location, `${name}.location`) };
   }
   if (item.kind === "posture") {
-    return {
-      ...base,
-      kind: "posture",
-      posture: oneOf(item.posture, FOLD_POSTURES, `session.events[${index}].posture`),
-    };
+    return { ...base, kind: "posture", posture: oneOf(item.posture, FOLD_POSTURES, `${name}.posture`) };
   }
-  return fail(`session.events[${index}].kind is invalid`);
+  return fail(`${name}.kind is invalid`);
 }
 
-function parseSessionEvents(value: unknown, name: string): SessionEvent[] {
-  if (!Array.isArray(value)) fail(`${name} must be an array`);
-  return value.map(parseSessionEvent);
-}
+const sessionSnapshotSchema = obj({
+  events: entries("session.events", parseSessionEvent),
+  recording: boolean,
+  replaying: boolean,
+  replayStatus: enumOf(["idle", "running", "completed", "cancelled", "error"]),
+  replayStartedAt: nullableString,
+  replayCompletedAt: nullableString,
+  replayCancelledAt: nullableString,
+  lastError: nullableString,
+});
+export type SessionSnapshot = ReturnType<typeof sessionSnapshotSchema>;
 
-function nullableNumber(value: unknown, name: string): number | null {
-  return value === null ? null : number(value, name);
-}
+const sessionSummarySchema = obj(
+  {
+    eventCount: number,
+    retainedBytes: number,
+    limits: obj({ maxEvents: number, maxBytes: number }),
+    droppedEvents: number,
+    oldestEventId: nullableNumber,
+    newestEventId: nullableNumber,
+    oldestEventAt: nullableString,
+    newestEventAt: nullableString,
+    recording: boolean,
+    replaying: boolean,
+    replayStartedAt: nullableString,
+    replayCompletedAt: nullableString,
+    lastError: nullableString,
+  },
+  (item, name) => {
+    record(item.limits, `${name}.limits`);
+  },
+);
+export type SessionSummary = ReturnType<typeof sessionSummarySchema>;
 
-export function parseSessionSnapshot(value: unknown): SessionSnapshot {
-  const root = record(value, "session snapshot");
-  return {
-    events: parseSessionEvents(root.events, "session snapshot.events"),
-    recording: boolean(root.recording, "session snapshot.recording"),
-    replaying: boolean(root.replaying, "session snapshot.replaying"),
-    replayStatus: oneOf(
-      root.replayStatus,
-      ["idle", "running", "completed", "cancelled", "error"] as const,
-      "session snapshot.replayStatus",
-    ),
-    replayStartedAt: nullableString(root.replayStartedAt, "session snapshot.replayStartedAt"),
-    replayCompletedAt: nullableString(root.replayCompletedAt, "session snapshot.replayCompletedAt"),
-    replayCancelledAt: nullableString(root.replayCancelledAt, "session snapshot.replayCancelledAt"),
-    lastError: nullableString(root.lastError, "session snapshot.lastError"),
-  };
-}
+const sessionPageSchema = obj({
+  session: named(sessionSummarySchema, "session page.session"),
+  events: entries("session.events", parseSessionEvent),
+  nextBefore: nullableNumber,
+  hasMore: boolean,
+});
+export type SessionPage = ReturnType<typeof sessionPageSchema>;
 
-export function parseSessionSummary(value: unknown, name = "session summary"): SessionSummary {
-  const root = record(value, name);
-  const limits = record(root.limits, `${name}.limits`);
-  return {
-    eventCount: number(root.eventCount, `${name}.eventCount`),
-    retainedBytes: number(root.retainedBytes, `${name}.retainedBytes`),
-    limits: {
-      maxEvents: number(limits.maxEvents, `${name}.limits.maxEvents`),
-      maxBytes: number(limits.maxBytes, `${name}.limits.maxBytes`),
-    },
-    droppedEvents: number(root.droppedEvents, `${name}.droppedEvents`),
-    oldestEventId: nullableNumber(root.oldestEventId, `${name}.oldestEventId`),
-    newestEventId: nullableNumber(root.newestEventId, `${name}.newestEventId`),
-    oldestEventAt: nullableString(root.oldestEventAt, `${name}.oldestEventAt`),
-    newestEventAt: nullableString(root.newestEventAt, `${name}.newestEventAt`),
-    recording: boolean(root.recording, `${name}.recording`),
-    replaying: boolean(root.replaying, `${name}.replaying`),
-    replayStartedAt: nullableString(root.replayStartedAt, `${name}.replayStartedAt`),
-    replayCompletedAt: nullableString(root.replayCompletedAt, `${name}.replayCompletedAt`),
-    lastError: nullableString(root.lastError, `${name}.lastError`),
-  };
-}
+const sessionExportSchema = obj({
+  session: named(sessionSummarySchema, "session export.session"),
+  events: entries("session.events", parseSessionEvent),
+});
+export type SessionExport = ReturnType<typeof sessionExportSchema>;
 
-export function parseSessionPage(value: unknown): SessionPage {
-  const root = record(value, "session page");
-  return {
-    session: parseSessionSummary(root.session, "session page.session"),
-    events: parseSessionEvents(root.events, "session page.events"),
-    nextBefore: nullableNumber(root.nextBefore, "session page.nextBefore"),
-    hasMore: boolean(root.hasMore, "session page.hasMore"),
-  };
-}
+const sessionMutationSchema = okObj("session mutation response", {
+  session: named(sessionSnapshotSchema, "session snapshot"),
+});
+export type SessionMutationResponse = ReturnType<typeof sessionMutationSchema>;
 
-export function parseSessionExport(value: unknown): SessionExport {
-  const root = record(value, "session export");
-  return {
-    session: parseSessionSummary(root.session, "session export.session"),
-    events: parseSessionEvents(root.events, "session export.events"),
-  };
-}
+const sessionClearSchema = okObj("session clear response", {
+  session: named(sessionSummarySchema, "session clear response.session"),
+});
+export type SessionClearResponse = ReturnType<typeof sessionClearSchema>;
 
-export function parseSessionMutationResponse(value: unknown): SessionMutationResponse {
-  const root = record(value, "session mutation response");
-  if (root.ok !== true) fail("session mutation response.ok must be true");
-  return { ok: true, session: parseSessionSnapshot(root.session) };
-}
+const appActionSchema = okObj("app action response", { output: string });
+export type AppActionResponse = ReturnType<typeof appActionSchema>;
 
-export function parseSessionClearResponse(value: unknown): SessionClearResponse {
-  const root = record(value, "session clear response");
-  if (root.ok !== true) fail("session clear response.ok must be true");
-  return {
-    ok: true,
-    session: parseSessionSummary(root.session, "session clear response.session"),
-  };
-}
+const fileImportSchema = okObj("file import response", {
+  output: string,
+  path: string,
+  kind: enumOf(["image", "video", "file"]),
+});
+export type FileImportResponse = ReturnType<typeof fileImportSchema>;
 
-export function parseEmptyResponse(value: unknown): EmptyResponse {
-  const root = record(value, "empty response");
-  if (root.ok !== true) fail("empty response.ok must be true");
-  return { ok: true };
-}
+const pngMimeType: Parser<"image/png"> = (value, name) => {
+  if (value !== "image/png") fail(`${name} must be image/png`);
+  return "image/png";
+};
 
-export function parseAppActionResponse(value: unknown): AppActionResponse {
-  const root = record(value, "app action response");
-  if (root.ok !== true) fail("app action response.ok must be true");
-  return { ok: true, output: string(root.output, "app action response.output") };
-}
-
-export function parseFileImportResponse(value: unknown): FileImportResponse {
-  const root = record(value, "file import response");
-  if (root.ok !== true) fail("file import response.ok must be true");
-  return {
-    ok: true,
-    output: string(root.output, "file import response.output"),
-    path: string(root.path, "file import response.path"),
-    kind: oneOf(root.kind, ["image", "video", "file"] as const, "file import response.kind"),
-  };
-}
-
-export function parseScreenshotBase64Response(value: unknown): ScreenshotBase64Response {
-  const root = record(value, "screenshot response");
-  if (root.ok !== true) fail("screenshot response.ok must be true");
-  if (root.mimeType !== "image/png") fail("screenshot response.mimeType must be image/png");
-  return {
-    ok: true,
-    mimeType: "image/png",
-    data: string(root.data, "screenshot response.data"),
-  };
-}
+const screenshotSchema = okObj("screenshot response", {
+  mimeType: pngMimeType,
+  data: string,
+});
+export type ScreenshotBase64Response = ReturnType<typeof screenshotSchema>;
 
 export function parseLogcatEvent<Event extends keyof LogcatEventMap>(
   event: Event,
@@ -1201,15 +831,8 @@ export function parseLogcatEvent<Event extends keyof LogcatEventMap>(
     } as LogcatEventMap[Event];
   }
   if (event === "logs") {
-    if (!Array.isArray(item.lines)) fail("logcat logs event.lines must be an array");
     return {
-      lines: item.lines.map((entry, index) => {
-        const line = record(entry, `logcat logs event.lines[${index}]`);
-        return {
-          line: string(line.line, `logcat logs event.lines[${index}].line`),
-          at: string(line.at, `logcat logs event.lines[${index}].at`),
-        };
-      }),
+      lines: array(obj({ line: string, at: string }))(item.lines, "logcat logs event.lines"),
       dropped: number(item.dropped, "logcat logs event.dropped"),
       totalDropped: number(item.totalDropped, "logcat logs event.totalDropped"),
       sourceDropped: number(item.sourceDropped, "logcat logs event.sourceDropped"),
@@ -1222,9 +845,7 @@ export function parseLogcatEvent<Event extends keyof LogcatEventMap>(
     } as LogcatEventMap[Event];
   }
   if (item.reason !== undefined) {
-    return {
-      reason: string(item.reason, "logcat close event.reason"),
-    } as LogcatEventMap[Event];
+    return { reason: string(item.reason, "logcat close event.reason") } as LogcatEventMap[Event];
   }
   return {
     code: nullableNumber(item.code, "logcat close event.code"),
@@ -1247,122 +868,50 @@ export function parseLogcatEventJson<Event extends keyof LogcatEventMap>(
 }
 
 function parseScreenshotResponse(value: unknown): ScreenshotBase64Response | BinaryPngResponse {
-  return value instanceof Uint8Array ? value : parseScreenshotBase64Response(value);
+  return value instanceof Uint8Array ? value : screenshotSchema(value);
 }
 
-function parseFrameStatsSummary(value: unknown): FrameStatsSummary | null {
-  if (value === null) return null;
-  const item = record(value, "health response.frameStats");
-  const interval = item.intervalMs === null
-    ? null
-    : record(item.intervalMs, "health response.frameStats.intervalMs");
-  return {
-    windowFrames: number(item.windowFrames, "health response.frameStats.windowFrames"),
-    intervalMs: interval === null
-      ? null
-      : {
-          p50: number(interval.p50, "health response.frameStats.intervalMs.p50"),
-          p95: number(interval.p95, "health response.frameStats.intervalMs.p95"),
-          max: number(interval.max, "health response.frameStats.intervalMs.max"),
-        },
-    avgKeyFrameBytes: item.avgKeyFrameBytes === null
-      ? null
-      : number(item.avgKeyFrameBytes, "health response.frameStats.avgKeyFrameBytes"),
-    avgDeltaFrameBytes: item.avgDeltaFrameBytes === null
-      ? null
-      : number(item.avgDeltaFrameBytes, "health response.frameStats.avgDeltaFrameBytes"),
-    keyFramesInWindow: number(
-      item.keyFramesInWindow,
-      "health response.frameStats.keyFramesInWindow",
-    ),
-  };
+const frameIntervalSchema = obj({ p50: number, p95: number, max: number });
+
+const frameStatsBodySchema = obj(
+  {
+    windowFrames: number,
+    intervalMs: nullable(frameIntervalSchema),
+    avgKeyFrameBytes: nullableNumber,
+    avgDeltaFrameBytes: nullableNumber,
+    keyFramesInWindow: number,
+  },
+  (item, name) => {
+    if (item.intervalMs !== null) record(item.intervalMs, `${name}.intervalMs`);
+  },
+);
+export type FrameStatsSummary = ReturnType<typeof frameStatsBodySchema>;
+
+function parseFrameStatsSummary(
+  value: unknown,
+  name = "health response.frameStats",
+): FrameStatsSummary | null {
+  return value === null ? null : frameStatsBodySchema(value, name);
 }
 
-function parseHealthClient(value: unknown, index: number): HealthClient {
-  const item = record(value, `health response.clientsDetail[${index}]`);
-  return {
-    id: number(item.id, `health response.clientsDetail[${index}].id`),
-    frameMeta: boolean(
-      item.frameMeta,
-      `health response.clientsDetail[${index}].frameMeta`,
-    ),
-    sentFrames: number(
-      item.sentFrames,
-      `health response.clientsDetail[${index}].sentFrames`,
-    ),
-    droppedFrames: number(
-      item.droppedFrames,
-      `health response.clientsDetail[${index}].droppedFrames`,
-    ),
-    backpressureEvents: number(
-      item.backpressureEvents,
-      `health response.clientsDetail[${index}].backpressureEvents`,
-    ),
-    bufferedBytes: number(
-      item.bufferedBytes,
-      `health response.clientsDetail[${index}].bufferedBytes`,
-    ),
-    awaitingKeyFrame: boolean(
-      item.awaitingKeyFrame,
-      `health response.clientsDetail[${index}].awaitingKeyFrame`,
-    ),
-  };
-}
+const healthClientSchema = obj({
+  id: number,
+  frameMeta: boolean,
+  sentFrames: number,
+  droppedFrames: number,
+  backpressureEvents: number,
+  bufferedBytes: number,
+  awaitingKeyFrame: boolean,
+});
 
 function parseErrorMeta(value: unknown): Record<string, string | number> | null {
   if (value === null) return null;
   const item = record(value, "health response.lastErrorMeta");
   const result: Record<string, string | number> = {};
   for (const [key, entry] of Object.entries(item)) {
-    if (typeof entry === "string") result[key] = entry;
-    else result[key] = number(entry, `health response.lastErrorMeta.${key}`);
+    result[key] = typeof entry === "string" ? entry : number(entry, `health response.lastErrorMeta.${key}`);
   }
   return result;
-}
-
-export function parseHealthResponse(value: unknown): HealthResponse {
-  const root = record(value, "health response");
-  // Validate the fields consumed by clients plus the nested state contracts.
-  const health: HealthResponse = {
-    stream: { capture: oneOf(record(root.stream, "health response.stream").capture, ["host", "scrcpy"] as const, "health response.stream.capture") },
-    ...(root.hostCaptureFallbackReason === undefined ? {} : { hostCaptureFallbackReason: string(root.hostCaptureFallbackReason, "health response.hostCaptureFallbackReason") }),
-    ok: boolean(root.ok, "health response.ok"),
-    status: oneOf(root.status, ["streaming", "stopped", "error"] as const, "health response.status"),
-    ...(root.recovering === undefined ? {} : {
-      recovering: boolean(root.recovering, "health response.recovering"),
-    }),
-    serial: string(root.serial, "health response.serial"),
-    device: string(root.device, "health response.device"),
-    codec: string(root.codec, "health response.codec"),
-    size: parseDeviceSize(root.size, "health response.size"),
-    clients: number(root.clients, "health response.clients"),
-    frames: number(root.frames, "health response.frames"),
-    sourceFps: number(root.sourceFps, "health response.sourceFps"),
-    frameStats: parseFrameStatsSummary(root.frameStats),
-    configPackets: number(root.configPackets, "health response.configPackets"),
-    droppedFrames: number(root.droppedFrames, "health response.droppedFrames"),
-    backpressureEvents: number(root.backpressureEvents, "health response.backpressureEvents"),
-    videoResetRequests: number(root.videoResetRequests, "health response.videoResetRequests"),
-    lastVideoResetAt: nullableString(root.lastVideoResetAt, "health response.lastVideoResetAt"),
-    lastVideoResetReason: nullableString(root.lastVideoResetReason, "health response.lastVideoResetReason"),
-    videoResetsByReason: parseCounts(root.videoResetsByReason, "health response.videoResetsByReason"),
-    videoResetsLastMinute: number(root.videoResetsLastMinute, "health response.videoResetsLastMinute"),
-    contention: root.contention === null ? null : parseContention(root.contention),
-    location: root.location === null ? null : parseAppliedGeoFix(root.location, "health response.location"),
-    route: parseRoutePlaybackSnapshot(root.route),
-    session: parseSessionSummary(root.session, "health response.session"),
-    clientsDetail: Array.isArray(root.clientsDetail)
-      ? root.clientsDetail.map(parseHealthClient)
-      : fail("health response.clientsDetail must be an array"),
-    startedAt: string(root.startedAt, "health response.startedAt"),
-    stoppedAt: nullableString(root.stoppedAt, "health response.stoppedAt"),
-    lastFrameAt: nullableString(root.lastFrameAt, "health response.lastFrameAt"),
-    lastError: nullableString(root.lastError, "health response.lastError"),
-    lastErrorCode: nullableString(root.lastErrorCode, "health response.lastErrorCode"),
-    lastErrorMeta: parseErrorMeta(root.lastErrorMeta),
-    generation: generation(root.generation, "health response.generation"),
-  };
-  return health;
 }
 
 function parseCounts(value: unknown, name: string): Record<string, number> {
@@ -1373,13 +922,107 @@ function parseCounts(value: unknown, name: string): Record<string, number> {
   return counts;
 }
 
-function parseContention(value: unknown): DeviceContention {
-  const root = record(value, "health response.contention");
-  return {
-    otherScrcpySessions: number(root.otherScrcpySessions, "health response.contention.otherScrcpySessions"),
-    checkedAt: string(root.checkedAt, "health response.contention.checkedAt"),
-  };
+const healthSchema = obj({
+  stream: obj({ capture: enumOf(["host", "scrcpy"]) }),
+  hostCaptureFallbackReason: opt(string),
+  ok: boolean,
+  status: sessionStatus,
+  recovering: opt(boolean),
+  serial: string,
+  device: string,
+  codec: string,
+  size: parseDeviceSize,
+  clients: number,
+  frames: number,
+  sourceFps: number,
+  frameStats: parseFrameStatsSummary,
+  configPackets: number,
+  droppedFrames: number,
+  backpressureEvents: number,
+  videoResetRequests: number,
+  lastVideoResetAt: nullableString,
+  lastVideoResetReason: nullableString,
+  videoResetsByReason: parseCounts,
+  videoResetsLastMinute: number,
+  contention: nullable(obj({ otherScrcpySessions: number, checkedAt: string })),
+  location: nullable(parseAppliedGeoFix),
+  route: named(routeSnapshotSchema, "route snapshot"),
+  session: named(sessionSummarySchema, "health response.session"),
+  clientsDetail: array(healthClientSchema),
+  startedAt: string,
+  stoppedAt: nullableString,
+  lastFrameAt: nullableString,
+  lastError: nullableString,
+  lastErrorCode: nullableString,
+  lastErrorMeta: parseErrorMeta,
+  generation,
+});
+export type HealthResponse = ReturnType<typeof healthSchema>;
+
+export const parseApiInfoResponse = named(apiInfoSchema, "API info response");
+export const parseDeviceGridResponse = deviceGridSchema;
+export const parseDeviceListResponse = deviceListSchema;
+export const parseDeviceSelectionResponse = deviceSelectionSchema;
+export const parseAvdStartResponse = avdStartSchema;
+export const parseAvdStopResponse = avdStopSchema;
+export const parseOrientationResponse = orientationSchema;
+export const parseNightModeResponse = nightModeSchema;
+
+const foldableSchema = okObj("foldable response", {
+  foldable: named(
+    obj({
+      supported: boolean,
+      posture: enumOf([...FOLD_POSTURES, "unknown"]),
+      reason: opt(string),
+      displayChanged: opt(boolean),
+    }),
+    "foldable",
+  ),
+});
+
+const avdProfileSchema = obj({ id: string, name: string, manufacturer: string, foldable: boolean });
+const avdImageSchema = obj({ id: string, name: string, abi: string });
+
+const avdCatalogSchema = okObj(
+  "avd catalog response",
+  {
+    profiles: entries("profiles", avdProfileSchema, "profiles must be an array"),
+    images: entries("images", avdImageSchema, "images must be an array"),
+  },
+  (root) => {
+    if (!Array.isArray(root.profiles)) fail("profiles must be an array");
+    if (!Array.isArray(root.images)) fail("images must be an array");
+  },
+);
+
+const avdCreateSchema = okObj("avd create response", { avd: named(string, "avd") });
+
+export const parseFontScaleResponse = fontScaleSchema;
+export const parseNetworkResponse = networkSchema;
+export const parseForegroundResponse = foregroundSchema;
+export const parseAccessibilitySnapshot = accessibilitySnapshotSchema;
+export const parseAccessibilityTapResponse = accessibilityTapSchema;
+export const parseLocationResponse = named(locationSchema, "location response");
+export const parseLocationUpdateResponse = locationUpdateSchema;
+export const parseRoutePlaybackSnapshot = named(routeSnapshotSchema, "route snapshot");
+export const parseRouteMutationResponse = routeMutationSchema;
+export const parseSessionSnapshot = named(sessionSnapshotSchema, "session snapshot");
+
+export function parseSessionSummary(value: unknown, name = "session summary") {
+  return sessionSummarySchema(value, name);
 }
+
+export const parseSessionPage = named(sessionPageSchema, "session page");
+export const parseSessionExport = named(sessionExportSchema, "session export");
+export const parseSessionMutationResponse = sessionMutationSchema;
+export const parseSessionClearResponse = sessionClearSchema;
+
+export const parseEmptyResponse = okObj("empty response", {});
+
+export const parseAppActionResponse = appActionSchema;
+export const parseFileImportResponse = fileImportSchema;
+export const parseScreenshotBase64Response = screenshotSchema;
+export const parseHealthResponse = named(healthSchema, "health response");
 
 type AnySuccessParser = (value: unknown) => unknown;
 type ApiSuccessParserMap = {
@@ -1399,14 +1042,14 @@ export const API_SUCCESS_PARSERS = {
   "/api/device-grid": { GET: parseDeviceGridResponse },
   "/api/devices/select": { POST: parseDeviceSelectionResponse },
   "/api/avds/start": { POST: parseAvdStartResponse },
-  "/api/webcams": { GET: parseWebcamsResponse },
-  "/api/camera": { GET: parseCameraResponse },
-  "/api/camera/image": { PUT: parseCameraImageResponse },
-  "/api/stream-quality": { GET: parseStreamQualityResponse, POST: parseStreamQualityResponse },
+  "/api/webcams": { GET: webcamsSchema },
+  "/api/camera": { GET: cameraSchema },
+  "/api/camera/image": { PUT: cameraImageSchema },
+  "/api/stream-quality": { GET: streamQualitySchema, POST: streamQualitySchema },
   "/api/avds/stop": { POST: parseAvdStopResponse },
-  "/api/avds/catalog": { GET: parseAvdCatalogResponse },
-  "/api/avds/create": { POST: parseAvdCreateResponse },
-  "/api/foldable": { GET: parseFoldableResponse, POST: parseFoldableResponse },
+  "/api/avds/catalog": { GET: avdCatalogSchema },
+  "/api/avds/create": { POST: avdCreateSchema },
+  "/api/foldable": { GET: foldableSchema, POST: foldableSchema },
   "/api/orientation": { GET: parseOrientationResponse, POST: parseOrientationResponse },
   "/api/night-mode": { GET: parseNightModeResponse, POST: parseNightModeResponse },
   "/api/font-scale": { GET: parseFontScaleResponse, POST: parseFontScaleResponse },

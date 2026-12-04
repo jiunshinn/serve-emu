@@ -10,9 +10,11 @@ import { DEVICE_SETTINGS, useDeviceSetting } from "../lib/device-setting";
 import { deviceSessionStore, useDeviceSessionSnapshot } from "../lib/device-session-store";
 import { usePoll } from "../lib/use-poll";
 import { AddEmulator } from "./add-emulator";
+import { PanelHeading } from "./panel-heading";
 
 type BusyAction = "select" | "start" | "stop";
 const FONT_SCALE_PRESETS = [0.85, 1, 1.15, 1.3, 1.5] as const;
+const CAMERA_LABELS = [["cameraBack", "Back"], ["cameraFront", "Front"]] as const;
 
 export function DevicePanel() {
   const [devices, setDevices] = useState<GridDevice[]>([]);
@@ -116,10 +118,7 @@ export function DevicePanel() {
 
   return (
     <section className="device-panel">
-      <div className="panel-heading">
-        <h2>Devices</h2>
-        <div className="location-status">{actionError ?? status}</div>
-      </div>
+      <PanelHeading title="Devices" status={actionError ?? status} />
 
       <div className="device-search">
         <input
@@ -177,10 +176,7 @@ function SettingPanel<Value, Next extends Value>({
 }) {
   return (
     <section className={`tool-panel ${className}`}>
-      <div className="panel-heading">
-        <h2>{title}</h2>
-        <div className="location-status">{setting.status}</div>
-      </div>
+      <PanelHeading title={title} status={setting.status} />
       <div className={rowClassName}>
         {options.map((option) => (
           <button
@@ -299,10 +295,10 @@ function DeviceRow({
         {device.canStart ? (
           <details className="camera-picker" onToggle={(event) => { if (event.currentTarget.open) loadWebcams(); }}>
             <summary>Cameras</summary>
-            {(["cameraBack", "cameraFront"] as const).map((key) => (
+            {CAMERA_LABELS.map(([key, label]) => (
               <label key={key}>
-                {key === "cameraBack" ? "Back camera" : "Front camera"}
-                <select aria-label={`${device.name} ${key === "cameraBack" ? "Back camera" : "Front camera"}`} value={cameras[key] ?? ""} disabled={Boolean(busy)} onChange={(event) => onCameraChange(key, event.target.value)}>
+                {label} camera
+                <select aria-label={`${device.name} ${label} camera`} value={cameras[key] ?? ""} disabled={Boolean(busy)} onChange={(event) => onCameraChange(key, event.target.value)}>
                   <option value="">AVD default</option>
                   <option value="emulated">Emulated</option>
                   <option value="uploaded">Uploaded image</option>

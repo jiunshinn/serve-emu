@@ -131,7 +131,8 @@ canvas {
 .stream-surface {
   position: relative;
 }
-.ax-overlay {
+.ax-overlay,
+.route-overlay {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -234,7 +235,8 @@ input[type="checkbox"] {
   background: #141419;
   overflow: clip;
 }
-.tool-section-heading {
+.tool-section-heading,
+.panel-error p {
   margin: 0;
 }
 .tool-section-toggle {
@@ -291,20 +293,18 @@ input[type="checkbox"] {
 .tool-section-body > .location-panel > .panel-heading {
   justify-content: flex-end;
 }
-.device-panel {
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-.device-sidebar .device-panel {
-  flex: 1;
-}
+.device-panel,
 .location-panel,
 .tool-panel {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+.device-panel {
+  min-height: 0;
+}
+.device-sidebar .device-panel {
+  flex: 1;
 }
 .panel-heading {
   display: flex;
@@ -380,13 +380,6 @@ input[type="checkbox"] {
   border-radius: 2px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5);
 }
-.route-overlay {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  pointer-events: none;
-}
 .route-overlay polyline {
   fill: none;
   stroke: #1f8bff;
@@ -408,7 +401,8 @@ input[type="checkbox"] {
   pointer-events: none;
 }
 .map-controls,
-.preset-row {
+.preset-row,
+.route-actions {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
@@ -418,12 +412,7 @@ input[type="checkbox"] {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
-.coordinate-grid label {
-  display: grid;
-  gap: 5px;
-  color: #9a9aa3;
-  font-size: 11px;
-}
+.coordinate-grid label,
 .stacked-field {
   display: grid;
   gap: 5px;
@@ -463,11 +452,6 @@ input[type="checkbox"] {
   gap: 8px;
   color: #d8d8de;
   font-size: 13px;
-}
-.route-actions {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
 }
 .panel-actions {
   display: grid;
@@ -521,12 +505,15 @@ input[type="checkbox"] {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.ax-node code {
+.ax-node code,
+.device-subtitle,
+.device-row code {
   color: #9a9aa3;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 10px;
 }
-.ax-empty {
+.ax-empty,
+.device-empty {
   padding: 12px;
   border: 1px dashed #2a2a32;
   border-radius: 8px;
@@ -557,10 +544,7 @@ input[type="checkbox"] {
 }
 .device-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
-  align-items: center;
-  padding: 8px 10px;
   border: 1px solid #25252d;
   border-radius: 8px;
   background: #111116;
@@ -612,11 +596,6 @@ input[type="checkbox"] {
   font-size: 12px;
   font-weight: 600;
 }
-.device-subtitle {
-  color: #9a9aa3;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 10px;
-}
 .device-row-actions {
   display: flex;
   flex-direction: row;
@@ -641,11 +620,6 @@ input[type="checkbox"] {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.device-row code {
-  color: #9a9aa3;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-  font-size: 10px;
-}
 .panel-error {
   display: grid;
   gap: 8px;
@@ -658,34 +632,23 @@ input[type="checkbox"] {
   overflow-wrap: anywhere;
 }
 
-.panel-error p {
-  margin: 0;
-}
-
-.device-empty {
-  padding: 12px;
-  border: 1px dashed #2a2a32;
-  border-radius: 8px;
-  color: #8a8a93;
-  font-size: 12px;
-  text-align: center;
-}
 .segmented-row {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
 }
+.network-row {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
 .segmented-row button {
   min-width: 0;
   padding: 8px 6px;
 }
-.segmented-row button.selected {
+.segmented-row button.selected,
+.font-scale-row button.selected {
   border-color: #3f7d5c;
   background: #173522;
   color: #f2f2f7;
-}
-.network-row {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .font-scale-row {
   display: grid;
@@ -696,11 +659,6 @@ input[type="checkbox"] {
   min-width: 0;
   padding: 8px 4px;
   font-size: 12px;
-}
-.font-scale-row button.selected {
-  border-color: #3f7d5c;
-  background: #173522;
-  color: #f2f2f7;
 }
 .foreground-card {
   display: grid;
@@ -741,7 +699,8 @@ input[type="checkbox"] {
   grid-template-columns: 72px minmax(0, 1fr);
   gap: 8px;
 }
-.foreground-card dt {
+.foreground-card dt,
+.file-drop small {
   color: #8a8a93;
   font-size: 11px;
 }
@@ -777,10 +736,6 @@ input[type="checkbox"] {
 .file-drop span {
   font-size: 13px;
   font-weight: 600;
-}
-.file-drop small {
-  color: #8a8a93;
-  font-size: 11px;
 }
 .logcat-output {
   box-sizing: border-box;

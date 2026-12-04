@@ -51,17 +51,18 @@ const summary = (values: number[]) => {
   return { p50: round(pct(sorted, 0.5)), p95: round(pct(sorted, 0.95)), max: round(sorted.at(-1) ?? null) };
 };
 
+/** `/proc/<pid>/stat` fields after the command name: state, ppid, ... utime, stime. */
 function procTree(root: number): number[] {
   const parents = new Map<number, number>();
-  if (macProcesses) {
-    for (const [pid, process] of macProcesses) parents.set(pid, process.ppid);
-  } else for (const name of readdirSync("/proc")) {
-    if (!/^\d+$/.test(name)) continue;
-    try {
-      const stat = readFileSync(`/proc/${name}/stat`, "utf8");
-      parents.set(Number(name), Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]));
-    } catch {}
-  }
+  if (macProcesses) for (const [pid, process] of macProcesses) parents.set(pid, process.ppid);
+  else
+    for (const name of readdirSync("/proc")) {
+      if (!/^\d+$/.test(name)) continue;
+      try {
+        const stat = readFileSync(`/proc/${name}/stat`, "utf8");
+        parents.set(Number(name), Number(stat.slice(stat.lastIndexOf(")") + 2).split(" ")[1]));
+      } catch {}
+    }
   const tree = [root];
   for (let i = 0; i < tree.length; i++)
     for (const [pid, ppid] of parents) if (ppid === tree[i]) tree.push(pid);
@@ -106,7 +107,6 @@ const findPids = (pattern: RegExp) =>
 /** One device's endpoints; with --single-server every device shares one proc. */
 type Server = {
   serial: string;
-  port: number;
   /** Base URL for /health, /api, and /ws: `/d/<serial>` with --single-server. */
   base: string;
   proc: ReturnType<typeof Bun.spawn>;
@@ -125,7 +125,6 @@ async function startServer(devices: string[], port: number): Promise<void> {
   );
   const started = devices.map((serial) => ({
     serial,
-    port,
     base: singleServer ? `${origin}/d/${encodeURIComponent(serial)}` : origin,
     proc,
   }));
@@ -144,7 +143,6 @@ async function startServer(devices: string[], port: number): Promise<void> {
     }
   }
 }
-
 type ClientStat = { frames: number; bytes: number; intervals: number[]; transit: number[]; last: number; closed: string | null };
 
 function openClients(server: Server, count: number) {
@@ -165,9 +163,7 @@ function openClients(server: Server, count: number) {
       stat.bytes += (event.data as ArrayBuffer).byteLength;
       if (packet.serverTsMs !== null) stat.transit.push(epochNowMs() - packet.serverTsMs);
     };
-    ws.onclose = (event) => {
-      stat.closed = `${event.code} ${event.reason}`;
-    };
+    ws.onclose = (event) => { stat.closed = `${event.code} ${event.reason}`; };
     stats.push(stat);
     sockets.push(ws);
   }
@@ -206,7 +202,8 @@ async function probeHealth(server: Server, until: number) {
   return latencies;
 }
 
-const health = async (server: Server) => (await (await fetch(`${server.base}/health`)).json()) as Record<string, any>;
+const health = async (server: Server) =>
+  (await (await fetch(`${server.base}/health`)).json()) as Record<string, any>;
 
 async function runStep(servers: Server[], clientsPerServer: number) {
   const groups = servers.map((s) => ({ server: s, ...openClients(s, clientsPerServer) }));
@@ -219,13 +216,14 @@ async function runStep(servers: Server[], clientsPerServer: number) {
   const adbPids = findPids(process.platform === "darwin" ? /(?:^|\/)adb .*fork-server/ : /^adb .*fork-server/);
   const emuPids = findPids(/qemu-system/);
   const ticks = (pids: number[]) => pids.reduce((sum, pid) => sum + cpuTicks(pid), 0);
-  const before = {
+  const snapshot = async (bench?: ReturnType<typeof process.cpuUsage>) => ({
     servers: trees.map(ticks),
     adb: ticks(adbPids),
     emulators: ticks(emuPids),
-    bench: process.cpuUsage(),
+    bench: bench ? process.cpuUsage(bench) : process.cpuUsage(),
     health: await Promise.all(servers.map(health)),
-  };
+  });
+  const before = await snapshot();
   const rssSamples: number[][] = servers.map(() => []);
   for (const g of groups) g.window.counting = true;
   const started = performance.now();
@@ -242,13 +240,7 @@ async function runStep(servers: Server[], clientsPerServer: number) {
   for (const g of groups) g.window.counting = false;
   const elapsedS = (performance.now() - started) / 1000;
   refreshProcesses();
-  const after = {
-    servers: trees.map(ticks),
-    adb: ticks(adbPids),
-    emulators: ticks(emuPids),
-    bench: process.cpuUsage(before.bench),
-    health: await Promise.all(servers.map(health)),
-  };
+  const after = await snapshot(before.bench);
   const closedDuringRun = groups.map((g) => g.stats.filter((s) => s.closed).length);
   for (const g of groups) g.close();
   await Promise.all(motion);

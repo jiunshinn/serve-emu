@@ -8,12 +8,8 @@ export function readMacProcesses(output = execFileSync("ps", ["-A", "-ww", "-o",
     const [, pid, ppid, rss, elapsed, command] = match;
     const time = elapsed!.split("-");
     const seconds = time.pop()!.split(":").reverse().reduce((total, part, index) => total + Number(part) * 60 ** index, 0);
-    processes.set(Number(pid), {
-      ppid: Number(ppid),
-      cpuTicks: Math.round((seconds + Number(time.pop() ?? 0) * 86400) * 100),
-      rssMb: Number(rss) / 1024,
-      command: command!,
-    });
+    const cpuTicks = Math.round((seconds + Number(time.pop() ?? 0) * 86400) * 100);
+    processes.set(Number(pid), { ppid: Number(ppid), cpuTicks, rssMb: Number(rss) / 1024, command: command! });
   }
   return processes;
 }

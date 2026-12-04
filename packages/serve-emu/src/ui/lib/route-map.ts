@@ -80,8 +80,14 @@ type CacheEntry = {
   lastUsed: number;
 };
 
-function clamp(value: number, min: number, max: number): number {
+export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
+}
+
+function assertPositive(value: number, name: string): void {
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new Error(`${name} must be a finite positive number`);
+  }
 }
 
 function assertZoom(zoom: number): void {
@@ -449,12 +455,8 @@ export function routeViewportTransform(
   if (!Number.isFinite(centerWorld.x) || !Number.isFinite(centerWorld.y)) {
     throw new Error("centerWorld coordinates must be finite");
   }
-  if (!Number.isFinite(viewport.width) || viewport.width <= 0) {
-    throw new Error("viewport width must be a finite positive number");
-  }
-  if (!Number.isFinite(viewport.height) || viewport.height <= 0) {
-    throw new Error("viewport height must be a finite positive number");
-  }
+  assertPositive(viewport.width, "viewport width");
+  assertPositive(viewport.height, "viewport height");
 
   const wrappedWorldOffset =
     Math.round((centerWorld.x - route.anchorX) / route.worldSize) * route.worldSize;
@@ -519,13 +521,6 @@ export class RouteProjectionCache {
     this.#entryCount += 1;
     this.#evictLeastRecentlyUsed();
     return route;
-  }
-
-  delete(routeIdentity: RouteIdentity): boolean {
-    const bucket = this.#buckets.get(routeIdentity);
-    if (!bucket) return false;
-    this.#entryCount -= bucket.size;
-    return this.#buckets.delete(routeIdentity);
   }
 
   clear(): void {

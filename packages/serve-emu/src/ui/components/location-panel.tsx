@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   RouteProjectionCache,
+  clamp,
   wrapLongitude,
   type LocationPoint,
 } from "../lib/route-map";
@@ -8,6 +9,8 @@ import { apiErrorMessage, apiRequest } from "../lib/api-client";
 import { settledSessionKey, useDeviceSessionSnapshot } from "../lib/device-session-store";
 import { LocationMap } from "./location-map";
 import { RoutePlaybackPanel } from "./route-playback-panel";
+import { Field } from "./field";
+import { PanelHeading } from "./panel-heading";
 
 const MIN_ZOOM = 2;
 const MAX_ZOOM = 18;
@@ -18,10 +21,6 @@ const PRESETS: (LocationPoint & { label: string })[] = [
   { label: "London", latitude: 51.5072, longitude: -0.1276 },
   { label: "SF", latitude: 37.7749, longitude: -122.4194 },
 ];
-
-function clamp(n: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, n));
-}
 
 function formatCoord(n: number): string {
   return n.toFixed(6);
@@ -118,10 +117,7 @@ export function LocationPanel() {
 
   return (
     <aside className="location-panel">
-      <div className="panel-heading">
-        <h2>Location</h2>
-        <div className="location-status">{status}</div>
-      </div>
+      <PanelHeading title="Location" status={status} />
       <LocationMap
         center={center}
         zoom={zoom}
@@ -138,22 +134,8 @@ export function LocationPanel() {
         <button onClick={() => setCenter(draft)}>Center</button>
       </div>
       <div className="coordinate-grid">
-        <label>
-          Lat
-          <input
-            inputMode="decimal"
-            onChange={(e) => setLatText(e.currentTarget.value)}
-            value={latText}
-          />
-        </label>
-        <label>
-          Lng
-          <input
-            inputMode="decimal"
-            onChange={(e) => setLngText(e.currentTarget.value)}
-            value={lngText}
-          />
-        </label>
+        <Field inputMode="decimal" label="Lat" onChange={setLatText} value={latText} />
+        <Field inputMode="decimal" label="Lng" onChange={setLngText} value={lngText} />
       </div>
       <div className="preset-row">
         {PRESETS.map((preset) => (

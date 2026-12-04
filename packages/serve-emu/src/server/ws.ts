@@ -196,6 +196,15 @@ export function createWebSocketEndpoint(deps: {
           ...value,
           ...(requestId === undefined ? {} : { requestId }),
         });
+      const settle = (accepted: ControlPacketHandle) => {
+        void accepted.completion
+          .then((result) => {
+            if (acknowledge) reply({ ok: true, status: result.status });
+          })
+          .catch((err) => {
+            if (acknowledge) reply(inputErrorPayload(err, "failed"));
+          });
+      };
       try {
         const payload = JSON.parse(raw);
         acknowledge = wantsAck(payload);
@@ -216,17 +225,7 @@ export function createWebSocketEndpoint(deps: {
             client,
             "client requested keyframe",
           );
-          void accepted.completion
-            .then((result) => {
-              if (acknowledge) {
-                reply({ ok: true, status: result.status });
-              }
-            })
-            .catch((err) => {
-              if (acknowledge) {
-                reply(inputErrorPayload(err, "failed"));
-              }
-            });
+          settle(accepted);
           return;
         }
         const accepted = enqueueClientGesture(
@@ -234,17 +233,7 @@ export function createWebSocketEndpoint(deps: {
           msg,
           shouldRecordPayload(payload),
         );
-        void accepted.completion
-          .then((result) => {
-            if (acknowledge) {
-              reply({ ok: true, status: result.status });
-            }
-          })
-          .catch((err) => {
-            if (acknowledge) {
-              reply(inputErrorPayload(err, "failed"));
-            }
-          });
+        settle(accepted);
       } catch (err) {
         if (acknowledge) {
           reply(inputErrorPayload(err, "rejected"));

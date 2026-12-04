@@ -1,15 +1,33 @@
-import { test, expect, type Page, type Route } from "@playwright/test";
+import { test, expect, type APIRequestContext, type Page, type Route } from "@playwright/test";
 
 async function streaming(page: Page) {
   await expect(page.locator("header .meta")).toContainText("streaming");
-  await expect(page.locator("header .meta")).toHaveAttribute(
-    "title",
-    /decode p95/,
-  );
+  await expect(page.locator("header .meta")).toHaveAttribute("title", /decode p95/);
+}
+
+const otherSerial = (serial: string) => (serial === "device-a" ? "device-b" : "device-a");
+const getSerial = async (request: APIRequestContext) => (await (await request.get("/health")).json()).serial;
+const health = async (request: APIRequestContext) => (await request.get("/health")).json();
+const canvas = (page: Page) => page.locator("canvas").first();
+const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+const packets = async (request: APIRequestContext) =>
+  (await (await request.get("/__test/packets")).json()).packets;
+
+async function open(page: Page) {
+  await page.goto("/");
+  await streaming(page);
+}
+
+async function switchDevice(page: Page, target: string) {
+  await page
+    .locator(".device-row")
+    .filter({ has: page.locator(".device-name", { hasText: target }) })
+    .locator(".device-row-main")
+    .click();
 }
 
 const runtimeErrors: string[] = [];
-test.beforeEach(async ({ context }) => {
+test.beforeEach(async ({ context, request }) => {
   runtimeErrors.length = 0;
   const watch = (page: Page) => {
     page.on("pageerror", error => runtimeErrors.push(error.message));
@@ -19,20 +37,14 @@ test.beforeEach(async ({ context }) => {
   };
   context.pages().forEach(watch);
   context.on("page", watch);
+  await request.post("/__test/control", { data: { clear: true } });
+  const serial = otherSerial(await getSerial(request));
+  expect((await request.post("/api/devices/select", { data: { serial } })).ok()).toBe(true);
 });
 test.afterEach(() => expect(runtimeErrors).toEqual([]));
 
-test.beforeEach(async ({ request }) => {
-  await request.post("/__test/control", { data: { clear: true } });
-  const health = await (await request.get("/health")).json();
-  const serial = health.serial === "device-a" ? "device-b" : "device-a";
-  expect(
-    (await request.post("/api/devices/select", { data: { serial } })).ok(),
-  ).toBe(true);
-});
-
 test("opening the grid leaves devices already at the tile preset alone", async ({ page, request }) => {
-  const serial = (await (await request.get("/health")).json()).serial;
+  const serial = await getSerial(request);
   const response = await request.post("/api/stream-quality", {
     data: { maxSize: 480, maxFps: 15, bitRate: 1_000_000 },
   });
@@ -40,9 +52,7 @@ test("opening the grid leaves devices already at the tile preset alone", async (
   const qualityWrites: string[] = [];
   page.on("request", (request) => {
     const pathname = new URL(request.url()).pathname;
-    if (request.method() === "POST" && pathname.endsWith("/api/stream-quality")) {
-      qualityWrites.push(pathname);
-    }
+    if (request.method() === "POST" && pathname.endsWith("/api/stream-quality")) qualityWrites.push(pathname);
   });
   await page.goto("/grid");
   await expect(page.locator("iframe")).toHaveCount(2);
@@ -51,20 +61,16 @@ test("opening the grid leaves devices already at the tile preset alone", async (
 
 /** The canvas's center pixel as [r, g, b, a]. */
 async function centerColor(page: Page): Promise<number[]> {
-  const screenshot = await page.locator("canvas").first().screenshot();
+  const screenshot = await canvas(page).screenshot();
   return page.evaluate(
     async (bytes) => {
-      const bitmap = await createImageBitmap(
-        new Blob([new Uint8Array(bytes)], { type: "image/png" }),
-      );
-      const canvas = document.createElement("canvas");
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-      const ctx = canvas.getContext("2d")!;
+      const bitmap = await createImageBitmap(new Blob([new Uint8Array(bytes)], { type: "image/png" }));
+      const target = document.createElement("canvas");
+      target.width = bitmap.width;
+      target.height = bitmap.height;
+      const ctx = target.getContext("2d")!;
       ctx.drawImage(bitmap, 0, 0);
-      const color = [
-        ...ctx.getImageData(canvas.width / 2, canvas.height / 2, 1, 1).data,
-      ];
+      const color = [...ctx.getImageData(target.width / 2, target.height / 2, 1, 1).data];
       bitmap.close();
       return color;
     },
@@ -120,14 +126,13 @@ async function metaTitleMatching(page: Page, pattern: RegExp): Promise<string> {
   return title;
 }
 
-async function decodedKeyframes(request: import("@playwright/test").APIRequestContext) {
-  return ((await (await request.get("/__test/decoded")).json()) as { keyframes: number }).keyframes;
-}
+const decodedKeyframes = async (request: APIRequestContext) =>
+  ((await (await request.get("/__test/decoded")).json()) as { keyframes: number }).keyframes;
 
-async function encoderStats(request: import("@playwright/test").APIRequestContext) {
-  const health = await (await request.get("/health")).json();
+async function encoderStats(request: APIRequestContext) {
+  const serial = await getSerial(request);
   const all = await (await request.get("/__test/encoder")).json();
-  return all[health.serial] as {
+  return all[serial] as {
     sessions: number;
     configs: number;
     keyframes: number;
@@ -136,13 +141,10 @@ async function encoderStats(request: import("@playwright/test").APIRequestContex
   };
 }
 
-test("built worker decodes delta frames and presents pixels after refresh", async ({
-  page,
-}) => {
+test("built worker decodes delta frames and presents pixels after refresh", async ({ page }) => {
   // The GOP's IDR is red and the color only turns green in later P frames,
   // so seeing green proves delta frames decode, not just key frames.
-  await page.goto("/");
-  await streaming(page);
+  await open(page);
   await expect.poll(async () => isGreen(await centerColor(page)), { timeout: 10_000 }).toBe(true);
   await expect.poll(async () => isRed(await centerColor(page)), { timeout: 10_000 }).toBe(true);
   await page.reload();
@@ -150,122 +152,73 @@ test("built worker decodes delta frames and presents pixels after refresh", asyn
   await expect.poll(async () => isGreen(await centerColor(page)), { timeout: 10_000 }).toBe(true);
 });
 
-test("a late-joining tab renders from the server's cached SPS/PPS", async ({
-  page,
-  context,
-  request,
-}) => {
+test("a late-joining tab renders from the server's cached SPS/PPS", async ({ page, context, request }) => {
   // Resets are ignored, so the encoder never resends its config: the only
   // way a second tab can decode is the cached config the server prepends to
   // a cached or periodic IDR.
-  await request.post("/__test/control", {
-    data: { encoder: { answerResets: false, keyframeIntervalFrames: 20 } },
-  });
-  await page.goto("/");
-  await streaming(page);
+  await request.post("/__test/control", { data: { encoder: { answerResets: false, keyframeIntervalFrames: 20 } } });
+  await open(page);
   const configsBefore = (await encoderStats(request)).configs;
-  const resetsBefore = (await (await request.get("/health")).json()).videoResetRequests;
+  const resetsBefore = (await health(request)).videoResetRequests;
   const late = await context.newPage();
   await late.goto("/");
   await streaming(late);
   await expect.poll(async () => isRed(await centerColor(late)) || isGreen(await centerColor(late))).toBe(true);
   expect((await encoderStats(request)).configs).toBe(configsBefore);
-  expect((await (await request.get("/health")).json()).videoResetRequests).toBe(resetsBefore);
+  expect((await health(request)).videoResetRequests).toBe(resetsBefore);
 });
 
-test("another tab's device switch refreshes both device lists", async ({
-  page,
-  context,
-  request,
-}) => {
+test("another tab's device switch refreshes both device lists", async ({ page, context, request }) => {
   await page.goto("/");
   const other = await context.newPage();
   await other.goto("/");
   await streaming(page);
   await streaming(other);
-  const health = await (await request.get("/health")).json();
-  const target = health.serial === "device-a" ? "device-b" : "device-a";
-  await other
-    .locator(".device-row")
-    .filter({ has: other.locator(".device-name", { hasText: target }) })
-    .locator(".device-row-main")
-    .click();
+  const target = otherSerial(await getSerial(request));
+  await switchDevice(other, target);
   await streaming(other);
   await streaming(page);
-  for (const tab of [page, other]) {
-    await expect(tab.locator(".device-row.current")).toContainText(target);
-  }
+  for (const tab of [page, other]) await expect(tab.locator(".device-row.current")).toContainText(target);
 });
 
-test("closing a tab during a drag releases only its input", async ({
-  page,
-  context,
-  request,
-}) => {
+test("closing a tab during a drag releases only its input", async ({ page, context, request }) => {
   await page.goto("/");
   const other = await context.newPage();
   await other.goto("/");
   await streaming(page);
   await streaming(other);
   const down = async (tab: Page) => {
-    const box = await tab.locator("canvas").first().boundingBox();
+    const box = await canvas(tab).boundingBox();
     await tab.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
     await tab.mouse.down();
   };
+  const actions = async (action: number) =>
+    (await packets(request)).filter((p: any) => p.type === 2 && p.action === action);
   await down(page);
   await down(other);
-  const downs = async () =>
-    (await (await request.get("/__test/packets")).json()).packets.filter(
-      (p: any) => p.type === 2 && p.action === 0,
-    );
-  await expect.poll(async () => (await downs()).length).toBe(2);
-  const ids = (await downs()).map((p: any) => p.pointerId);
+  await expect.poll(async () => (await actions(0)).length).toBe(2);
+  const ids = (await actions(0)).map((p: any) => p.pointerId);
   expect(new Set(ids).size).toBe(2);
   await page.close();
-  await expect
-    .poll(
-      async () =>
-        (await (await request.get("/__test/packets")).json()).packets.filter(
-          (p: any) => p.type === 2 && p.action === 1,
-        ).length,
-    )
-    .toBe(1);
+  await expect.poll(async () => (await actions(1)).length).toBe(1);
   await other.mouse.up();
-  await expect
-    .poll(
-      async () =>
-        (await (await request.get("/__test/packets")).json()).packets.filter(
-          (p: any) => p.type === 2 && p.action === 1,
-        ).length,
-    )
-    .toBe(2);
+  await expect.poll(async () => (await actions(1)).length).toBe(2);
 });
 
-test("server input failures survive the worker-to-React boundary", async ({
-  page,
-  request,
-}) => {
-  await page.goto("/");
-  await streaming(page);
+test("server input failures survive the worker-to-React boundary", async ({ page, request }) => {
+  await open(page);
   await request.post("/__test/control", { data: { reject: true } });
-  await page.getByRole("button", { name: "Home", exact: true }).click();
-  await expect(page.getByRole("alert")).toContainText(
-    "injected device input failure",
-  );
+  await button(page, "Home").click();
+  await expect(page.getByRole("alert")).toContainText("injected device input failure");
   await expect(page.locator("header .meta")).toContainText("streaming");
   await page.getByRole("button", { name: "Dismiss input error" }).click();
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
-test("a slow decoder recovers by elapsed time with a shallow queue", async ({
-  page,
-  request,
-}) => {
+test("a slow decoder recovers by elapsed time with a shallow queue", async ({ page, request }) => {
   // No periodic IDRs: every key frame after the first answers a reset, so a
   // recovery that ends can only have ended on a reset's key frame.
-  await request.post("/__test/control", {
-    data: { encoder: { keyframeIntervalFrames: 0 } },
-  });
+  await request.post("/__test/control", { data: { encoder: { keyframeIntervalFrames: 0 } } });
   test.setTimeout(40_000);
   await useSlowDecoder(page);
   await page.goto("/");
@@ -286,27 +239,20 @@ test("a slow decoder recovers by elapsed time with a shallow queue", async ({
   const stats = await encoderStats(request);
   expect(stats.resetKeyframes).toBeGreaterThanOrEqual(2);
   expect(stats.keyframes - stats.resetKeyframes).toBe(1);
-  const health = await (await request.get("/health")).json();
-  expect(health.videoResetRequests).toBeGreaterThan(1);
+  expect((await health(request)).videoResetRequests).toBeGreaterThan(1);
 });
 
-test("a soft recovery ends on a periodic key frame, decoded even while backlogged (#88)", async ({
-  page,
-  request,
-}) => {
+test("a soft recovery ends on a periodic key frame, decoded even while backlogged (#88)", async ({ page, request }) => {
   // Resets are ignored, so no new video session rebuilds the decoder: each
   // recovery can only end on a periodic IDR (every 20 frames, about 2 s)
   // that arrives while the worker drops frames behind a backlogged decoder.
-  await request.post("/__test/control", {
-    data: { encoder: { answerResets: false, keyframeIntervalFrames: 20 } },
-  });
+  await request.post("/__test/control", { data: { encoder: { answerResets: false, keyframeIntervalFrames: 20 } } });
   test.setTimeout(40_000);
   await useSlowDecoder(page);
   await page.goto("/");
   const meta = page.locator("header .meta");
   await metaTitleMatching(page, /recoveries [1-9]/);
-  const recoveries = async () =>
-    Number((await meta.getAttribute("title"))?.match(/recoveries (\d+)/)?.[1] ?? 0);
+  const recoveries = async () => Number((await meta.getAttribute("title"))?.match(/recoveries (\d+)/)?.[1] ?? 0);
   const before = { decoded: await decodedKeyframes(request), recoveries: await recoveries() };
 
   await page.waitForTimeout(7_000);
@@ -320,46 +266,32 @@ test("a soft recovery ends on a periodic key frame, decoded even while backlogge
   expect(stats.sessions).toBe(1);
 });
 
-test("structured API errors render as text and keep the stream mounted", async ({
-  page,
-}) => {
+test("structured API errors render as text and keep the stream mounted", async ({ page }) => {
   await page.route("**/api/orientation", (route) =>
     route.fulfill({
       status: 404,
       contentType: "application/json",
-      body: JSON.stringify({
-        ok: false,
-        error: { code: "not_found", message: "API route not found" },
-      }),
+      body: JSON.stringify({ ok: false, error: { code: "not_found", message: "API route not found" } }),
     }),
   );
-  await page.goto("/");
-  await streaming(page);
+  await open(page);
   await page.getByRole("button", { name: "Orientation" }).click();
-  await expect(page.locator(".orientation-panel .location-status")).toHaveText(
-    "API route not found",
-  );
-  await expect(page.locator("canvas").first()).toBeVisible();
+  await expect(page.locator(".orientation-panel .location-status")).toHaveText("API route not found");
+  await expect(canvas(page)).toBeVisible();
   await expect(page.locator("header .meta")).toContainText("streaming");
 });
 
 test("a device switch keeps open tool sections open", async ({ page, request }) => {
-  await page.goto("/");
-  await streaming(page);
-  const session = page.getByRole("button", { name: "Session", exact: true });
-  const location = page.getByRole("button", { name: "Location", exact: true });
+  await open(page);
+  const session = button(page, "Session");
+  const location = button(page, "Location");
   await session.click();
   await location.click();
   await expect(session).toHaveAttribute("aria-expanded", "true");
   await expect(location).toHaveAttribute("aria-expanded", "true");
 
-  const health = await (await request.get("/health")).json();
-  const target = health.serial === "device-a" ? "device-b" : "device-a";
-  await page
-    .locator(".device-row")
-    .filter({ has: page.locator(".device-name", { hasText: target }) })
-    .locator(".device-row-main")
-    .click();
+  const target = otherSerial(await getSerial(request));
+  await switchDevice(page, target);
   await expect(page.locator(".device-row.current")).toContainText(target);
   await streaming(page);
 
@@ -371,10 +303,7 @@ test("a device switch keeps open tool sections open", async ({ page, request }) 
 async function setPageHidden(page: Page, hidden: boolean) {
   await page.evaluate((value) => {
     Object.defineProperty(document, "hidden", { configurable: true, get: () => value });
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      get: () => (value ? "hidden" : "visible"),
-    });
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => (value ? "hidden" : "visible") });
     document.dispatchEvent(new Event("visibilitychange"));
   }, hidden);
 }
@@ -388,12 +317,9 @@ test("a hidden tab stops polling and refreshes as soon as it is visible again", 
     const path = new URL(request.url()).pathname;
     if (path === "/health" || path.startsWith("/api/")) polled.push(path);
   });
-  await page.goto("/");
-  await streaming(page);
+  await open(page);
   // Network loads once when opened; Location and Session poll every second.
-  for (const name of ["Network", "Location", "Session"]) {
-    await page.getByRole("button", { name, exact: true }).click();
-  }
+  for (const name of ["Network", "Location", "Session"]) await button(page, name).click();
   const pollers = ["/api/network", "/api/route", "/api/session", "/health"];
   await expect.poll(() => pollers.every((path) => polled.includes(path))).toBe(true);
 
@@ -410,9 +336,8 @@ test("a hidden tab stops polling and refreshes as soon as it is visible again", 
 });
 
 test("a route error keeps its own line and leaves the location status alone", async ({ page, request }) => {
-  await page.goto("/");
-  await streaming(page);
-  await page.getByRole("button", { name: "Location", exact: true }).click();
+  await open(page);
+  await button(page, "Location").click();
   // The fixture has no emulator, so applying the route's first fix fails.
   await request.post("/api/route", {
     data: { waypoints: [{ latitude: 37.5, longitude: 127 }, { latitude: 37.6, longitude: 127.1 }] },
@@ -431,9 +356,8 @@ test("a route error keeps its own line and leaves the location status alone", as
 });
 
 test("a device switch clears the previous session's route state at once", async ({ page, request }) => {
-  await page.goto("/");
-  await streaming(page);
-  const locationToggle = page.getByRole("button", { name: "Location", exact: true });
+  await open(page);
+  const locationToggle = button(page, "Location");
   // Tool panels stay mounted across a switch (#96), so the section is still
   // open afterwards; reopening it only if needed keeps the test independent
   // of that.
@@ -443,8 +367,7 @@ test("a device switch clears the previous session's route state at once", async 
   await openLocation();
   const routeError = page.locator(".route-error");
   const routeLine = page.locator(".route-panel .location-status");
-  const otherDevice = async () =>
-    (await (await request.get("/health")).json()).serial === "device-a" ? "device-b" : "device-a";
+  const otherDevice = async () => otherSerial(await getSerial(request));
   // The fixture has no emulator, so the route's first fix fails.
   const failRoute = async () => {
     await request.post("/api/route", {
@@ -475,11 +398,7 @@ test("a device switch clears the previous session's route state at once", async 
   await failRoute();
   await holdRoutePolls();
   const target = await otherDevice();
-  await page
-    .locator(".device-row")
-    .filter({ has: page.locator(".device-name", { hasText: target }) })
-    .locator(".device-row-main")
-    .click();
+  await switchDevice(page, target);
   await expect(page.locator(".device-row.current")).toContainText(target);
   await openLocation();
   await expect(routeError).toHaveCount(0);

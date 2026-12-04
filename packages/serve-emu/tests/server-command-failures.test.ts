@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { chmod, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -8,6 +8,7 @@ import {
   fakeScrcpy,
   response,
 } from "./helpers/server-harness.ts";
+import { withConsoleSpy as withErrorLog } from "./helpers/console.ts";
 
 // What a failing adb prints: host paths, its argument list, and a Java stack
 // trace. None of it may reach an API response; all of it must reach the log.
@@ -17,17 +18,6 @@ echo "stdout ${SECRET} adb $*"
 echo "java.lang.RuntimeException at ${SECRET}" >&2
 exit 1
 `;
-
-type ErrorLog = ReturnType<typeof spyOn<Console, "error">>;
-
-async function withErrorLog<T>(run: (log: ErrorLog) => Promise<T>): Promise<T> {
-  const log = spyOn(console, "error").mockImplementation(() => {});
-  try {
-    return await run(log);
-  } finally {
-    log.mockRestore();
-  }
-}
 
 function expectNoOutput(body: string): void {
   expect(body).not.toContain("SECRET-PATH");
@@ -87,7 +77,7 @@ describe("API responses for failing adb commands", () => {
     ];
     const h = await createHarness();
 
-    await withErrorLog(async (log) => {
+    await withErrorLog("error", async (log) => {
       for (const entry of cases) {
         log.mockClear();
         const res = await response(
@@ -129,7 +119,7 @@ describe("API responses for failing adb commands", () => {
     const token = "query-token-0123456789";
     const h = await createHarness({ token });
 
-    await withErrorLog(async (log) => {
+    await withErrorLog("error", async (log) => {
       const res = await response(h.request(`/api/screenshot?token=${token}`));
       expect(res.status).toBe(502);
       expect(log).toHaveBeenCalledTimes(1);
@@ -192,7 +182,7 @@ describe("API responses for a failing scrcpy startup", () => {
       },
     );
 
-    await withErrorLog(async (log) => {
+    await withErrorLog("error", async (log) => {
       for (const [path, payload] of [
         ["/api/devices/select", { serial: "emulator-5556" }],
         ["/api/avds/start", { avd: "Pixel_8" }],
