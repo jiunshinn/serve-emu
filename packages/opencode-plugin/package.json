@@ -1,0 +1,29 @@
+{
+  "name": "opencode-serve-emu",
+  "version": "0.0.1",
+  "private": true,
+  "description": "OpenCode Desktop plugin spike for embedding serve-emu Android emulator streams",
+  "license": "Apache-2.0",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./gui-experimental": "./dist/gui-experimental.cjs"
+  },
+  "files": [
+    "src",
+    "dist/gui-experimental.cjs"
+  ],
+  "scripts": {
+    "build": "vite build",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.4.3"
+  },
+  "devDependencies": {
+    "effect": "4.1.0",
+    "solid-js": "^1.9.17",
+    "vite": "^7.3.7",
+    "vite-plugin-solid": "^2.11.10"
+  }
+}
