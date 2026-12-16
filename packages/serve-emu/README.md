@@ -2,6 +2,11 @@
 
 # serve-emu
 
+[![CI](https://github.com/jiunshinn/serve-emu/actions/workflows/ci.yml/badge.svg)](https://github.com/jiunshinn/serve-emu/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/serve-emu.svg)](https://www.npmjs.com/package/serve-emu)
+[![npm downloads](https://img.shields.io/npm/dm/serve-emu.svg)](https://www.npmjs.com/package/serve-emu)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/jiunshinn/serve-emu/blob/main/LICENSE)
+
 Host your Android emulator or attached Android device for agent workflows like Codex, Cursor, Claude Desktop, and browser-based QA. `serve-emu` streams the screen locally, over your LAN, or through your tunnel of choice, then accepts low-latency input and device-control commands over HTTP and WebSocket.
 
 

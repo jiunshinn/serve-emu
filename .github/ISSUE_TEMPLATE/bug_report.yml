@@ -1,0 +1,49 @@
+name: Bug Report
+description: Report a streaming, input, API, CLI, or UI bug in serve-emu
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Describe the bug and what you expected to happen instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      description: Exact command used to start serve-emu and steps to trigger the issue.
+      placeholder: |
+        1. Run `bunx serve-emu@latest ...`
+        2. Open http://localhost:3300
+        3. ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: serve-emu version or commit SHA
+      placeholder: "e.g. 0.2.0 or 71adcd7"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Host OS, Bun/Node versions, browser, and Android device or emulator details.
+      value: |
+        - Host OS:
+        - Bun / Node.js version:
+        - Browser and version:
+        - Device / Emulator & Android version:
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or adb devices output
+      description: Paste relevant logs or `adb devices` output (redact serials if needed).
+      render: shell
+    validations:
+      required: false
