@@ -8,6 +8,30 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html):
 - `minor` for backwards-compatible user-facing features or APIs
 - `major` for breaking CLI, HTTP API, WebSocket protocol, package, or runtime behavior
 
+## 0.2.0 - 2026-12-16
+
+### Added
+
+- Multi-device streaming and routing under `/d/<serial>/`, a live `/grid` dashboard for device tiles, and per-device stream quality controls via `/api/stream-quality`.
+- Opt-in macOS `--host-capture` VideoToolbox encoding for Android emulators.
+- Deep-link opening via Android `VIEW` intents (`/api/deep-link`), simulated FCM push notifications, and a Push & Deep Links UI panel.
+- Camera image (QR code) upload to running emulators and AVD camera selection from the UI and API.
+- Reusable `serve-emu` agent skill (`skills/serve-emu/SKILL.md`) and agent quickstart docs.
+- `--single-server` benchmark mode and server-cost benchmarks for multi-client, multi-device workloads.
+- Security policy (`SECURITY.md`), Code of Conduct, and GitHub issue/PR templates.
+
+### Changed
+
+- Overhauled the scrcpy startup handshake, push frame pump, worker reconnect, and streaming/decode/input/HTTP hot paths to reduce latency and copy overhead.
+- Precompressed static JavaScript and CSS assets and reduced the UI bundle size for device grids and tiles.
+- Replaced agent-facing prose checks with executable architecture and route-derived tests.
+
+### Fixed
+
+- Improved scrcpy stream recovery, isolated WebSocket viewers, and refused attaching to devices already streamed by another scrcpy session.
+- Confirmed requested orientation before reporting success, awaited owned emulator cleanup on shutdown, and canceled opening device streams before stopping an emulator.
+- Fixed logcat SSE final-batch delivery, held-key release when session replay ends or cancels, finite antipodal route interpolation, `geo fix` formatting, and camera file validation before boot.
+
 ## 0.1.0 - 2026-10-04
 
 ### Added
