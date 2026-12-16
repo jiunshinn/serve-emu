@@ -13,7 +13,7 @@ body:
     id: repro
     attributes:
       label: Steps to reproduce
-      description: Exact command used to start serve-emu and steps to trigger the issue.
+      description: Exact command used to start serve-emu (redact any `--token` or `SERVE_EMU_TOKEN` values) and steps to trigger the issue.
       placeholder: |
         1. Run `bunx serve-emu@latest ...`
         2. Open http://localhost:3300
@@ -43,7 +43,7 @@ body:
     id: logs
     attributes:
       label: Logs or adb devices output
-      description: Paste relevant logs or `adb devices` output (redact serials if needed).
+      description: Paste relevant logs or `adb devices` output (redact device serials, `--token` / `SERVE_EMU_TOKEN` values, and any token in preview URLs).
       render: shell
     validations:
       required: false
