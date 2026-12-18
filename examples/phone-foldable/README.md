@@ -10,7 +10,7 @@ This tiny offline app has an intentional layout bug: **Continue** has a fixed ho
 
 ## 2. Serve the devices
 
-Run the demo against the [v0.2.0 GitHub release](https://github.com/jiunshinn/serve-emu/releases/tag/v0.2.0). From the **repository root**, create a separate checkout of that tag without switching branches in this checkout. npm's `latest` tag is not required:
+Run the demo against the [v0.2.0 GitHub release](https://github.com/jiunshinn/serve-emu/releases/tag/v0.2.0). From the **repository root**, create a separate checkout of that tag without switching branches in this checkout. With both emulators online, the CLI requires `-s` to select the primary device. Replace `emulator-5554` with your phone serial.
 
 ```sh
 git fetch https://github.com/jiunshinn/serve-emu.git tag v0.2.0
@@ -18,10 +18,12 @@ git worktree add --detach ../serve-emu-v0.2.0 v0.2.0
 cd ../serve-emu-v0.2.0
 bun install --frozen-lockfile
 bun run --filter serve-emu setup
-bun run packages/serve-emu/src/cli.ts
+bun run packages/serve-emu/src/cli.ts -s emulator-5554
 ```
 
-Open [the live grid](http://127.0.0.1:3300/grid). The two devices stream side by side. Clicking a tile opens that device's controls. Commands in this demo target each serial **separately**, not with synchronized input.
+The grid streams every online device and can change its stream quality. Check `adb devices -l` again. If other devices are online, skip the grid and go directly to step 3. The capture script only targets the two serials you supply.
+
+If only the two demo emulators are online, open [the live grid](http://127.0.0.1:3300/grid). The two devices stream side by side. Clicking a tile opens that device's controls. Commands in this demo target each serial **separately**, not with synchronized input.
 
 ## 3. Capture the same screen on both devices
 
