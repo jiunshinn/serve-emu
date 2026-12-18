@@ -7,25 +7,30 @@
 [![npm downloads](https://img.shields.io/npm/dm/serve-emu.svg)](https://www.npmjs.com/package/serve-emu)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/jiunshinn/serve-emu/blob/main/LICENSE)
 
-Host your Android emulator or attached Android device for agent workflows like Codex, Cursor, Claude Desktop, and browser-based QA. `serve-emu` streams the screen locally, over your LAN, or through your tunnel of choice, then accepts low-latency input and device-control commands over HTTP and WebSocket.
+**Run Android app checks across emulators and real devices. Watch live in your browser and drive them from a coding agent.**
 
+Stream your Android devices side by side, run the same app flow on each, and capture what changed. Use the browser UI yourself or let Codex, Claude Code, or Cursor inspect the screen and send input through the HTTP API.
 
+![Illustration of the checkout demo: Continue is off-screen on the phone and visible on the unfolded foldable](https://raw.githubusercontent.com/jiunshinn/serve-emu/main/examples/phone-foldable/comparison.svg)
 
-https://github.com/user-attachments/assets/f8e930cc-13db-4ab2-836e-2b82a47636d1
+### Try it: one checkout, two Android layouts
 
-An agent drives a real Android emulator through the HTTP API: it opens Settings, turns on dark theme, changes the font scale, and searches Google Maps. The footage plays at 1.25× speed.
+Open the same deep link on a phone and an unfolded foldable. The demo app has an intentional bug: **Continue** falls outside the checkout card on the phone but fits on the larger display. Watch both devices in the live grid and save one screenshot from each.
 
+**[Run the phone/foldable demo](https://github.com/jiunshinn/serve-emu/blob/main/examples/phone-foldable/README.md)** for the sample APK, step-by-step setup, and a copy-paste agent prompt.
 
+**Downstream use:** [Expo Device Hub](https://expo.dev/blog/xcode-27-device-hub-expo-device-hub) uses a [fork of serve-emu](https://www.npmjs.com/package/expo-device-hub?activeTab=readme) for its Android streaming and input. [Callstack Mobile Dev](https://github.com/callstackincubator/mobile-dev/blob/main/THIRD_PARTY_NOTICES.md) ships a Node.js port of serve-emu v0.0.6.
+
+### Start with one device
+
+With **Bun 1.3.13+**, **adb** on your PATH, and an emulator or device visible in `adb devices`:
 
 ```sh
 bunx serve-emu@latest
-# or: npx serve-emu@latest
-# -> Preview at http://localhost:3300
+# Open http://127.0.0.1:3300
 ```
 
-Use `@latest` for one-off runs so Bun/npm fetches the newest published version instead of reusing a cached or locally installed copy.
-
-`serve-emu` starts the vendored scrcpy server on the device, opens an adb forward tunnel, forwards H.264 frames over WebSockets, and decodes them in the browser with WebCodecs. Input events are written directly to scrcpy's control socket instead of shelling out to `adb shell input`, keeping taps, swipes, text, and key events responsive enough for agents.
+`npx serve-emu@latest` also works, but still needs Bun. For the multi-device demo, use the [v0.2.0 GitHub release](https://github.com/jiunshinn/serve-emu/releases/tag/v0.2.0) as described in the demo guide.
 
 ## Status
 
