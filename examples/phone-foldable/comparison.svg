@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="800" height="356" viewBox="0 0 800 356" role="img" aria-labelledby="title desc">
+  <title id="title">One checkout, two Android layouts</title>
+  <desc id="desc">Illustration: the Continue button is missing on the narrow phone and visible on the unfolded foldable.</desc>
+  <rect width="800" height="356" rx="20" fill="#101a2b"/>
+  <g font-family="system-ui, -apple-system, sans-serif">
+    <text x="40" y="46" font-size="23" font-weight="700" fill="#fff">One checkout, two Android layouts</text>
+    <text x="40" y="72" font-size="14" fill="#afc2dc">serveemu-demo://checkout · expected result, illustrated</text>
+    <rect x="40" y="96" width="248" height="214" rx="18" fill="#26364f"/>
+    <rect x="307" y="96" width="453" height="214" rx="18" fill="#26364f"/>
+    <text x="58" y="124" font-size="14" font-weight="700" fill="#dde9fb">PHONE</text>
+    <text x="325" y="124" font-size="14" font-weight="700" fill="#dde9fb">UNFOLDED FOLDABLE</text>
+    <rect x="57" y="140" width="214" height="118" rx="10" fill="#eff4fc"/>
+    <rect x="324" y="140" width="419" height="118" rx="10" fill="#eff4fc"/>
+    <g fill="#19243b" font-weight="700" font-size="22">
+      <text x="72" y="172">Checkout</text><text x="339" y="172">Checkout</text>
+    </g>
+    <rect x="72" y="187" width="184" height="54" rx="8" fill="#fff"/>
+    <rect x="339" y="187" width="389" height="54" rx="8" fill="#fff"/>
+    <g fill="#19243b" font-size="15">
+      <text x="84" y="220">Total: £24.00</text><text x="351" y="220">Total: £24.00</text>
+    </g>
+    <rect x="614" y="198" width="101" height="32" rx="7" fill="#3257bc"/>
+    <text x="664.5" y="219" fill="#fff" font-weight="700" text-anchor="middle" font-size="13">Continue</text>
+    <text x="58" y="285" fill="#ffc49c" font-weight="700" font-size="14">Continue is off-screen</text>
+    <text x="325" y="285" fill="#a6ebc6" font-weight="700" font-size="14">Continue is visible</text>
+    <text x="40" y="336" fill="#afc2dc" font-size="13">Two device views, independently controlled from one serve-emu server.</text>
+  </g>
+</svg>
