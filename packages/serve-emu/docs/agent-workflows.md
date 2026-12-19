@@ -125,6 +125,8 @@ A screen change alone cannot prove that a particular task succeeded. Prefer a sp
 After an action, the observer checks for a consistent result on two reads at least 100 ms apart.
 An unrelated timer can change between reads. The server still checks the entire tree before sending input.
 An empty capture cannot confirm an action. The server continues checking until it gets a valid result or reaches the deadline.
+Android can keep layout nodes on a blank screen. Their resource IDs alone cannot confirm a screen change.
+Use an explicit `waitFor` selector to check for a specific resource ID.
 The default reader performs a slower Android dump and accepts one matching tree.
 The verification timeout starts after the control write. It defaults to 5,000 ms and accepts 1–15,000 ms.
 A timeout or lost response can follow a successful action. Check the result without sending more input.

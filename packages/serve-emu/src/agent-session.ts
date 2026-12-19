@@ -37,6 +37,15 @@ function sameScreen(a: Capture, b: Capture): boolean {
     isDeepStrictEqual(a.nodes, b.nodes);
 }
 
+// Android can retain the content frame and navigation background on a blank
+// screen. Keep their IDs for selector matching, but require more for a change.
+function hasScreenContent(capture: Capture): boolean {
+  return capture.nodes.some((node) =>
+    node.text.trim() || node.contentDescription.trim() || node.clickable ||
+    node.focused || node.checked !== undefined || node.selected,
+  );
+}
+
 function stableResult(before: Capture, first: Capture, next: Capture, selector?: AgentWait["waitFor"]): boolean {
   if (first.windowId !== next.windowId || first.width !== next.width || first.height !== next.height ||
       first.nodes[0]?.packageName !== next.nodes[0]?.packageName) return false;
@@ -327,7 +336,7 @@ export class AgentSession {
           observation = next.observation;
           const found = waitFor
             ? next.capture.nodes.some((node) => matchesSelector(node, waitFor))
-            : previous && !sameScreen(next.capture, previous);
+            : previous && hasScreenContent(next.capture) && !sameScreen(next.capture, previous);
           if (found) {
             // Verify the same result twice. An unrelated clock or animation
             // must not reset the candidate on every poll.

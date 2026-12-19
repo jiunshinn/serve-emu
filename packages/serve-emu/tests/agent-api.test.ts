@@ -498,3 +498,33 @@ test.each(["act", "wait"])("a session change during %s preserves the conflict re
     await switching;
   }
 });
+
+describe("blank Android windows", () => {
+  const frame = {
+    ...baseNode, text: "", className: "android.widget.FrameLayout", resourceId: "android:id/content",
+  };
+  const background = {
+    ...frame, id: "1", className: "android.view.View", resourceId: "android:id/navigationBarBackground",
+  };
+
+  test.each([true, false])("layout-only nodes cannot verify a change (observer %s)", async (observer) => {
+    let reads = 0;
+    const h = await createHarness({}, { loadAccessibility: async () => ({
+      ...screen(), ...(observer && { width: 720, height: 1280 }),
+      nodes: ++reads <= 2 ? [baseNode] : [frame, background],
+    }) });
+    const result = await act(h, { ...tap((await observe(h)).snapshot), timeoutMs: 280 });
+    expect(result.body.verification).toBe("timeout");
+    expect(h.session.fakeControlSocket.writes).toHaveLength(2);
+  });
+
+  test("waits through a blank window until content appears", async () => {
+    let reads = 0;
+    const h = await createHarness({}, { loadAccessibility: async () => ({
+      ...screen(), nodes: ++reads <= 2 ? [baseNode] : reads === 3 ? [frame] : [{ ...baseNode, text: "Loaded" }],
+    }) });
+    const result = await act(h, tap((await observe(h)).snapshot));
+    expect(result.body.verification).toBe("changed");
+    expect(result.body.observation.elements[0].name).toBe("Loaded");
+  });
+});
