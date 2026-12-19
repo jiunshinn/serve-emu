@@ -184,7 +184,6 @@ const resetSessionResources = () => {
   sawKeyframe = false;
   frameIdx = 0;
   lastDecoderRecoveryAt = Number.NEGATIVE_INFINITY;
-  lastKeyframeRequestAt = Number.NEGATIVE_INFINITY;
   droppingUntilKeyframe = false;
   resetTickCounters();
   controlDropNotifiedGeneration = null;
@@ -196,7 +195,11 @@ const beginWorkerGeneration = (
   at = epochNowMs(),
 ): number => {
   lifecycle = beginStreamGeneration(lifecycle, { phase, reason, at });
-  if (reason !== "decoder-recovery") recoveryCount = 0;
+  // Replacing the decoder must not bypass the shared encoder's reset cooldown.
+  if (reason !== "decoder-recovery") {
+    recoveryCount = 0;
+    lastKeyframeRequestAt = Number.NEGATIVE_INFINITY;
+  }
   resetSessionResources();
   lastPostedStatus = null;
   postLifecycle();
@@ -277,7 +280,7 @@ const recoverToKeyframe = () => {
   requestKeyframe(lifecycle.generation);
 };
 
-// Hard recovery: the decoder itself errored. Tear it down and rebuild from
+// Hard recovery: the decoder failed, stalled or filled up. Rebuild from
 // the next keyframe's SPS/PPS.
 const beginDecoderRecovery = () => {
   const now = performance.now();
@@ -473,9 +476,12 @@ const feedFrame = (raw: ArrayBuffer, generation: number) => {
     dropping: droppingUntilKeyframe,
     isKey,
     decoderReady: decoder?.state === "configured",
-    backlogged: () =>
-      streamPerformance.shouldRecover(decoder?.decodeQueueSize ?? 0, recvMs),
+    recovery: streamPerformance.decodeRecovery(decoder?.decodeQueueSize ?? 0, recvMs),
   });
+  if (admission.action === "replace") {
+    beginDecoderRecovery();
+    return;
+  }
   if (admission.action === "drop") {
     if (admission.requestKeyframe) requestKeyframe(generation);
     return;

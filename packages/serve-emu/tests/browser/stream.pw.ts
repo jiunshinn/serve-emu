@@ -93,17 +93,17 @@ test("the compact grid streams both devices without mounting full controls", asy
 });
 
 /** Loads the stream worker with the fixture's never-outputting VideoDecoder. */
-async function useSlowDecoder(page: Page) {
-  await page.addInitScript(() => {
+async function useSlowDecoder(page: Page, mode: "always" | "once" = "always") {
+  await page.addInitScript((mode) => {
     const NativeWorker = window.Worker;
     window.Worker = class extends NativeWorker {
       constructor(url: string | URL, options?: WorkerOptions) {
         const next = new URL(url, location.href);
-        if (options?.name === "stream-worker") next.searchParams.set("slow", "1");
+        if (options?.name === "stream-worker") next.searchParams.set("slow", mode);
         super(next, options);
       }
     };
-  });
+  }, mode);
 }
 
 /**
@@ -240,6 +240,16 @@ test("a slow decoder recovers by elapsed time with a shallow queue", async ({ pa
   expect(stats.resetKeyframes).toBeGreaterThanOrEqual(2);
   expect(stats.keyframes - stats.resetKeyframes).toBe(1);
   expect((await health(request)).videoResetRequests).toBeGreaterThan(1);
+});
+
+test("the worker replaces a silently stalled decoder without a new video session (#247)", async ({ page, request }) => {
+  // Only closing the stalled decoder makes the native decoder available.
+  await request.post("/__test/control", { data: { encoder: { answerResets: false, keyframeIntervalFrames: 10 } } });
+  await useSlowDecoder(page, "once");
+  await page.goto("/");
+  await expect.poll(() => decodedKeyframes(request)).toBeGreaterThanOrEqual(2);
+  await streaming(page);
+  expect((await encoderStats(request)).sessions).toBe(1);
 });
 
 test("a soft recovery ends on a periodic key frame, decoded even while backlogged (#88)", async ({ page, request }) => {

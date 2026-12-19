@@ -317,9 +317,11 @@ unavailable until synchronization succeeds. They exclude device capture/encoding
 and compositor scanout. Decode and presentation-wait p95 use only the browser's
 local clock and need no synchronization.
 
-The worker sheds queued decode work by waiting for a keyframe when pending decode
-age exceeds 250 ms (with a hard cap of 48 queued operations). An idle hardware
-pipeline with no queued decode work does not trigger recovery.
+The worker waits for a keyframe when pending decode age exceeds 250 ms.
+Before each submission, the worker checks for a full queue (48 operations)
+or three seconds of queued work without decoder output. In either case, it
+closes the decoder and waits for a fresh keyframe to rebuild it.
+An empty decode queue does not trigger recovery.
 
 ## Golden byte sequences
 

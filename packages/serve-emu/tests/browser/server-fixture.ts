@@ -61,6 +61,7 @@ const openScrcpy = async (serial: string): Promise<ScrcpySession> => {
 // to decode is reported to /__test/decoded, so a test can tell whether the
 // key frame that ends a recovery was decoded or dropped.
 const slowDecoder = `
+const NativeDecoder = globalThis.VideoDecoder;
 globalThis.VideoDecoder = class {
   state = "unconfigured"; decodeQueueSize = 0;
   configure() { this.state = "configured"; }
@@ -68,7 +69,11 @@ globalThis.VideoDecoder = class {
     this.decodeQueueSize++;
     if (chunk && chunk.type === "key") fetch("/__test/decoded", { method: "POST" }).catch(() => {});
   }
-  close() { this.state = "closed"; this.decodeQueueSize = 0; }
+  close() {
+    this.state = "closed";
+    this.decodeQueueSize = 0;
+    if (new URL(location.href).searchParams.get("slow") === "once") globalThis.VideoDecoder = NativeDecoder;
+  }
 };
 `;
 let decodedKeyframes = 0;
