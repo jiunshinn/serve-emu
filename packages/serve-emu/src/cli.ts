@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { parseArgs } from "node:util";
+import { resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import {
   displayHost,
@@ -49,6 +50,7 @@ export function parseCliArgs(argv: string[]) {
       "bit-rate": { type: "string", default: String(SCRCPY_DEFAULTS.bitRate) },
       "max-size": { type: "string", default: String(SCRCPY_DEFAULTS.maxSize) },
       "host-capture": { type: "boolean" },
+      "agent-bridge": { type: "string" },
       "key-frame-interval": { type: "string", default: String(SCRCPY_DEFAULTS.keyFrameInterval) },
       "repeat-frame-ms": { type: "string", default: String(SCRCPY_DEFAULTS.repeatFrameMs) },
       "max-devices": { type: "string", default: String(DEFAULT_MAX_DEVICES) },
@@ -136,6 +138,7 @@ export function serverOptions(
   return {
     ...startup,
     hostCapture: values["host-capture"],
+    agentBridge: values["agent-bridge"],
     port: Number(values.port),
     allowedHosts: values["allowed-host"],
     maxFps: numberOption(values, "max-fps", SCRCPY_DEFAULTS.maxFps),
@@ -184,6 +187,7 @@ Usage:
   serve-emu --avd-list
   serve-emu --running-avds
   serve-emu --webcam-list
+  serve-emu run <flow.json> [-s <serial>] [--url <origin>]
 
 Options:
   -p, --port <port>      Port to listen on (default: 3300)
@@ -204,6 +208,9 @@ Options:
                          addresses, localhost, and --host are always accepted;
                          other names are rejected to block DNS rebinding.
   -s, --serial <serial>  adb device serial (defaults to the only booted device)
+      --agent-bridge <jar>
+                         Experimental. Read the screen through a persistent
+                         Android observer. Use a trusted observer JAR only.
       --allow-shared-device
                          Stream a device even when another scrcpy session
                          (another serve-emu or a desktop scrcpy) already
@@ -306,6 +313,14 @@ async function main(values: CliValues) {
 
   if (values.avd && values.serial) {
     throw new Error("Use either --avd to launch an emulator or --serial to attach to an existing device, not both.");
+  }
+
+  if (values["agent-bridge"] !== undefined) {
+    const path = resolve(values["agent-bridge"]);
+    if (!(await Bun.file(path).exists())) {
+      throw new Error("Cannot read the observer JAR. Run 'bun run --filter serve-emu build:observer' in the repository.");
+    }
+    values["agent-bridge"] = path;
   }
 
   if (cameraRequested) {
@@ -424,6 +439,10 @@ function isParseArgsError(err: unknown): err is TypeError & { code: string } {
 
 /** Runs the CLI for `argv`; errors carry a one-line, user-facing message. */
 export async function runCli(argv: string[]): Promise<void> {
+  if (argv[0] === "run") {
+    const { runAgentCommand } = await import("./agent-run.ts");
+    return runAgentCommand(argv.slice(1));
+  }
   let values: CliValues;
   try {
     values = parseCliArgs(argv);

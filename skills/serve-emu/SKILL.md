@@ -41,13 +41,29 @@ Useful discovery commands before starting:
 ```sh
 bunx serve-emu@latest --avd-list
 bunx serve-emu@latest --running-avds
-curl -s "$BASE/api"          # Full endpoint index
-curl -s "$BASE/api/devices"  # Connected devices and available AVDs
+curl -s "$BASE/api"          # Active device and stream size
+curl -s "$BASE/api/devices"  # Connected devices
 ```
 
 Wait until `/health` reports a connected device before sending actions.
 
 ## 2. Core Loop: Observe → Act → Verify
+
+### Use a guarded action when available
+
+Read a fresh screen with `GET /api/agent/observe`. Use its `snapshot` and the target's `ref` together.
+Set `waitFor` to the expected result. Check for `verification: "matched"` before the next step.
+
+```sh
+curl -s "$BASE/api/agent/observe"
+# Replace the snapshot ID and reference with the values from that screen.
+curl -s -X POST "$BASE/api/agent/act" -H 'Content-Type: application/json' \
+  -d '{"snapshot":"REPLACE","action":{"type":"tap","ref":"@1"},"waitFor":{"text":"Welcome"}}'
+```
+
+Use the returned observation for the next step. Read again after a stale snapshot or a device switch.
+Never repeat an action automatically after a timeout or lost response. Use `POST /api/agent/wait` for another check without input.
+Use the accessibility endpoints below if the server returns `404` for the observation.
 
 ### Prefer accessibility selectors over blind coordinates
 

@@ -148,33 +148,54 @@ describe("startServer multi-device routing", () => {
     expect((await response(h.request("/d/B/health"))).status).toBe(200);
   });
 
-  test("a prefixed stream cannot switch devices", async () => {
-    const h = await multiDeviceHarness();
-    const res = await json(
-      postJson(h, "/d/B/api/devices/select", { serial: "C" }),
-    );
-    expect(res.status).toBe(409);
-    expect(res.body.error).toMatchObject({ code: "conflict", reason: "device-pinned" });
-    expect(h.opensOf("C")).toHaveLength(0);
-  });
-
-  test("a prefixed stream refuses to boot an emulator it would select", async () => {
-    const launched: string[] = [];
-    const h = await multiDeviceHarness(
-      {},
-      {
+  for (const serial of ["A", "B"]) {
+    test(`/d/${serial} cannot switch devices or boot a device for selection`, async () => {
+      const launched: string[] = [];
+      const h = await multiDeviceHarness({}, {
         startEmulator: async (opts) => {
           launched.push(opts.avd);
-          throw new Error("must not launch");
+          return { serial: "C", proc: null, ownsProcess: false, stop: async () => {} };
         },
-      },
+      });
+      const api = `/d/${serial}/api`;
+      for (const [path, body] of [
+        ["devices/select", { serial: "C" }],
+        ["avds/start", { avd: "pixel" }],
+        ["avds/start", { avd: "pixel", select: true }],
+      ] as const) {
+        const res = await json(postJson(h, `${api}/${path}`, body));
+        expect(res.status).toBe(409);
+        expect(res.body.error).toMatchObject({ code: "conflict", reason: "device-pinned" });
+      }
+      expect(launched).toEqual([]);
+      const started = await json(postJson(h, `${api}/avds/start`, { avd: "pixel", select: false }));
+      expect(started.status).toBe(200);
+      expect(launched).toEqual(["pixel"]);
+      expect(h.started.deviceSerial).toBe("A");
+      expect(h.opensOf("C")).toHaveLength(0);
+    });
+  }
+
+  test("a pinned emulator releases its own slot after stop and can reopen", async () => {
+    const serial = "emulator-5556";
+    const other = "emulator-5558";
+    const killed: string[] = [];
+    const h = await multiDeviceHarness(
+      { serials: ["emulator-5554", serial, other], maxDevices: 2 },
+      { stopEmulator: async (target) => { killed.push(target); } },
     );
-    const res = await json(
-      postJson(h, "/d/B/api/avds/start", { avd: "pixel" }),
-    );
-    expect(res.status).toBe(409);
-    expect(res.body.error).toMatchObject({ reason: "device-pinned" });
-    expect(launched).toEqual([]);
+    const stop = (target: string) => postJson(h, `/d/${target}/api/avds/stop`, { serial: target });
+    const first = await json(h.request(`/d/${serial}/health`));
+    expect(first.status).toBe(200);
+    expect((await stop(serial)).status).toBe(200);
+    expect(h.opensOf(serial)[0]!.closeCalls).toBe(1);
+    expect((await json(h.request(`/d/${other}/health`))).status).toBe(200);
+    expect((await stop(other)).status).toBe(200);
+    expect(killed).toEqual([serial, other]);
+    const reopened = await json(h.request(`/d/${serial}/health`));
+    expect(reopened.status).toBe(200);
+    expect(reopened.body.generation).not.toBe(first.body.generation);
+    expect(h.opensOf(serial)).toHaveLength(2);
   });
 
   test("stopping an emulator through another prefix stops its streams", async () => {

@@ -1,9 +1,10 @@
 import type { AccessibilitySnapshot } from "../accessibility.ts";
+import { AgentSession } from "../agent-session.ts";
 import type { ApplyLocationOptions } from "../api/dependencies.ts";
 import { loadDeviceGrid } from "../device-grid.ts";
 import type { DeviceSessionManager } from "../device-session-context.ts";
 import type { RunningAvd } from "../emulator.ts";
-import type { Gesture } from "../input.ts";
+import type { Gesture, Screen } from "../input.ts";
 import type { GeoFix } from "../location.ts";
 import { readJsonLimited } from "../request-body.ts";
 import type { Device, DeviceGridResponse } from "../shared/api-contracts.ts";
@@ -17,10 +18,8 @@ import type { DeviceContext } from "./types.ts";
 export function createSessionServices(deps: {
   sessions: DeviceSessionManager<DeviceContext>;
   maxJsonBodyBytes: number;
-  loadAccessibility: (
-    serial: string,
-    signal: AbortSignal,
-  ) => Promise<AccessibilitySnapshot>;
+  loadAccessibility: (context: DeviceContext) => Promise<AccessibilitySnapshot>;
+  nativeSize?: (serial: string, signal: AbortSignal) => Promise<Screen | null>;
   setLocation: (
     serial: string,
     fix: GeoFix,
@@ -34,6 +33,7 @@ export function createSessionServices(deps: {
     sessions,
     maxJsonBodyBytes,
     loadAccessibility,
+    nativeSize,
     setLocation,
     listDevices,
     listAvds,
@@ -103,10 +103,14 @@ export function createSessionServices(deps: {
   const readAccessibilitySnapshot = async (
     context: DeviceContext,
     cacheMs = 5_000,
+    afterPending = false,
+    waiter?: AbortSignal,
   ) => {
     const snapshot = await context.readAccessibilitySnapshot(
-      loadAccessibility,
+      () => loadAccessibility(context),
       cacheMs,
+      afterPending,
+      waiter,
     );
     sessions.assertCurrent(context);
     return snapshot;
@@ -123,8 +127,25 @@ export function createSessionServices(deps: {
       throw new Error(`session is ${context.status}`);
     }
     const accepted = context.inputQueue.enqueue(gesture, { ...context.screen });
+    context.invalidateScreen();
     if (record) context.recorder.recordGesture(accepted.gesture, source);
     return accepted;
+  };
+
+  const agents = new WeakMap<DeviceContext, AgentSession>();
+  const agent = (context: DeviceContext) => {
+    sessions.assertCurrent(context);
+    let session = agents.get(context);
+    if (!session) {
+      session = new AgentSession(
+        context,
+        (afterPending, signal) => readAccessibilitySnapshot(context, 0, afterPending, signal),
+        (gesture, record, source) => enqueueGesture(context, gesture, source, record),
+        nativeSize && ((signal) => nativeSize(context.serial, signal)),
+      );
+      agents.set(context, session);
+    }
+    return session;
   };
 
   /** The one place a location is applied, for REST and for session replay. */
@@ -147,6 +168,7 @@ export function createSessionServices(deps: {
   };
 
   return {
+    agent,
     deviceGrid,
     readJsonBody,
     runForContext,

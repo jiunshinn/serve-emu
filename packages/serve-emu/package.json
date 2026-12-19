@@ -38,6 +38,7 @@
     "dev:ui": "vite",
     "start": "bun run src/cli.ts",
     "build:ui": "vite build && bun run scripts/precompress-ui.ts",
+    "build:observer": "bun run scripts/build-observer.ts",
     "build": "bun run build:ui",
     "docs:sync": "bun run scripts/sync-readme.ts --write",
     "docs:check": "bun run scripts/sync-readme.ts --check",
@@ -55,6 +56,7 @@
     "prepublishOnly": "bun run check",
     "test:browser": "playwright test",
     "bench:server": "bun run scripts/bench-server.ts",
+    "bench:agent": "bun run scripts/bench-agent.ts",
     "bench:stream": "bun run scripts/bench-stream.ts"
   },
   "files": [

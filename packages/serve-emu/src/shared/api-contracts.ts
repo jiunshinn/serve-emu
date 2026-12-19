@@ -58,7 +58,24 @@ export type AccessibilitySelector = {
   packageName?: string;
   clickable?: boolean;
   enabled?: boolean;
+  checked?: boolean;
+  focused?: boolean;
+  selected?: boolean;
   index?: number;
+};
+
+/** Element numbers only have meaning within the snapshot that issued them. */
+export type AgentAction =
+  | { type: "tap"; ref: string }
+  | Extract<Gesture, { type: "back" | "home" | "recents" | "swipe" | "text" }>;
+export type AgentWait = {
+  waitFor: Omit<AccessibilitySelector, "id" | "index">;
+  timeoutMs?: number;
+};
+export type AgentActionRequest = Partial<AgentWait> & {
+  snapshot: string;
+  action: AgentAction;
+  record?: boolean;
 };
 export type AppliedGeoFix = GeoFix & { appliedAt: string };
 
@@ -198,6 +215,9 @@ export type ApiContractMap = {
     POST: E<undefined, ScreenshotBase64Response | BinaryPngResponse>;
   };
   "/api/foreground": { GET: E<undefined, ForegroundResponse> };
+  "/api/agent/observe": { GET: E<undefined, AgentObservation> };
+  "/api/agent/act": { POST: E<AgentActionRequest, AgentActionResult> };
+  "/api/agent/wait": { POST: E<AgentWait, AgentWaitResult> };
   "/api/accessibility": { GET: E<undefined, AccessibilitySnapshot> };
   "/api/accessibility/tap": {
     POST: E<{ selector: AccessibilitySelector; record?: boolean }, AccessibilityTapResponse>;
@@ -644,6 +664,9 @@ const accessibilityNodeSchema = obj(
     packageName: string,
     clickable: boolean,
     enabled: boolean,
+    checked: opt(boolean),
+    focused: opt(boolean),
+    selected: opt(boolean),
     bounds: obj({ left: number, top: number, right: number, bottom: number }),
   },
   (item, name) => {
@@ -658,6 +681,45 @@ const accessibilitySnapshotSchema = okObj("accessibility snapshot", {
   capturedAt: string,
 });
 export type AccessibilitySnapshot = ReturnType<typeof accessibilitySnapshotSchema>;
+
+const agentObservationSchema = okObj("agent observation", {
+  serial: string,
+  generation,
+  snapshot: string,
+  capturedAt: string,
+  source: enumOf(["observer", "uiautomator"]),
+  packageName: string,
+  truncated: boolean,
+  elements: array(obj({
+    ref: string,
+    role: string,
+    name: string,
+    resourceId: opt(string),
+    disabled: opt(boolean),
+    clickable: opt(boolean),
+    checked: opt(boolean),
+    focused: opt(boolean),
+    selected: opt(boolean),
+  })),
+});
+export type AgentObservation = ReturnType<typeof agentObservationSchema>;
+
+const agentActionSchema = okObj("agent action", {
+  dispatched: (value: unknown, name: string) => value === true
+    ? true as const
+    : fail(`${name} must be true`),
+  verification: enumOf(["matched", "changed", "timeout", "interrupted", "unavailable"]),
+  elapsedMs: number,
+  observation: nullable(agentObservationSchema),
+});
+export type AgentActionResult = ReturnType<typeof agentActionSchema>;
+
+const agentWaitSchema = okObj("agent wait", {
+  verification: enumOf(["matched", "timeout"]),
+  elapsedMs: number,
+  observation: nullable(agentObservationSchema),
+});
+export type AgentWaitResult = ReturnType<typeof agentWaitSchema>;
 
 const accessibilityTapSchema = okObj("accessibility tap response", {
   node: named(accessibilityNodeSchema, "accessibility node"),
@@ -1057,6 +1119,9 @@ export const API_SUCCESS_PARSERS = {
   "/api/logcat": { GET: unsupportedStreamingResponse },
   "/api/screenshot": { GET: parseScreenshotResponse, POST: parseScreenshotResponse },
   "/api/foreground": { GET: parseForegroundResponse },
+  "/api/agent/observe": { GET: agentObservationSchema },
+  "/api/agent/act": { POST: agentActionSchema },
+  "/api/agent/wait": { POST: agentWaitSchema },
   "/api/accessibility": { GET: parseAccessibilitySnapshot },
   "/api/accessibility/tap": { POST: parseAccessibilityTapResponse },
   "/api/tap": { POST: parseEmptyResponse },

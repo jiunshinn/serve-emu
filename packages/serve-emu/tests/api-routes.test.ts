@@ -11,6 +11,9 @@ import { withConsoleSpy } from "./helpers/console.ts";
 
 const EXPECTED_ROUTES = [
   ["GET", "/api"],
+  ["GET", "/api/agent/observe"],
+  ["POST", "/api/agent/act"],
+  ["POST", "/api/agent/wait"],
   ["GET", "/api/foldable"],
   ["POST", "/api/foldable"],
   ["GET", "/api/avds/catalog"],

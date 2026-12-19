@@ -297,6 +297,9 @@ export function createVideoPipeline(deps: {
       if (!sessions.isCurrent(context)) return;
       if (f.type === "session") {
         if (f.width > 0 && f.height > 0) {
+          if (context.screen.width !== f.width || context.screen.height !== f.height) {
+            context.invalidateScreen();
+          }
           context.screen.width = f.width;
           context.screen.height = f.height;
           context.cachedConfig = null;

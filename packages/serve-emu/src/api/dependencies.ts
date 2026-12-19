@@ -1,4 +1,5 @@
 import type { AvdManager } from "../avd-manager.ts";
+import type { AgentSession } from "../agent-session.ts";
 import type { CameraImages } from "../camera-images.ts";
 import type { DeviceService } from "../device-service.ts";
 import type { ApiErrorFallback } from "./error-mapping.ts";
@@ -28,6 +29,7 @@ import type {
 export type ApiDependencies = {
   requestContext: DeviceContext;
   sessions: DeviceSessionManager<DeviceContext>;
+  agent: (context: DeviceContext) => AgentSession;
   srv: Bun.Server<WsData>;
   /** Bound to the request, so failures are logged with its method and path. */
   errorResponse: (err: unknown, fallback?: ApiErrorFallback) => Response;

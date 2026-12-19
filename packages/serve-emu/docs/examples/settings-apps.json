@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "steps": [
+    {
+      "packageName": "com.android.settings",
+      "action": {
+        "type": "tap",
+        "role": "TextView",
+        "name": "Apps",
+        "resourceId": "android:id/title"
+      },
+      "waitFor": {
+        "textContains": "Default apps"
+      }
+    },
+    {
+      "packageName": "com.android.settings",
+      "action": {
+        "type": "back"
+      },
+      "waitFor": {
+        "textContains": "Network & internet"
+      }
+    }
+  ]
+}

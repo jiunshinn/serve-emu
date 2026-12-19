@@ -151,6 +151,26 @@ const started = await startServer(
       ["device-a", "device-b"].map((serial) => ({ serial, state: "device" })),
     listAvds: async () => [],
     listRunningAvds: async () => [],
+    async loadAccessibility(serial) {
+      // Derive the screen from completed touches. Clearing packets resets it.
+      const opened = packets.some((p) => p.serial === serial && p.type === 2 && p.action === 1);
+      const labels = opened ? ["Order details", "Close order"] : ["Orders", "Open order"];
+      return {
+        ok: true,
+        capturedAt: new Date().toISOString(),
+        nodes: labels.map((text, index) => ({
+          id: String(index),
+          text,
+          contentDescription: "",
+          resourceId: "",
+          packageName: "com.example.orders",
+          className: index ? "android.widget.Button" : "android.widget.TextView",
+          clickable: index === 1,
+          enabled: true,
+          bounds: { left: 0, top: index * 32, right: 64, bottom: (index + 1) * 32 },
+        })),
+      };
+    },
     createInputQueue(session) {
       const queue = new ControlInputQueue({
         writer: {

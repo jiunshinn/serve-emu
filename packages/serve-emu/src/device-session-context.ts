@@ -109,9 +109,12 @@ export class ActiveDeviceSession<
 
   #accessibilitySnapshotCache: {
     snapshot: AccessibilitySnapshot;
-    expiresMs: number;
+    loadedMs: number;
+    cacheMs: number;
   } | null = null;
   #accessibilitySnapshotInFlight: Promise<AccessibilitySnapshot> | null = null;
+  #captureRevision = 0;
+  #screenRevision = 0;
   #closeClient: (client: TClient, code: number, reason: string) => void;
   #cleanup = new Set<Cleanup>();
   #cleanupTasks = new Set<Promise<unknown>>();
@@ -189,6 +192,15 @@ export class ActiveDeviceSession<
     return this.#accessibilitySnapshotInFlight !== null;
   }
 
+  get screenRevision(): number {
+    return this.#screenRevision;
+  }
+
+  invalidateScreen(): void {
+    this.#screenRevision++;
+    this.#accessibilitySnapshotCache = null;
+  }
+
   assertUsable(activeGeneration: number | null = this.generation): void {
     if (this.signal.aborted || activeGeneration !== this.generation) {
       throw new SessionChangedError(this.generation, activeGeneration);
@@ -198,26 +210,35 @@ export class ActiveDeviceSession<
   readAccessibilitySnapshot(
     load: (serial: string, signal: AbortSignal) => Promise<AccessibilitySnapshot>,
     cacheMs = 2_500,
+    afterPending = false,
+    waiter?: AbortSignal,
   ): Promise<AccessibilitySnapshot> {
     this.assertUsable();
-    const now = this.#now();
-    if (
-      this.#accessibilitySnapshotCache &&
-      this.#accessibilitySnapshotCache.expiresMs > now
-    ) {
-      return Promise.resolve(this.#accessibilitySnapshotCache.snapshot);
+    waiter?.throwIfAborted();
+    const cached = this.#accessibilitySnapshotCache;
+    if (cached) {
+      const age = this.#now() - cached.loadedMs;
+      if (age >= 0 && age < Math.min(cacheMs, cached.cacheMs)) {
+        return Promise.resolve(cached.snapshot);
+      }
     }
     if (this.#accessibilitySnapshotInFlight) {
-      return this.#accessibilitySnapshotInFlight;
+      if (!afterPending && this.#captureRevision === this.#screenRevision) {
+        return this.#accessibilitySnapshotInFlight;
+      }
+      // Android permits only one UI automation reader at a time. Wait for the
+      // previous read to drain, then share the next read with other callers.
+      const retry = () => this.readAccessibilitySnapshot(load, cacheMs, false, waiter);
+      return this.#accessibilitySnapshotInFlight.then(retry, retry);
     }
 
+    this.#captureRevision = this.#screenRevision;
     const request = load(this.serial, this.signal)
       .then((snapshot) => {
         this.assertUsable();
-        this.#accessibilitySnapshotCache = {
-          snapshot,
-          expiresMs: this.#now() + cacheMs,
-        };
+        if (this.#captureRevision === this.#screenRevision) {
+          this.#accessibilitySnapshotCache = { snapshot, loadedMs: this.#now(), cacheMs };
+        }
         return snapshot;
       })
       .finally(() => {

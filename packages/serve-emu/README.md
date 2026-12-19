@@ -55,6 +55,7 @@ Working:
 
 Experimental:
 
+- The [Agent panel and flow runner](docs/agent-workflows.md) check the screen before each action. Save verified steps as JSON and replay them with `serve-emu run`.
 - Host webcam, still image, or API-uploaded PNG (`--camera-back uploaded`, `PUT /api/camera/image`) as the emulator's Android camera for scanner/QR testing. The preview can be slow; see [Camera](#camera)
 
 Planned:
@@ -120,7 +121,7 @@ If you prefer a minimal `AGENTS.md` / `CLAUDE.md` rule instead of a skill, add:
 
 ```markdown
 An Android emulator/device is available via `serve-emu` at `http://127.0.0.1:3300` (start with `bunx serve-emu@latest` if `/health` is unreachable).
-Use `GET /api/accessibility`, `POST /api/accessibility/tap`, `GET /api/screenshot`, `GET /api/foreground`, `POST /api/tap|swipe|text|key`, and `GET /api/logcat` (with `--max-time`) instead of `adb shell input`. Run `GET /api` for all endpoints.
+Use `GET /api/agent/observe` and `POST /api/agent/act` for guarded input. Use `GET /api/screenshot` for visual checks. Run `GET /api` for the active device and stream size.
 ```
 
 Typical observe → act → verify loop:
@@ -141,6 +142,7 @@ serve-emu --avd <name> [--gpu <mode>] [--restart-avd] [--no-emulator-window] [--
 serve-emu --avd-list
 serve-emu --running-avds
 serve-emu --webcam-list
+serve-emu run <flow.json> [-s <serial>] [--url <origin>]
 ```
 
 | flag | default | meaning |
@@ -152,6 +154,7 @@ serve-emu --webcam-list
 | `--allowed-host` | none | Without `--token`, also serve requests for this host name (repeatable; no wildcards), e.g. behind a reverse proxy. IP addresses, `localhost`, and `--host` are always served |
 | `-s, --serial` | auto | adb device serial; required when multiple devices are online |
 | `--allow-shared-device` | false | Stream a device even when another scrcpy session (another `serve-emu` or a desktop `scrcpy`) already encodes it. Without it, serve-emu refuses, because every extra session slows every stream |
+| `--agent-bridge <jar>` | off | Use a persistent Android screen reader. Build the experimental JAR from the [observer source](docs/agent-workflows.md). |
 | `--max-fps` | `60` | Cap source frame rate |
 | `--bit-rate` | `8000000` | H.264 bit rate in bps |
 | `--max-size` | `1280` | Downscale the longest edge to N pixels; `0` keeps native size. The emulator's software H.264 encoder sustains 60fps only below ~1 megapixel, hence the 1280 default |
@@ -335,6 +338,7 @@ Open `http://localhost:3300` after starting the CLI. The UI streams the device i
 - Device selection plus AVD create/start/stop
 - Foldable postures, orientation, night mode, font scale, network, GPS location, and route playback
 - An accessibility tree browser
+- An Agent panel for named targets, result checks, and portable JSON flows
 - Logcat filtering, pause/copy controls, app management, file import, and session replay
 
 A screen recording of the browser UI:
@@ -628,6 +632,21 @@ curl -X POST "$BASE/api/key" \
 curl -X POST "$BASE/api/key" -H 'Content-Type: application/json' -d '{"keycode":20,"action":"down"}'
 curl -X POST "$BASE/api/key" -H 'Content-Type: application/json' -d '{"keycode":20,"action":"up"}'
 ```
+
+### Agent actions
+
+Open **Agent** and select **Read screen**. Select **Record flow** to save verified taps and Back actions.
+Use `serve-emu run agent-flow.json` with a running server to repeat the flow.
+The [agent guide](docs/agent-workflows.md) includes the file format, observer setup, and benchmark.
+
+| Endpoint | Result |
+| --- | --- |
+| `GET /api/agent/observe` | A fresh screen with a snapshot ID and short element references |
+| `POST /api/agent/act` | One guarded action, its verification result, and the latest observation when available |
+| `POST /api/agent/wait` | A bounded wait for an accessibility selector without device input |
+
+Use a reference and snapshot ID from the same response. A stale snapshot returns `409` before dispatch.
+After dispatch, check `verification`. A timeout can follow a successful tap. Read the screen before you decide what to do next.
 
 ### Inspection
 

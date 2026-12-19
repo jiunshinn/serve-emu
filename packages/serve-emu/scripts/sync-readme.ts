@@ -13,6 +13,7 @@ const PACKAGE_LINK_REWRITES = [
   ["packages/serve-emu/package.json", "package.json", true],
   ["packages/serve-emu/CHANGELOG.md", "CHANGELOG.md", true],
   ["packages/serve-emu/docs/protocol.md", "docs/protocol.md", false],
+  ["packages/serve-emu/docs/agent-workflows.md", "docs/agent-workflows.md", false],
   ["skills/serve-emu/SKILL.md", "https://github.com/jiunshinn/serve-emu/blob/main/skills/serve-emu/SKILL.md", false],
   ["examples/phone-foldable/README.md", "https://github.com/jiunshinn/serve-emu/blob/main/examples/phone-foldable/README.md", false],
   ["examples/phone-foldable/comparison.svg", "https://raw.githubusercontent.com/jiunshinn/serve-emu/main/examples/phone-foldable/comparison.svg", false],
