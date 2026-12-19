@@ -84,8 +84,9 @@ function touchPacket(
   } else {
     buf.writeBigUInt64BE(pointerId, 2);
   }
-  buf.writeInt32BE(Math.round(x), 10);
-  buf.writeInt32BE(Math.round(y), 14);
+  // Rounding the last half pixel can produce the display width or height.
+  buf.writeInt32BE(Math.min(Math.round(x), screen.width - 1), 10);
+  buf.writeInt32BE(Math.min(Math.round(y), screen.height - 1), 14);
   buf.writeUInt16BE(screen.width, 18);
   buf.writeUInt16BE(screen.height, 20);
   buf.writeUInt16BE(action === ACTION_UP ? 0 : PRESSURE_FULL, 22);
