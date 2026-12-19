@@ -260,9 +260,11 @@ export class RoutePlayback {
   }
 
   pause(): RoutePlaybackSnapshot {
-    if (!this.#closed && this.#status === "running") {
+    if (!this.#closed && this.#status === "running" && this.#route) {
+      const now = this.#clock.now();
+      this.#advanceProgress(this.#route, now);
       this.#status = "paused";
-      this.#pausedAt = new Date(this.#clock.now()).toISOString();
+      this.#pausedAt = new Date(now).toISOString();
       this.#clearTimer(this.#runId);
     }
     return this.snapshot();
@@ -321,6 +323,17 @@ export class RoutePlayback {
     return this.snapshot();
   }
 
+  #advanceProgress(route: PreparedRoute, now: number): void {
+    const elapsedSeconds = Math.max(0, (now - this.#lastTickMs) / 1000);
+    this.#lastTickMs = now;
+    this.#progressMeters += (this.#speedKph * 1000 * elapsedSeconds * this.#multiplier) / 3600;
+    if (this.#progressMeters >= route.totalMeters) {
+      this.#progressMeters = this.#loop && route.totalMeters > 0
+        ? this.#progressMeters % route.totalMeters
+        : route.totalMeters;
+    }
+  }
+
   async #tickNow(runId: number): Promise<void> {
     if (
       !this.#isRunActive(runId) ||
@@ -332,19 +345,11 @@ export class RoutePlayback {
     const route = this.#route;
     if (!route) return;
     const now = this.#clock.now();
-    const elapsedSeconds = Math.max(0, (now - this.#lastTickMs) / 1000);
-    this.#lastTickMs = now;
-    this.#progressMeters += (this.#speedKph * 1000 * elapsedSeconds * this.#multiplier) / 3600;
-
-    if (route.totalMeters === 0 || this.#progressMeters >= route.totalMeters) {
-      if (this.#loop && route.totalMeters > 0) {
-        this.#progressMeters %= route.totalMeters;
-      } else {
-        this.#progressMeters = route.totalMeters;
-        this.#status = "completed";
-        this.#completedAt = new Date(now).toISOString();
-        this.#clearTimer(runId);
-      }
+    this.#advanceProgress(route, now);
+    if (this.#progressMeters === route.totalMeters) {
+      this.#status = "completed";
+      this.#completedAt = new Date(now).toISOString();
+      this.#clearTimer(runId);
     }
     await this.#applyCurrentLocation(runId, false);
   }
@@ -359,7 +364,10 @@ export class RoutePlayback {
     if (!route || !controller) return false;
     this.#applyingRunId = runId;
     try {
-      const fix = locationAt(route, this.#progressMeters);
+      // Distance cannot distinguish waypoints that differ only in altitude.
+      const fix = this.#status === "completed"
+        ? route.waypoints[route.waypoints.length - 1]
+        : locationAt(route, this.#progressMeters);
       await this.#applyLocation(fix, controller.signal);
       if (!this.#isRunActive(runId) || this.#route !== route) return false;
       this.#currentLocation = {

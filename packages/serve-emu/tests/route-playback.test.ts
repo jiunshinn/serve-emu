@@ -40,6 +40,41 @@ function makePlayback(
 }
 
 describe("RoutePlayback lifecycle", () => {
+  for (const longitude of [0, 0.0001]) {
+    const kind = longitude === 0 ? "zero-length route" : "zero-length final segment";
+    test(`applies the last waypoint on completion with a ${kind}`, async () => {
+      const from = { latitude: 0, longitude: 0, altitude: 0 };
+      const to = { latitude: 0, longitude, altitude: 50 };
+      const { clock, playback } = makePlayback(() => {});
+      const started = await playback.start({
+        ...request,
+        waypoints: [from, { ...from, longitude }, to],
+      });
+      expect(started.currentLocation?.altitude).toBe(0);
+
+      clock.advance(2000);
+      clock.fireActive();
+      await flushMicrotasks();
+      expect(playback.snapshot().status).toBe("completed");
+      expect(playback.snapshot().currentLocation).toMatchObject(to);
+    });
+  }
+
+  test("counts partial intervals before each pause and excludes paused time", async () => {
+    const { clock, playback } = makePlayback(() => {});
+    await playback.start({ ...request, speedKph: 36, intervalMs: 1000 });
+    for (const ms of [400, 500]) {
+      clock.advance(ms);
+      playback.pause();
+      clock.advance(5000);
+      playback.resume();
+      clock.advance(1000);
+      clock.fireActive();
+      await flushMicrotasks();
+    }
+    expect(playback.snapshot().progressMeters).toBeCloseTo(29);
+  });
+
   test("applies finite locations and reaches the destination on an antipodal route", async () => {
     const from = { latitude: 2.5, longitude: 0 };
     const to = { latitude: -2.5, longitude: 180 };
