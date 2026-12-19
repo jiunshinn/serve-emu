@@ -115,11 +115,11 @@ export function deviceRoutes(): ApiRoute<ApiDependencies>[] {
         // agents often time out first and pick the emulator up later. The
         // server owns the launch and stops it when it stops.
         const launch = await deps.launchEmulator({ avd: avd.trim(), ...cameras });
+        if (!select) {
+          return Response.json({ ok: true, serial: launch.serial, avd: avd.trim() });
+        }
         try {
           deps.sessions.assertPublished(deps.requestContext);
-          if (!select) {
-            return Response.json({ ok: true, serial: launch.serial, avd: avd.trim() });
-          }
           return Response.json({
             ...(await deps.switchSession(launch.serial)),
             avd: avd.trim(),
