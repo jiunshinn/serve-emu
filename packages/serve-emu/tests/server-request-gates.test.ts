@@ -80,6 +80,16 @@ describe("server request gates", () => {
     });
   });
 
+  test.each(["//", "///", "/\\"])("keeps token redirects on the same origin for paths starting with %s", async (prefix) => {
+    const harness = await createHarness({ token: "test-secret" });
+    const path = prefix + "example.org/a//b?token=test-secret&view=grid";
+    const bootstrap = await call(harness, path, { headers: { accept: "text/html" } });
+    expect(bootstrap.status).toBe(303);
+    const location = bootstrap.headers.get("location")!;
+    expect(new URL(location, "http://127.0.0.1:33040").origin).toBe("http://127.0.0.1:33040");
+    expect(location).toBe("/example.org/a//b?view=grid");
+  });
+
   test("a token with every allowed character class round-trips through URL, cookie, and bearer", async () => {
     const token = "AZaz09._~-";
     const harness = await createHarness({ token });
