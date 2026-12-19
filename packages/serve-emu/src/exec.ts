@@ -45,6 +45,7 @@ export type ExecOpts = {
 
 export type ExecResult<T extends string | Buffer> = {
   status: number | null;
+  /** Exit signal, or the signal sent if the deadline precedes exit. */
   signal: NodeJS.Signals | null;
   stdout: T;
   stderr: string;
@@ -204,9 +205,8 @@ function emptyResult(
 /**
  * Bounded, priority-aware executor for short-lived subprocesses.
  *
- * The command deadline begins before queue admission. Active permits are held
- * until the child emits `close`, including after SIGKILL for timeout, abort, or
- * output overflow.
+ * The command deadline begins before queue admission. At the deadline the
+ * caller gets a result, but the child keeps its permit until `close`.
  */
 export class ProcessExecutor {
   readonly #maxActive: number;
@@ -442,6 +442,7 @@ export class ProcessExecutor {
 
     // Cover an abort/deadline fired synchronously inside an injected spawner.
     if (job.terminalError) this.#kill(job);
+    if (job.timedOut) this.#expireActive(job);
   }
 
   #collect(
@@ -485,10 +486,25 @@ export class ProcessExecutor {
       this.#totals[key]++;
     }
     this.#kill(job);
+    // A previous abort or output limit still has the same overall deadline.
+    if (timedOut) this.#expireActive(job);
+  }
+
+  #expireActive(job: ExecJob): void {
+    const child = job.child;
+    if (!child || job.state !== "active") return;
+    // Descendants can keep both pipes open after the direct child exits.
+    // Stop reading so they cannot delay close and block the next command.
+    child.stdout.destroy();
+    child.stderr.destroy();
+    // Even an exit code of zero cannot confirm success with incomplete output.
+    const signal = child.signalCode ?? (child.killed ? "SIGKILL" : null);
+    this.#settleActive(job, null, signal);
   }
 
   #kill(job: ExecJob): void {
     if (job.state !== "active" || !job.child || job.killRequested) return;
+    if (job.child.exitCode !== null || job.child.signalCode !== null) return;
     job.killRequested = true;
     try {
       job.child.kill("SIGKILL");
@@ -511,11 +527,19 @@ export class ProcessExecutor {
     status: number | null,
     signal: NodeJS.Signals | null,
   ): void {
+    if (!this.#active.delete(job.id)) return;
+    if (job.opts.lane === "interactive") this.#activeInteractive--;
+    if (isSettled(job)) this.#drain();
+    else this.#settleActive(job, status, signal);
+  }
+
+  #settleActive(
+    job: ExecJob,
+    status: number | null,
+    signal: NodeJS.Signals | null,
+  ): void {
     if (job.state !== "active") return;
     job.state = "settled";
-    this.#active.delete(job.id);
-    if (job.opts.lane === "interactive") this.#activeInteractive--;
-
     const stdoutBuffer =
       job.stdoutChunks.length === 0
         ? Buffer.alloc(0)
@@ -539,6 +563,9 @@ export class ProcessExecutor {
       timedOut: job.timedOut,
       error: job.terminalError,
     };
+    // A child that cannot exit must not retain the collected chunks.
+    job.stdoutChunks = [];
+    job.stderrChunks = [];
     this.#settle(job, result, status === 0 && !result.error);
   }
 
