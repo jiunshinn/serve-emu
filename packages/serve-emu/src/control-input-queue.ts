@@ -9,6 +9,10 @@ import {
 
 const DEFAULT_CONTROL_QUEUE_MAX_DEPTH = 128;
 const DEFAULT_CONTROL_QUEUE_MAX_BYTES = 1024 * 1024;
+// Bound release reservations separately so held keys cannot block touches.
+const MAX_HELD_KEYS = 16;
+// Leave one of scrcpy's ten pointer slots for a tap or swipe.
+export const MAX_HELD_POINTERS = 9;
 // Priority packets coalesce by key, so this only bounds distinct keys.
 const MAX_PRIORITY_ENTRIES = 8;
 
@@ -234,7 +238,7 @@ type CompletionWaiter = {
 type QueueEntry = {
   steps: ControlStep[];
   bytes: number;
-  moveKey: string | null;
+  moveKey: number | null;
   coalesceKey: string | null;
   waiters: CompletionWaiter[];
 };
@@ -278,7 +282,12 @@ export class ControlInputQueue {
   #running = false;
   #scheduled = false;
   #closedError: Error | null = null;
-  #heldInputs = new Set<string>();
+  #heldKeys = new Set<number>();
+  #heldPointers = new Set<number>();
+
+  get #reservedReleases(): number {
+    return this.#heldKeys.size + this.#heldPointers.size;
+  }
 
   constructor(options: ControlInputQueueOptions) {
     if (Boolean(options.writer) === Boolean(options.socket)) {
@@ -301,20 +310,16 @@ export class ControlInputQueue {
     this.#assertOpen();
     const compiled = compileGesture(gesture, screen);
     const input = compiled.gesture;
-    const touchKey = input.type === "touch" ? `touch:${input.pointerId ?? 0}` : null;
-    const moveKey = input.type === "touch" && input.action === "move" ? touchKey : null;
-    const action = input.type === "touch" || input.type === "key" ? input.action : undefined;
-    const heldKey = input.type === "key" ? `key:${input.keycode}` : touchKey;
-    const newHold = heldKey !== null && action === "down" && !this.#heldInputs.has(heldKey);
-    const release = heldKey !== null && action === "up" && this.#heldInputs.has(heldKey);
-    const nextReservedReleases = this.#heldInputs.size + Number(newHold) - Number(release);
+    const moveKey = input.type === "touch" && input.action === "move"
+      ? input.pointerId ?? 0
+      : null;
     const waiter = this.#createWaiter();
     const tail =
       this.#pendingHead < this.#pending.length
         ? this.#pending[this.#pending.length - 1]
         : undefined;
 
-    if (moveKey && tail?.moveKey === moveKey) {
+    if (moveKey !== null && tail?.moveKey === moveKey) {
       this.#reserve(this.#bytes - tail.bytes + compiled.bytes);
       const previous = tail.waiters[tail.waiters.length - 1];
       if (previous) previous.status = "coalesced";
@@ -324,9 +329,7 @@ export class ControlInputQueue {
       return { gesture: compiled.gesture, completion: waiter.promise };
     }
 
-    this.#reserve(this.#bytes + compiled.bytes, nextReservedReleases);
-    if (newHold) this.#heldInputs.add(heldKey);
-    if (release) this.#heldInputs.delete(heldKey);
+    this.#reserveGesture(input, this.#bytes + compiled.bytes);
     this.#pending.push({
       steps: compiled.steps,
       bytes: compiled.bytes,
@@ -432,7 +435,8 @@ export class ControlInputQueue {
           );
     this.#controller.abort(this.#closedError);
     this.#writer.close?.(this.#closedError);
-    this.#heldInputs.clear();
+    this.#heldKeys.clear();
+    this.#heldPointers.clear();
 
     const pending = this.#pending;
     const pendingHead = this.#pendingHead;
@@ -463,7 +467,7 @@ export class ControlInputQueue {
         (this.#priority.length - this.#priorityHead) +
         (this.#active ? 1 : 0),
       active: this.#active !== null,
-      reservedReleases: this.#heldInputs.size,
+      reservedReleases: this.#reservedReleases,
       maxDepth: this.#maxDepth,
       maxBytes: this.#maxBytes,
     };
@@ -512,9 +516,31 @@ export class ControlInputQueue {
     };
   }
 
+  #reserveGesture(input: Gesture, bytes: number): void {
+    if (input.type !== "key" && input.type !== "touch") {
+      return this.#reserve(bytes);
+    }
+    const isKey = input.type === "key";
+    const held = isKey ? this.#heldKeys : this.#heldPointers;
+    const id = isKey ? input.keycode : input.pointerId ?? 0;
+    const newHold = input.action === "down" && !held.has(id);
+    const release = input.action === "up" && held.has(id);
+    const limit = isKey ? MAX_HELD_KEYS : MAX_HELD_POINTERS;
+    if (newHold && held.size >= limit) {
+      throw new ControlInputError(
+        "control-queue-overloaded",
+        isKey ? "too many held keys" : "too many held pointers",
+        { limit },
+      );
+    }
+    this.#reserve(bytes, this.#reservedReleases + Number(newHold) - Number(release));
+    if (newHold) held.add(id);
+    if (release) held.delete(id);
+  }
+
   #reserve(
     bytes: number,
-    reservedReleases = this.#heldInputs.size,
+    reservedReleases = this.#reservedReleases,
   ): void {
     this.#assertCapacity(this.#depth + 1, bytes, reservedReleases);
     this.#depth++;

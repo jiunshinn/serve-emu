@@ -302,6 +302,12 @@ while coalesced pointer moves use `ack: false`. A disconnected client's remainin
 touches are released on the same device session, with distinct wire pointer IDs
 for each client.
 
+Each device queue permits up to 16 held keys across REST and WebSocket clients.
+It also permits up to nine held pointers, with a limit of eight per WebSocket
+client. This leaves one of scrcpy's ten pointers available for taps and swipes.
+The server rejects a new hold above these limits with `control-queue-overloaded`
+(HTTP 429 for REST). Matching releases keep their reserved queue slots.
+
 Session recording is decided per pointer at its `down`: a touch `down` with
 `"record": false` keeps that pointer's `move`, `up`, and disconnect release out
 of the session, and a recorded `down` records them all, whatever their own

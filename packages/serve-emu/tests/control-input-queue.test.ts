@@ -445,11 +445,11 @@ describe("ControlInputQueue bounds and coalescing", () => {
     expect(queue.snapshot()).toMatchObject({ depth: 0, bytes: 0 });
   });
 
-  test("coalesces only a same-pointer move at the pending tail", async () => {
+  test.each([0, 7])("coalesces moves for pointer %i at the pending tail", async (id) => {
     const { writer, gate, queue } = gatedQueue();
     const active = queue.enqueue(text("hold"), SCREEN);
-    const firstMove = queue.enqueue(touch("move", 0.1, 0.2, 7), SCREEN);
-    const latestMove = queue.enqueue(touch("move", 0.9, 0.8, 7), SCREEN);
+    const firstMove = queue.enqueue(touch("move", 0.1, 0.2, id), SCREEN);
+    const latestMove = queue.enqueue(touch("move", 0.9, 0.8, id), SCREEN);
     const completionOrder: string[] = [];
     void firstMove.completion.then(() => completionOrder.push("first"));
     void latestMove.completion.then(() => completionOrder.push("latest"));
@@ -470,7 +470,7 @@ describe("ControlInputQueue bounds and coalescing", () => {
 
     expect(completionOrder).toEqual(["first", "latest"]);
     expect(writer.writes).toHaveLength(2);
-    expect(writer.writes[1]!.readBigUInt64BE(2)).toBe(7n);
+    expect(writer.writes[1]!.readBigUInt64BE(2)).toBe(BigInt(id));
     expect(writer.writes[1]!.readInt32BE(10)).toBe(972);
     expect(writer.writes[1]!.readInt32BE(14)).toBe(1536);
   });
