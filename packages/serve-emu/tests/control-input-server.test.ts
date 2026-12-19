@@ -230,6 +230,72 @@ describe("server control input integration", () => {
     }
   });
 
+  test("REST key holds leave room for touches, repeated keys and releases", async () => {
+    const { harness, queues } = await createInputHarness();
+    const queue = queues.get("device-a")!;
+    const key = (keycode: number, action: "down" | "up") =>
+      post(harness, "/api/key", { keycode, action });
+    for (let code = 1; code <= 16; code++) {
+      expect((await key(code, "down")).status).toBe(200);
+    }
+    const rejected = await key(17, "down");
+    expect(rejected.status).toBe(429);
+    expect(await json(rejected)).toMatchObject({
+      error: { code: "rate_limited", reason: "control-queue-overloaded" },
+    });
+    expect(queue.snapshot()).toMatchObject({ depth: 0, reservedReleases: 16 });
+    expect((await json(harness.request("/api/session"))).events).toHaveLength(16);
+
+    const ws = await harness.openWebSocket();
+    harness.handlers.websocket.message(ws, JSON.stringify({
+      type: "touch", action: "down", x: 0.5, y: 0.5,
+    }));
+    await waitFor(() => ws.sent.length === 1);
+    expect(ws.sent[0]).toMatchObject({ status: "completed" });
+    expect((await key(1, "down")).status).toBe(200);
+    expect(queue.snapshot().reservedReleases).toBe(17);
+    expect((await key(1, "up")).status).toBe(200);
+    expect((await key(17, "down")).status).toBe(200);
+    harness.handlers.websocket.close(ws);
+    expect(queue.snapshot().reservedReleases).toBe(16);
+  });
+
+  test("WebSocket pointer limits leave room for another client and taps", async () => {
+    const { harness, queues, writers } = await createInputHarness();
+    const queue = queues.get("device-a")!;
+    const writer = writers.get("device-a")!;
+    const first = await harness.openWebSocket();
+    const second = await harness.openWebSocket();
+    const down = (ws: FakeWebSocket, pointerId: number) =>
+      harness.handlers.websocket.message(ws, JSON.stringify({
+        type: "touch", action: "down", x: 0.5, y: 0.5, pointerId,
+        requestId: String(pointerId),
+      }));
+    for (let id = 1; id <= 8; id++) down(first, id);
+    down(first, 9);
+    expect(first.sent[0]).toMatchObject({
+      requestId: "9", status: "rejected", code: "control-queue-overloaded",
+    });
+    down(second, 1);
+    down(second, 2);
+    expect(second.sent[0]).toMatchObject({
+      requestId: "2", status: "rejected", code: "control-queue-overloaded",
+    });
+    await waitFor(() => second.sent.length === 2);
+    expect(second.sent[1]).toMatchObject({ requestId: "1", status: "completed" });
+    expect(queue.snapshot().reservedReleases).toBe(9);
+    expect((await post(harness, "/api/tap", { x: 0.5, y: 0.5 })).status).toBe(200);
+    harness.handlers.websocket.close(first);
+    down(second, 2);
+    await waitFor(() => second.sent.length === 3);
+    expect(second.sent[2]).toMatchObject({ requestId: "2", status: "completed" });
+    harness.handlers.websocket.close(second);
+    await waitFor(() => queue.snapshot().depth === 0);
+    expect(queue.snapshot().reservedReleases).toBe(0);
+    // Ten accepted downs and one tap, each with a matching up.
+    expect(writer.packets.filter(p => p[0] === 2)).toHaveLength(22);
+  });
+
   test("reports WebSocket completion, coalescing, and failure while honoring ack:false", async () => {
     const { harness, writers, queues } = await createInputHarness();
     const writer = writers.get("device-a")!;

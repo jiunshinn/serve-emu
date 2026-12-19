@@ -1,6 +1,7 @@
 import type { Server, ServerWebSocket, WebSocketHandler } from "bun";
 import {
   ControlInputError,
+  MAX_HELD_POINTERS,
   type ControlInputHandle,
   type ControlPacketHandle,
 } from "../control-input-queue.ts";
@@ -15,6 +16,8 @@ import {
 import type { Client, DeviceContext, WsData } from "./types.ts";
 
 const MAX_WS_MESSAGE_BYTES = 16 * 1024;
+// One client must leave at least one pointer for another client.
+const MAX_CLIENT_POINTERS = MAX_HELD_POINTERS - 1;
 type KeyGesture = Extract<Gesture, { type: "key" }>;
 type HeldKey = { owner: Client; gesture: KeyGesture; record: boolean };
 
@@ -107,6 +110,13 @@ export function createWebSocketEndpoint(deps: {
         gesture.action === "down"
           ? "pointer is already down"
           : "pointer is not down",
+      );
+    }
+    if (!previous && client.touches.size >= MAX_CLIENT_POINTERS) {
+      throw new ControlInputError(
+        "control-queue-overloaded",
+        "too many held pointers for this client",
+        { limit: MAX_CLIENT_POINTERS },
       );
     }
     if (!previous && !Number.isSafeInteger(nextTouchId))
