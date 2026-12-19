@@ -181,10 +181,12 @@ export function createRequestGate(options: {
       if (queryToken && safeEqualBuffer(queryToken, authTokenBuf, compareScratch)) {
         const clean = new URL(url);
         clean.searchParams.delete("token");
+        // Browsers can interpret two leading slashes or backslashes as a new host.
+        const pathname = clean.pathname.replace(/^[\/\\]+/, "/");
         return new Response(null, {
           status: 303,
           headers: {
-            Location: `${clean.pathname}${clean.search}`,
+            Location: `${pathname}${clean.search}`,
             "Set-Cookie": `${SESSION_COOKIE}=${authToken}; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400`,
           },
         });
