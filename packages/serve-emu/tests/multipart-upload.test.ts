@@ -246,7 +246,7 @@ describe("stageMultipartUpload", () => {
     3_000,
   );
 
-  test("preserves nonuniform file bytes when the parser ring wraps", async () => {
+  test("preserves nonuniform file bytes across parser writes", async () => {
     await withRoot(async (root) => {
       for (const fileBytes of [
         8_191,
@@ -276,6 +276,82 @@ describe("stageMultipartUpload", () => {
         await staged.cleanup();
         await expectNoUploads(root);
       }
+    });
+  });
+
+  test.each([8_191, 9_000, 256 * 1024])(
+    "stages only the file when the epilogue contains %i bytes",
+    async (epilogueBytes) => {
+      await withRoot(async (root) => {
+        const boundary = "long-epilogue";
+        const body = multipartBody(boundary, [
+          { name: "apk", filename: "demo.apk", data: "APK!" },
+        ]);
+        const bytes = Buffer.concat([body, Buffer.alloc(epilogueBytes, 0x61)]);
+        const staged = await stageMultipartUpload(
+          multipartRequest(boundary, [bytes]),
+          {
+            ...baseOptions(root, bytes.byteLength, 4),
+            signal: AbortSignal.timeout(2_000),
+          },
+        );
+
+        expect(staged.size).toBe(4);
+        expect(await readFile(staged.path, "utf8")).toBe("APK!");
+        await staged.cleanup();
+        await expectNoUploads(root);
+      });
+    },
+  );
+
+  test("handles the closing dashes split across parser writes", async () => {
+    await withRoot(async (root) => {
+      const boundary = "split-close";
+      const part = { name: "apk", filename: "demo.apk", data: "" };
+      const overhead = multipartBody(boundary, [part]).byteLength;
+      // Leave the second dash and CRLF for the next 64 KiB write.
+      const file = Buffer.alloc(64 * 1024 + 3 - overhead, 0x61);
+      const body = multipartBody(boundary, [{ ...part, data: file }]);
+      const epilogue = Buffer.alloc(128 * 1024, 0x62);
+      const staged = await stageMultipartUpload(
+        multipartRequest(boundary, [body, epilogue]),
+        {
+          ...baseOptions(
+            root,
+            body.byteLength + epilogue.byteLength,
+            file.byteLength,
+          ),
+          signal: AbortSignal.timeout(2_000),
+        },
+      );
+
+      expect(await readFile(staged.path)).toEqual(file);
+      await staged.cleanup();
+      await expectNoUploads(root);
+    });
+  });
+
+  test("counts later epilogue chunks against the body limit", async () => {
+    await withRoot(async (root) => {
+      const boundary = "epilogue-limit";
+      const body = multipartBody(boundary, [
+        { name: "apk", filename: "demo.apk", data: "APK!" },
+      ]);
+      const epilogue = Buffer.alloc(128 * 1024, 0x61);
+      const limit = body.byteLength + epilogue.byteLength;
+      const error = await captureError(
+        stageMultipartUpload(
+          multipartRequest(boundary, [body, epilogue, Buffer.from("x")]),
+          { ...baseOptions(root, limit, 4), signal: AbortSignal.timeout(2_000) },
+        ),
+      );
+
+      expect(error).toBeInstanceOf(HttpBodyError);
+      expect(error).toMatchObject({
+        code: "payload-too-large",
+        received: limit + 1,
+      });
+      await expectNoUploads(root);
     });
   });
 

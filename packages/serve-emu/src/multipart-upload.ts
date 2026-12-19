@@ -1,4 +1,4 @@
-import Busboy, { type BusboyFileStream } from "@fastify/busboy";
+import Busboy, { type BusboyFileStream, Dicer } from "@fastify/busboy";
 import { createWriteStream } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -21,94 +21,6 @@ const DEFAULT_HEADER_BYTES = 16 * 1024;
 const MAX_CONTENT_TYPE_BYTES = 1024;
 const DEFAULT_STREAM_HIGH_WATER_MARK = 64 * 1024;
 const PARSER_FEED_BYTES = 64 * 1024;
-// Busboy must see the final boundary and optional CRLF in the same write. Its
-// Dicer backend stops accepting callbacks after recognizing the closing `--`,
-// so retain a small, fixed tail instead of risking a split immediately after
-// the boundary. Multipart boundaries are limited to 70 characters by RFC 2046.
-const PARSER_TRAILER_BYTES = 8 * 1024;
-
-type ParserWrite = (buffer: Buffer) => Promise<void>;
-
-/**
- * A fixed-size ring that batches hostile tiny chunks while retaining the final
- * multipart trailer. Flushed segments are copied into owned buffers because
- * Busboy's write callback does not guarantee that downstream file streams have
- * released the parser input's backing memory before the ring is reused.
- */
-class ParserTrailerBuffer {
-  readonly #buffer = Buffer.allocUnsafe(
-    PARSER_FEED_BYTES + PARSER_TRAILER_BYTES,
-  );
-  #start = 0;
-  #length = 0;
-
-  async append(chunk: Buffer, write: ParserWrite): Promise<void> {
-    let offset = 0;
-    while (offset < chunk.byteLength) {
-      if (this.#length === this.#buffer.byteLength) {
-        await this.#flushPrefix(PARSER_FEED_BYTES, write);
-      }
-
-      const writable = Math.min(
-        this.#buffer.byteLength - this.#length,
-        chunk.byteLength - offset,
-      );
-      const end = (this.#start + this.#length) % this.#buffer.byteLength;
-      const first = Math.min(writable, this.#buffer.byteLength - end);
-      chunk.copy(this.#buffer, end, offset, offset + first);
-      if (first < writable) {
-        chunk.copy(
-          this.#buffer,
-          0,
-          offset + first,
-          offset + writable,
-        );
-      }
-      this.#length += writable;
-      offset += writable;
-    }
-  }
-
-  async finish(write: ParserWrite): Promise<void> {
-    if (this.#length > PARSER_TRAILER_BYTES) {
-      await this.#flushPrefix(this.#length - PARSER_TRAILER_BYTES, write);
-    }
-    if (this.#length === 0) return;
-
-    const trailer = Buffer.allocUnsafe(this.#length);
-    const first = Math.min(
-      this.#length,
-      this.#buffer.byteLength - this.#start,
-    );
-    this.#buffer.copy(trailer, 0, this.#start, this.#start + first);
-    if (first < this.#length) {
-      this.#buffer.copy(trailer, first, 0, this.#length - first);
-    }
-    this.#start = 0;
-    this.#length = 0;
-    await write(trailer);
-  }
-
-  async #flushPrefix(bytes: number, write: ParserWrite): Promise<void> {
-    let remaining = bytes;
-    while (remaining > 0) {
-      const contiguous = Math.min(
-        remaining,
-        this.#buffer.byteLength - this.#start,
-      );
-      // Busboy can retain a slice after its write callback. Copy before this
-      // ring region is reused, otherwise later trailer bytes corrupt the file.
-      const owned = Buffer.from(
-        this.#buffer.subarray(this.#start, this.#start + contiguous),
-      );
-      await write(owned);
-      this.#start =
-        (this.#start + contiguous) % this.#buffer.byteLength;
-      this.#length -= contiguous;
-      remaining -= contiguous;
-    }
-  }
-}
 
 export const MULTIPART_UPLOAD_ERROR_STATUS = {
   "invalid-multipart": 400,
@@ -206,6 +118,20 @@ function parserFailure(error: unknown): MultipartUploadError {
   );
 }
 
+// Busboy 3.x waits for end() before it emits finish. Its internal Dicer
+// emits finish at the closing boundary and can leave later writes pending.
+// End Busboy there, even if the request still has epilogue bytes to read.
+function endAtClosingBoundary(parser: Busboy): void {
+  const { _parser } = parser as Busboy & { _parser?: { parser?: unknown } };
+  const dicer = _parser?.parser;
+  if (!(dicer instanceof Dicer)) {
+    throw parserFailure("missing multipart parser");
+  }
+  dicer.once("finish", () => {
+    if (!parser.writableEnded) parser.end();
+  });
+}
+
 async function writeParserChunk(
   parser: Busboy,
   chunk: Buffer,
@@ -220,6 +146,7 @@ async function writeParserChunk(
       signal.removeEventListener("abort", onAbort);
       parser.off("close", onClose);
       parser.off("drain", onDrain);
+      parser.off("finish", onFinish);
     };
     const fail = (error: unknown) => {
       if (settled) return;
@@ -227,21 +154,25 @@ async function writeParserChunk(
       cleanup();
       reject(error);
     };
-    const finish = () => {
-      if (settled || !callbackDone || !drainDone) return;
+    const onFinish = () => {
+      if (settled) return;
       settled = true;
       cleanup();
       resolve();
+    };
+    const maybeFinish = () => {
+      if (callbackDone && drainDone) onFinish();
     };
     const onAbort = () => fail(signal.reason);
     const onClose = () => fail(signal.reason ?? parserFailure("parser closed"));
     const onDrain = () => {
       drainDone = true;
-      finish();
+      maybeFinish();
     };
 
     signal.addEventListener("abort", onAbort, { once: true });
     parser.once("close", onClose);
+    parser.once("finish", onFinish);
     try {
       const accepted = parser.write(chunk, (error?: Error | null) => {
         if (error) {
@@ -249,11 +180,11 @@ async function writeParserChunk(
           return;
         }
         callbackDone = true;
-        finish();
+        maybeFinish();
       });
       drainDone = accepted;
-      if (!accepted) parser.once("drain", onDrain);
-      finish();
+      if (!accepted && !settled) parser.once("drain", onDrain);
+      maybeFinish();
     } catch (error) {
       fail(error);
     }
@@ -398,6 +329,8 @@ export async function stageMultipartUpload(
     } catch (error) {
       throw parserFailure(error);
     }
+
+    endAtClosingBoundary(parser);
 
     parser.once("error", (error) => {
       const failure = recordFailure(parserFailure(error));
@@ -564,12 +497,12 @@ export async function stageMultipartUpload(
       throw parserFailure("multipart request body is missing");
     }
     reader = request.body.getReader();
+    const input = parser;
     ingestion = (async () => {
       let received = 0;
       let chunksRead = 0;
-      const trailer = new ParserTrailerBuffer();
-      const write: ParserWrite = (buffer) =>
-        writeParserChunk(parser!, buffer, processing.signal);
+      let batch = Buffer.allocUnsafe(PARSER_FEED_BYTES);
+      let buffered = 0;
       while (true) {
         const next = await reader!.read();
         if (processing.signal.aborted) throw processing.signal.reason;
@@ -585,19 +518,36 @@ export async function stageMultipartUpload(
           );
         }
         received += next.value.byteLength;
-        const chunk = Buffer.from(
-          next.value.buffer,
-          next.value.byteOffset,
-          next.value.byteLength,
-        );
-        await trailer.append(chunk, write);
+        // Count the entire body, but stop feeding the parser at the boundary.
+        let offset = 0;
+        while (!input.writableEnded && offset < next.value.byteLength) {
+          const count = Math.min(
+            batch.byteLength - buffered,
+            next.value.byteLength - offset,
+          );
+          batch.set(next.value.subarray(offset, offset + count), buffered);
+          buffered += count;
+          offset += count;
+          if (buffered === batch.byteLength) {
+            await writeParserChunk(input, batch, processing.signal);
+            // File streams can retain slices after the write callback.
+            batch = Buffer.allocUnsafe(PARSER_FEED_BYTES);
+            buffered = 0;
+          }
+        }
         if (chunksRead % REQUEST_BODY_YIELD_INTERVAL === 0) {
           await yieldToMacrotask();
           if (processing.signal.aborted) throw processing.signal.reason;
         }
       }
-      await trailer.finish(write);
-      parser!.end();
+      if (!input.writableEnded && buffered > 0) {
+        await writeParserChunk(
+          input,
+          batch.subarray(0, buffered),
+          processing.signal,
+        );
+      }
+      if (!input.writableEnded) input.end();
     })();
 
     await Promise.all([ingestion, parserDone.promise, fileDone.promise]);
