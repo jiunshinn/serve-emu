@@ -203,7 +203,7 @@ describe("startServer device session lifecycle", () => {
     await h.started.stop();
   });
 
-  test("a stale AVD boot cannot replace a newer selected device", async () => {
+  test.each([true, false])("an AVD boot with select=%p preserves a newer device selection", async (select) => {
     const launchGate = deferred<EmulatorLaunch>();
     const launchStarted = deferred<void>();
     let launchStopCalls = 0;
@@ -222,9 +222,9 @@ describe("startServer device session lifecycle", () => {
         },
       },
     );
-    const staleStart = postJson(h, "/api/avds/start", {
+    const start = postJson(h, "/api/avds/start", {
       avd: "Pixel_API",
-      select: true,
+      select,
     });
     await launchStarted.promise;
 
@@ -241,15 +241,22 @@ describe("startServer device session lifecycle", () => {
       },
     });
 
-    const staleResponse = await staleStart;
-    expect(staleResponse.status).toBe(409);
-    expect(await staleResponse.json()).toMatchObject({
-      error: { code: "conflict", reason: "session_changed" },
-    });
-    expect(launchStopCalls).toBe(1);
+    const result = await start;
+    if (select) {
+      expect(result.status).toBe(409);
+      expect(await result.json()).toMatchObject({
+        error: { code: "conflict", reason: "session_changed" },
+      });
+      expect(launchStopCalls).toBe(1);
+    } else {
+      expect(result.status).toBe(200);
+      expect(await result.json()).toEqual({ ok: true, serial: "C", avd: "Pixel_API" });
+      expect(launchStopCalls).toBe(0);
+    }
     expect(h.openCalls).toEqual(["A", "B"]);
     expect(h.started.session).toBe(h.sessions.get("B")!);
     await h.started.stop();
+    expect(launchStopCalls).toBe(1);
   });
 
   test("device discovery and selection remain available after terminal EOF", async () => {
