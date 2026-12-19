@@ -295,6 +295,47 @@ describe("startServer multi-device routing", () => {
     expect(original.closeCalls).toBe(0);
   });
 
+  test("reads and patches the selected device's defaults while the old stream closes", async () => {
+    const opens: Array<[string, unknown]> = [];
+    const h = await createHarness(
+      { serials: ["A", "B"] },
+      {
+        openScrcpy: async (serial, _signal, quality) => {
+          opens.push([serial, quality]);
+          return fakeScrcpy(serial);
+        },
+      },
+    );
+    const path = "/api/stream-quality";
+    const defaults = (await json(h.request(path))).body.quality;
+    expect((await postJson(h, path, { maxSize: 480, maxFps: 15 })).status).toBe(200);
+
+    const closing = deferred();
+    const release = deferred();
+    const previous = h.started.session!;
+    const close = previous.close;
+    previous.close = async () => {
+      closing.resolve();
+      await release.promise;
+      await close();
+    };
+
+    const selection = postJson(h, "/api/devices/select", { serial: "B" });
+    await closing.promise;
+    const read = await json(h.request(path));
+    const patch = json(postJson(h, path, { bitRate: 2_000_000 }));
+    // Let the request queue its restart before the switch finishes.
+    await Bun.sleep(0);
+    release.resolve();
+
+    expect((await selection).status).toBe(200);
+    const updated = await patch;
+    const expected = { ...defaults, bitRate: 2_000_000 };
+    expect(opens.at(-1)).toEqual(["B", expected]);
+    expect(updated.body).toMatchObject({ serial: "B", quality: expected });
+    expect(read.body).toMatchObject({ serial: "B", quality: defaults });
+  });
+
   test("reselecting the streaming device keeps its quality", async () => {
     const h = await multiDeviceHarness();
     const post = (path: string, body: unknown) => json(postJson(h, path, body));

@@ -380,6 +380,11 @@ export async function startServer(
         startContentionProbe(context, { device, clock: recoveryClock });
       }
     };
+    // Requests can read or patch quality while the previous session closes.
+    const activateWithQuality = (next: StreamQuality) => (published: DeviceContext) => {
+      activate(published);
+      quality = next;
+    };
 
     const health = (context = sessions.current) => {
       const now = recoveryClock.now();
@@ -431,16 +436,12 @@ export async function startServer(
       // Quality belongs to a device, so a newly selected one starts at defaults.
       // Reselecting the streaming device opens nothing and keeps its quality.
       const next = { ...defaultQuality };
-      let reopened = false;
       const context = await sessions.switch(
         serial,
-        (target, generation, signal) => {
-          reopened = true;
-          return prepareSelection(target, generation, signal, undefined, next);
-        },
-        activate,
+        (target, generation, signal) =>
+          prepareSelection(target, generation, signal, undefined, next),
+        activateWithQuality(next),
       );
-      if (reopened) quality = next;
       logReady(context);
       // The selected device now streams here; one scrcpy per device.
       void closePinned(context.serial, "device selected");
@@ -468,11 +469,7 @@ export async function startServer(
         context.serial,
         (serial, generation, signal) =>
           prepareSelection(serial, generation, signal, context.recorder, next),
-        // Publish the quality with its stream: a later patch merges onto it.
-        (published) => {
-          activate(published);
-          quality = next;
-        },
+        activateWithQuality(next),
         undefined,
         {
           context,
