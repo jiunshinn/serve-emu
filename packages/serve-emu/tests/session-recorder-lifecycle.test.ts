@@ -93,6 +93,28 @@ describe("session replay input validation", () => {
 });
 
 describe("SessionRecorder asynchronous replay lifecycle", () => {
+  test("replays the only retained event without waiting for its evicted predecessor", async () => {
+    let now = 0;
+    const delays: number[] = [];
+    const recorder = new SessionRecorder({
+      maxEvents: 1,
+      clock: immediateClock(() => now, delays),
+    });
+    recorder.recordGesture({ type: "home" }, "test");
+    now += 3_600_000;
+    recorder.recordGesture({ type: "back" }, "test");
+
+    const calls: string[] = [];
+    const run = recorder.startReplay(withHandlers((gesture) => {
+      calls.push(gesture.type);
+    }));
+    await run.completion;
+
+    expect(delays).toEqual([0]);
+    expect(calls).toEqual(["back"]);
+    expect(recorder.export().events[0]!.delayMs).toBe(0);
+  });
+
   test("replays a stable gesture/location copy with scaled delays", async () => {
     let now = 100;
     const delays: number[] = [];

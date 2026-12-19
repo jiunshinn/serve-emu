@@ -89,6 +89,11 @@ type ActiveReplay = {
 
 const EMPTY_ARRAY_BYTES = 2;
 
+// JSON encodes the delay as ASCII. A zero delay takes one byte.
+function extraDelayBytes(delayMs: number): number {
+  return String(delayMs).length - 1;
+}
+
 function cloneGesture(gesture: Gesture): Gesture {
   return gesture.type === "text"
     ? { type: "text", text: normalizeTextForControl(gesture.text) }
@@ -506,7 +511,6 @@ export class SessionRecorder {
       this.#lastEventMs !== null
         ? Math.max(0, now - this.#lastEventMs)
         : 0;
-    this.#lastEventMs = now;
     const base = {
       id: this.#nextId++,
       at: new Date(now).toISOString(),
@@ -520,10 +524,12 @@ export class SessionRecorder {
           ? { ...base, kind: "location", location: { ...event.location } }
           : { ...base, kind: "posture", posture: event.posture };
     const bytes = Buffer.byteLength(JSON.stringify(recorded), "utf8");
-    if (EMPTY_ARRAY_BYTES + bytes > this.#maxBytes) {
+    // A singleton has no predecessor, so it only needs space for a zero delay.
+    if (EMPTY_ARRAY_BYTES + bytes - extraDelayBytes(delayMs) > this.#maxBytes) {
       this.#droppedEvents++;
       return;
     }
+    this.#lastEventMs = now;
     this.#events.push(recorded);
     this.#eventBytes.push(bytes);
     const activeCount = this.#events.length - this.#head;
@@ -535,9 +541,18 @@ export class SessionRecorder {
       const removedBytes = this.#eventBytes[this.#head]!;
       this.#events[this.#head] = undefined as unknown as RecordedEvent;
       this.#head++;
-      this.#retainedBytes -=
-        removedBytes + (this.#events.length - this.#head > 0 ? 1 : 0);
+      this.#retainedBytes -= removedBytes + 1;
       this.#droppedEvents++;
+
+      // The new first event lost its predecessor. copyHistory shares event
+      // objects, so replace the event before checking the byte limit again.
+      const first = this.#events[this.#head]!;
+      if (first.delayMs !== 0) {
+        const saved = extraDelayBytes(first.delayMs);
+        this.#events[this.#head] = { ...first, delayMs: 0 };
+        this.#eventBytes[this.#head] = this.#eventBytes[this.#head]! - saved;
+        this.#retainedBytes -= saved;
+      }
     }
     if (this.#head >= 64 && this.#head * 2 >= this.#events.length) {
       this.#events = this.#events.slice(this.#head);
