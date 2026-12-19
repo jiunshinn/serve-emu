@@ -23,6 +23,17 @@ request() { curl --noproxy 127.0.0.1 --fail --silent --show-error --max-time "${
 for serial in "$@"; do
   request "$base/d/$serial/health" >/dev/null
 done
+# On multi-display emulators, v0.2.0 can include a screencap warning before the PNG.
+save_png() {
+  bun -e '
+    const data = Buffer.from(await Bun.stdin.arrayBuffer());
+    const start = data.indexOf(Buffer.from("89504e470d0a1a0a", "hex"));
+    if (start < 0 || !data.subarray(-12).equals(Buffer.from("0000000049454e44ae426082", "hex"))) {
+      throw new Error("Expected a complete PNG from /api/screenshot");
+    }
+    await Bun.write(Bun.stdout, data.subarray(start));
+  '
+}
 capture() {
   local serial="$1" name="$2" target="$base/d/$1"
   printf 'Installing and opening the checkout on %s (%s)\n' "$name" "$serial"
@@ -32,10 +43,10 @@ capture() {
     "$target/api/deep-link" >/dev/null
   # The launch waits for Android; give the first frame a moment to draw.
   sleep 1
-  request "$target/api/screenshot" -o "$out/$name.png.tmp"
+  request "$target/api/screenshot" | save_png > "$out/$name.png.tmp"
   mv "$out/$name.png.tmp" "$out/$name.png"
   printf 'Saved %s\n' "$out/$name.png"
 }
 capture "$1" phone
 capture "$2" foldable
-printf 'Open %s/grid and compare phone.png and foldable.png.\n' "$base"
+printf 'Compare phone.png and foldable.png in %s.\n' "$out"
