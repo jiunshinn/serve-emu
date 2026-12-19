@@ -6,7 +6,6 @@ import { join } from "node:path";
 import { type Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import {
-  HttpBodyError,
   MAX_REQUEST_BODY_CHUNKS,
   REQUEST_BODY_YIELD_INTERVAL,
   abortedError,

@@ -10,7 +10,6 @@ import {
   response,
   waitFor,
   type FakeWebSocket,
-  type Harness,
 } from "./helpers/server-harness.ts";
 
 const IMMEDIATE_CLOCK: ControlInputClock = {

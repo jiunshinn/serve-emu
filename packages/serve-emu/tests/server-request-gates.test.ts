@@ -14,7 +14,6 @@ import {
   fakeWebSocket,
   health,
   json,
-  response,
   text,
   waitFor,
   type FakeWebSocket,
@@ -187,7 +186,7 @@ describe("server request gates", () => {
   test("serves configured host names and leaves rebinding to the token when set", async () => {
     const configured = await createHarness({ host: "0.0.0.0", allowedHosts: ["DevBox.lan"] });
     expect((await call(configured, "/api", { headers: { host: "devbox.lan:33040" } })).status).toBe(200);
-    await withConsoleSpy("warn", async (warn) => {
+    await withConsoleSpy("warn", async () => {
       expect((await call(configured, "/api", { headers: { host: "other.lan:33040" } })).status).toBe(403);
     });
 

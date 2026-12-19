@@ -833,7 +833,7 @@ describe("scrcpy async lifecycle", () => {
 
   test("an ambiguous dynamic-forward timeout removes the target discovered during cleanup", async () => {
     const ambiguousPort = 29991;
-    const { harness, error } = await startFailure(
+    const { harness } = await startFailure(
       {
         dynamicResult: {
           status: null,

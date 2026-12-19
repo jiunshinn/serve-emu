@@ -446,7 +446,7 @@ describe("ControlInputQueue bounds and coalescing", () => {
   });
 
   test("coalesces only a same-pointer move at the pending tail", async () => {
-    const { writer, clock, gate, queue } = gatedQueue();
+    const { writer, gate, queue } = gatedQueue();
     const active = queue.enqueue(text("hold"), SCREEN);
     const firstMove = queue.enqueue(touch("move", 0.1, 0.2, 7), SCREEN);
     const latestMove = queue.enqueue(touch("move", 0.9, 0.8, 7), SCREEN);
@@ -476,7 +476,7 @@ describe("ControlInputQueue bounds and coalescing", () => {
   });
 
   test("does not coalesce across a different pointer at the tail", async () => {
-    const { writer, clock, gate, queue } = gatedQueue();
+    const { writer, gate, queue } = gatedQueue();
     const active = queue.enqueue(text("hold"), SCREEN);
     const moves = [
       queue.enqueue(touch("move", 0.1, 0.1, 7), SCREEN),
@@ -507,7 +507,7 @@ describe("ControlInputQueue bounds and coalescing", () => {
   });
 
   test("never removes touch down or up while coalescing moves", async () => {
-    const { writer, clock, gate, queue } = gatedQueue();
+    const { writer, gate, queue } = gatedQueue();
     const active = queue.enqueue(text("hold"), SCREEN);
     const down = queue.enqueue(touch("down", 0.1, 0.1, 5), SCREEN);
     const firstMove = queue.enqueue(touch("move", 0.2, 0.2, 5), SCREEN);
@@ -534,7 +534,7 @@ describe("ControlInputQueue bounds and coalescing", () => {
   });
 
   test("reserves capacity for touch up while move events flood", async () => {
-    const { writer, clock, gate, queue } = gatedQueue({ maxDepth: 3 });
+    const { writer, gate, queue } = gatedQueue({ maxDepth: 3 });
     const down = queue.enqueue(touch("down", 0.1, 0.1, 9), SCREEN);
     const move = queue.enqueue(touch("move", 0.4, 0.4, 9), SCREEN);
     expectOverloaded(() => queue.enqueue(touch("move", 0.8, 0.8, 9), SCREEN));
@@ -713,7 +713,7 @@ describe("ControlInputQueue priority packets", () => {
   });
 
   test("a full gesture queue cannot block a reset", async () => {
-    const { writer, clock, queue } = plainQueue({ maxDepth: 2 });
+    const { clock, queue } = plainQueue({ maxDepth: 2 });
     queue.enqueue(tap(0.1, 0.1), SCREEN);
     queue.enqueue(tap(0.2, 0.2), SCREEN);
     expectOverloaded(() => queue.enqueue(tap(0.3, 0.3), SCREEN));
@@ -724,7 +724,7 @@ describe("ControlInputQueue priority packets", () => {
   });
 
   test("an idle queue writes a priority packet at once and close rejects queued ones", async () => {
-    const { writer, clock, queue } = plainQueue();
+    const { writer, queue } = plainQueue();
     const idle = queue.enqueuePacket(RESET, { coalesceKey: "reset-video", priority: true });
     await flushMicrotasks();
     expect(await idle.completion).toEqual({ status: "completed" });
@@ -752,7 +752,7 @@ describe("ControlInputQueue priority packets", () => {
   });
 
   test("queues and coalesces non-priority standalone packets and compacts drained buffers", async () => {
-    const { writer, clock, queue } = plainQueue({ maxDepth: 256 });
+    const { writer, queue } = plainQueue({ maxDepth: 256 });
     const first = queue.enqueuePacket(Buffer.from([17, 1]), {
       coalesceKey: "sync",
     });
