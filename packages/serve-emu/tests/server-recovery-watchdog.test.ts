@@ -235,7 +235,7 @@ describe("server recovery watchdog", () => {
   });
 
   test("clears recovery only for keyframes accepted by each websocket", async () => {
-    const { clock, harness } = await clockHarness();
+    const { harness } = await clockHarness();
     try {
       const accepted = await harness.openWebSocket({ sendResult: 1 });
       const backpressured = await harness.openWebSocket({ sendResult: -1 });
@@ -479,7 +479,7 @@ describe("server recovery watchdog", () => {
   });
 
   test("rejects a pre-switch websocket upgrade and its reset messages", async () => {
-    const { clock, harness } = await clockHarness(["A", "B"]);
+    const { harness } = await clockHarness(["A", "B"]);
     try {
       expect(await harness.request("/ws")).toBeUndefined();
       const staleData = harness.server.upgrades.at(-1);

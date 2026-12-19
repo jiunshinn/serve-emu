@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { InvalidTokenError, TOKEN_CHARACTERS } from "../src/access-policy.ts";
 // Importing must not parse the test runner's argv or start a server.

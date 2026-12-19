@@ -46,6 +46,11 @@ function hasScreenContent(capture: Capture): boolean {
   );
 }
 
+function matchesResult(capture: Capture, previous?: Capture, selector?: AgentWait["waitFor"]): boolean {
+  if (selector) return capture.nodes.some((node) => matchesSelector(node, selector));
+  return !!previous && hasScreenContent(capture) && !sameScreen(capture, previous);
+}
+
 function stableResult(before: Capture, first: Capture, next: Capture, selector?: AgentWait["waitFor"]): boolean {
   if (first.windowId !== next.windowId || first.width !== next.width || first.height !== next.height ||
       first.nodes[0]?.packageName !== next.nodes[0]?.packageName) return false;
@@ -227,7 +232,7 @@ export class AgentSession {
       // Do not trust a cached tree or a read that started before this action.
       const [fresh, size] = await Promise.all([
         this.#initialRead(signal, true),
-        action.type === "tap" ? this.#tapSize(check) : undefined,
+        action.type === "tap" ? this.#tapSize(signal) : undefined,
       ]);
       if (fresh.observation.snapshot !== request.snapshot || check.aborted ||
           before.revision !== this.context.screenRevision) throw stale();
@@ -317,6 +322,16 @@ export class AgentSession {
     return this.#view = compact(this.context, capture);
   }
 
+  async #pollScreen(signal: AbortSignal, afterPending: boolean): Promise<View | undefined> {
+    try {
+      return await this.#capture(signal, afterPending);
+    } catch (error) {
+      // The active window can disappear briefly during navigation.
+      if (error instanceof CommandFailureError && error.code === "adb-device-unavailable") return;
+      throw error;
+    }
+  }
+
   async #verify(
     { waitFor, timeoutMs = 5_000 }: Partial<AgentWait>,
     requestSignal: AbortSignal,
@@ -327,33 +342,23 @@ export class AgentSession {
     const signal = AbortSignal.any([requestSignal, this.context.signal, deadline]);
     let observation: AgentObservation | null = null;
     let candidate: Capture | undefined;
-    let first = true;
+    let afterPending = previous !== undefined;
     try {
       while (true) {
         if (revision !== this.context.screenRevision) throw stale();
-        try {
-          const next = await this.#capture(signal, first && previous !== undefined);
-          observation = next.observation;
-          const found = waitFor
-            ? next.capture.nodes.some((node) => matchesSelector(node, waitFor))
-            : previous && hasScreenContent(next.capture) && !sameScreen(next.capture, previous);
-          if (found) {
-            // Verify the same result twice. An unrelated clock or animation
-            // must not reset the candidate on every poll.
-            if (!previous || observation.source !== "observer" ||
-                (candidate && stableResult(previous, candidate, next.capture, waitFor))) {
-              return { verification: waitFor ? "matched" : "changed", observation };
-            }
-            candidate = next.capture;
-          } else {
-            candidate = undefined;
-          }
-        } catch (error) {
-          // The active window can disappear briefly during navigation.
-          if (!(error instanceof CommandFailureError && error.code === "adb-device-unavailable")) throw error;
+        const next = await this.#pollScreen(signal, afterPending);
+        if (revision !== this.context.screenRevision) throw stale();
+        afterPending = false;
+        if (next) observation = next.observation;
+        if (!next || !matchesResult(next.capture, previous, waitFor)) {
           candidate = undefined;
+        } else if (!previous || next.observation.source !== "observer" ||
+                   (candidate && stableResult(previous, candidate, next.capture, waitFor))) {
+          return { verification: waitFor ? "matched" : "changed", observation };
+        } else {
+          // Observer actions need two consecutive reads of the same result.
+          candidate = next.capture;
         }
-        first = false;
         await sleep(POLL_MS, undefined, { signal });
       }
     } catch (error) {

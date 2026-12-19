@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { parseAgentFlow } from "../src/agent-input.ts";
+import { actionRequest, parseAgentFlow } from "../src/agent-input.ts";
 import { runAgentFlow } from "../src/agent-run.ts";
 import { runCli } from "../src/cli.ts";
 import { portableStep, resolveStep } from "../src/shared/agent-flow.ts";
@@ -23,6 +23,17 @@ test("portable taps find a fresh reference and never persist a screen ID or coor
   });
   expect(resolveStep({ ...observation, elements: [{ ...observation.elements[0]!, ref: "@3" }] }, step))
     .toEqual({ type: "tap", ref: "@3" });
+});
+
+test("flow steps and API requests use the same swipe and wait rules", () => {
+  const action = { type: "swipe" as const, x1: 0, y1: 1, x2: 1, y2: 0, durationMs: 300 };
+  for (const wait of [{ timeoutMs: 500 }, { waitFor: { text: "Done" }, timeoutMs: 500 }]) {
+    const input = { action, ...wait };
+    const request = { snapshot: "opaque", ...input };
+    const flow = { version: 1 as const, steps: [{ packageName: "example", ...input }] };
+    expect(actionRequest(request)).toEqual(request);
+    expect(parseAgentFlow(flow)).toEqual(flow);
+  }
 });
 
 describe("flow runner", () => {
