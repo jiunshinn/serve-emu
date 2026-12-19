@@ -13,24 +13,17 @@ const MAPPED_LOOPBACK_RE = /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/;
 /**
  * Whether binding to `host` only accepts connections from this machine.
  *
- * Only literal addresses and `localhost` count. Hosts are normalized with the
- * WHATWG URL parser first, so `127.1`, `0:0:0:0:0:0:0:1`, and
- * `::ffff:127.0.0.1` are recognized. Any other name (`127.example.com`, for
- * example) may resolve anywhere and is treated as non-loopback.
+ * Bun binds the raw host. Check it before URL normalization, which can
+ * turn a name that requires DNS resolution into a loopback address.
  */
 export function isLoopbackHost(host: string): boolean {
-  const trimmed = host.trim();
-  if (!trimmed) return false;
-  const literal =
-    trimmed.includes(":") && !trimmed.startsWith("[") ? `[${trimmed}]` : trimmed;
-  let hostname: string;
-  try {
-    hostname = new URL(`http://${literal}/`).hostname;
-  } catch {
-    return false;
-  }
-  if (hostname === "localhost") return true;
-  if (isIP(hostname) === 4) return hostname.startsWith("127.");
+  if (host === "localhost") return true;
+  const family = isIP(host);
+  if (family === 4) return host.startsWith("127.");
+  if (family !== 6 || host.includes("%")) return false;
+
+  // Normalize only IPv6 literals without a zone ID.
+  const hostname = new URL(`http://[${host}]/`).hostname;
   return hostname === "[::1]" || MAPPED_LOOPBACK_RE.test(hostname);
 }
 
