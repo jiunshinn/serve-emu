@@ -27,6 +27,8 @@ const REQUIRED_PACKAGE_FILES = [
   "package.json",
   "scripts/fetch-scrcpy.ts",
   "src/cli.ts",
+  "docs/agent-workflows.md",
+  "docs/examples/settings-apps.json",
   "native/host-encoder.swift",
   VENDORED_SCRCPY_SERVER,
 ] as const;
@@ -236,6 +238,9 @@ async function main(): Promise<void> {
         .filter(Boolean)
         .join("\n"),
     );
+
+    const runHelp = await runSuccessfully([bunExecutable, "run", "serve-emu", "run", "--help"], consumerDirectory);
+    invariant(runHelp.includes("serve-emu run <flow.json>"), "The installed flow runner did not print help");
 
     await expectImportFailure("serve-emu", consumerDirectory);
     await expectImportFailure("serve-emu/src/adb.ts", consumerDirectory);

@@ -1,7 +1,4 @@
-import {
-  findAccessibilityNode,
-  parseAccessibilitySelector,
-} from "../../accessibility.ts";
+import { parseAccessibilitySelector } from "../../accessibility.ts";
 import { shouldRecordPayload } from "../../session-api.ts";
 import type { ApiDependencies } from "../dependencies.ts";
 import type { ApiRoute, ApiRouteHandler } from "../router.ts";
@@ -40,32 +37,9 @@ const accessibilityTap: ApiRouteHandler<ApiDependencies> = jsonHandler(
       "accessibility tap payload must be an object",
     );
     const selector = parseAccessibilitySelector(body.selector ?? body);
-    const snapshot = await deps.readAccessibilitySnapshot(context, 1_000);
-    const node = findAccessibilityNode(snapshot.nodes, selector);
-    let width = context.screen.width;
-    let height = context.screen.height;
-    for (const entry of snapshot.nodes) {
-      if (entry.bounds.right > width) width = entry.bounds.right;
-      if (entry.bounds.bottom > height) height = entry.bounds.bottom;
-    }
-    const x = (node.bounds.left + node.bounds.right) / 2 / width;
-    const y = (node.bounds.top + node.bounds.bottom) / 2 / height;
-    if (![x, y].every((value) => Number.isFinite(value) && value >= 0 && value <= 1)) {
-      throw new Error("matched accessibility node is outside the current stream bounds");
-    }
-    const accepted = deps.enqueueGesture(
-      context,
-      { type: "tap", x, y },
-      "accessibility:tap",
-      shouldRecordPayload(body),
+    return Response.json(
+      await deps.agent(context).tapSelector(selector, shouldRecordPayload(body), req.signal),
     );
-    const result = await accepted.completion;
-    return Response.json({
-      ok: true,
-      status: result.status,
-      node,
-      capturedAt: snapshot.capturedAt,
-    });
   },
 );
 
@@ -102,11 +76,10 @@ export function inspectionRoutes(): ApiRoute<ApiDependencies>[] {
     {
       method: "GET",
       path: "/api/accessibility",
-      handler: jsonHandler(async (_req, deps) =>
-        Response.json(
-          await deps.readAccessibilitySnapshot(deps.requestContext),
-        ),
-      ),
+      handler: jsonHandler(async (_req, deps) => {
+        const { ok, capturedAt, nodes } = await deps.readAccessibilitySnapshot(deps.requestContext);
+        return Response.json({ ok, capturedAt, nodes });
+      }),
     },
     {
       method: "POST",

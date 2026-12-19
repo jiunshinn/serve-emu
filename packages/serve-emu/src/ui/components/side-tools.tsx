@@ -1,11 +1,15 @@
-import { lazy, memo, Suspense, useCallback, type ComponentType } from "react";
+import { lazy, memo, Suspense, useCallback, useState, type ComponentType } from "react";
 import type { AccessibilityNode } from "../../shared/api-contracts";
+import type { AgentDraft } from "./agent-panel";
 import { CameraTool } from "./camera-panel";
 import { FontScalePanel, NetworkPanel, NightModePanel, OrientationPanel } from "./device-panel";
 import { ToolSection } from "./tool-section";
 
 const FoldablePanel = lazy(() =>
   import("./foldable-panel").then((mod) => ({ default: mod.FoldablePanel })),
+);
+const AgentPanel = lazy(() =>
+  import("./agent-panel").then((mod) => ({ default: mod.AgentPanel })),
 );
 const AccessibilityPanel = lazy(() =>
   import("./accessibility-panel").then((mod) => ({ default: mod.AccessibilityPanel })),
@@ -24,6 +28,18 @@ const SessionPanel = lazy(() =>
 );
 
 const EMPTY_NODES: AccessibilityNode[] = [];
+
+/** Keep a draft when the user collapses the tool. No device reads while closed. */
+const AgentTool = memo(function AgentTool() {
+  const [draft, setDraft] = useState<AgentDraft | null>(null);
+  return (
+    <ToolSection id="agent-tool" title="Agent">
+      <Suspense fallback={null}>
+        <AgentPanel draft={draft} onDraft={setDraft} />
+      </Suspense>
+    </ToolSection>
+  );
+});
 
 type Props = {
   accessibilityEnabled: boolean;
@@ -97,6 +113,7 @@ export const SideTools = memo(function SideTools({
           />
         </Suspense>
       </ToolSection>
+      <AgentTool />
       <StaticTool id="location-tool" title="Location" panel={LocationPanel} />
       <StaticTool id="apps-tool" title="Apps" panel={AppManagementPanel} />
       <StaticTool id="logcat-tool" title="Logcat" panel={LogcatPanel} />

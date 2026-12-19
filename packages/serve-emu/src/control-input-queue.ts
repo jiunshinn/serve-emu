@@ -54,6 +54,7 @@ export type ControlInputClock = {
 };
 
 type WriteWaiter = {
+  timer: ReturnType<typeof setTimeout>;
   resolve: () => void;
   reject: (reason: unknown) => void;
   signal: AbortSignal;
@@ -73,7 +74,8 @@ export class SocketControlWriter implements ControlBinaryWriter {
   #failure: ControlInputError | null = null;
   #waiters = new Set<WriteWaiter>();
 
-  constructor(readonly socket: Socket) {
+  constructor(readonly socket: Socket, private readonly writeTimeoutMs = 5000) {
+    positiveInteger(writeTimeoutMs, "writeTimeoutMs");
     socket.on("drain", this.#onDrain);
     socket.on("error", this.#onError);
     socket.on("close", this.#onClose);
@@ -91,6 +93,17 @@ export class SocketControlWriter implements ControlBinaryWriter {
 
     await new Promise<void>((resolve, reject) => {
       const waiter: WriteWaiter = {
+        timer: setTimeout(() => {
+          if (!this.#waiters.has(waiter)) return;
+          const error = new ControlInputError(
+            "control-writer-error",
+            "scrcpy control write timed out. Input delivery is uncertain.",
+          );
+          // The peer may already have received the packet. Retire this socket
+          // so a delayed write cannot overlap a later gesture.
+          this.#fail(error);
+          this.socket.destroy(error);
+        }, this.writeTimeoutMs),
         resolve,
         reject,
         signal,
@@ -100,9 +113,7 @@ export class SocketControlWriter implements ControlBinaryWriter {
         writeReturned: false,
       };
       waiter.onAbort = () => {
-        if (!this.#waiters.delete(waiter)) return;
-        signal.removeEventListener("abort", waiter.onAbort);
-        reject(signalError(signal, "control write aborted"));
+        this.#rejectWaiter(waiter, signalError(signal, "control write aborted"));
       };
       signal.addEventListener("abort", waiter.onAbort, { once: true });
       this.#waiters.add(waiter);
@@ -128,7 +139,7 @@ export class SocketControlWriter implements ControlBinaryWriter {
             waiter.callbackDone = true;
             this.#finishWaiterIfReady(waiter);
           });
-          waiter.drained = writable;
+          waiter.drained ||= writable;
           waiter.writeReturned = true;
           this.#finishWaiterIfReady(waiter);
         } catch (err) {
@@ -201,12 +212,14 @@ export class SocketControlWriter implements ControlBinaryWriter {
       return;
     }
     if (!this.#waiters.delete(waiter)) return;
+    clearTimeout(waiter.timer);
     waiter.signal.removeEventListener("abort", waiter.onAbort);
     waiter.resolve();
   }
 
   #rejectWaiter(waiter: WriteWaiter, reason: unknown): void {
     if (!this.#waiters.delete(waiter)) return;
+    clearTimeout(waiter.timer);
     waiter.signal.removeEventListener("abort", waiter.onAbort);
     waiter.reject(reason);
   }

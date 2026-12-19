@@ -102,6 +102,16 @@ class FakeSocket extends EventEmitter {
   writeResult = true;
   writeError: unknown = null;
   errorAfterWrite: Error | null = null;
+  holdCallback = false;
+  callback?: (err?: Error | null) => void;
+  readonly destroyErrors: Error[] = [];
+
+  destroy(error: Error) {
+    this.destroyed = true;
+    this.destroyErrors.push(error);
+    this.emit("error", error);
+    this.emit("close");
+  }
 
   write(packet: Buffer, callback?: (err?: Error | null) => void): boolean {
     if (this.writeError) throw this.writeError;
@@ -110,7 +120,8 @@ class FakeSocket extends EventEmitter {
       const failure = this.errorAfterWrite;
       queueMicrotask(() => this.emit("error", failure));
     }
-    queueMicrotask(() => callback?.(null));
+    if (this.holdCallback) this.callback = callback;
+    else queueMicrotask(() => callback?.(null));
     return this.writeResult;
   }
 }
@@ -279,6 +290,53 @@ describe("SocketControlWriter", () => {
     socket,
     writer: new SocketControlWriter(socket as unknown as Socket),
   });
+
+  for (const stalled of ["drain", "callback"]) {
+    test(`a stalled ${stalled} destroys the socket and never retries`, async () => {
+      const socket = new FakeSocket();
+      socket.writeResult = stalled !== "drain";
+      socket.holdCallback = stalled === "callback";
+      const writer = new SocketControlWriter(socket as unknown as Socket, 15);
+      const signal = new AbortController().signal;
+      const pending = writer.write(Buffer.from([1]), signal);
+      await expect(pending).rejects.toMatchObject({
+        code: "control-writer-error",
+        message: expect.stringContaining("delivery is uncertain"),
+      });
+      expect(socket.destroyErrors).toHaveLength(1);
+      socket.callback?.(null);
+      socket.emit("drain");
+      await expect(writer.write(Buffer.from([2]), signal)).rejects.toBe(socket.destroyErrors[0]);
+      expect(socket.writes).toHaveLength(1);
+      expect(socket.destroyErrors).toHaveLength(1);
+    });
+  }
+
+  test("successful writes leave the socket usable past the deadline", async () => {
+    const socket = new FakeSocket();
+    const writer = new SocketControlWriter(socket as unknown as Socket, 15);
+    const signal = new AbortController().signal;
+    await writer.write(Buffer.from([1]), signal);
+    await Bun.sleep(35);
+    await writer.write(Buffer.from([2]), signal);
+    expect(socket.writes).toHaveLength(2);
+    expect(socket.destroyed).toBe(false);
+  });
+
+  for (const event of ["abort", "error", "close"]) {
+    test(`${event} cancels the write deadline`, async () => {
+      const socket = new FakeSocket();
+      socket.holdCallback = true;
+      const writer = new SocketControlWriter(socket as unknown as Socket, 15);
+      const controller = new AbortController();
+      const pending = writer.write(Buffer.from([1]), controller.signal);
+      if (event === "abort") controller.abort();
+      else socket.emit(event, new Error("stopped"));
+      await expect(pending).rejects.toBeDefined();
+      await Bun.sleep(35);
+      expect(socket.destroyErrors).toHaveLength(0);
+    });
+  }
 
   test("waits for drain when Socket.write returns false", async () => {
     const { socket, writer } = writerFor();

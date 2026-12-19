@@ -1,0 +1,72 @@
+.agent-panel {
+  gap: 9px;
+  color: #b5b5bf;
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.agent-panel [role="status"]:empty {
+  display: none;
+}
+.agent-warning {
+  color: #ffc780;
+}
+.agent-toolbar {
+  grid-template-columns: 1fr 1fr;
+}
+.agent-recording {
+  color: #ffcb9c;
+}
+.agent-summary strong {
+  display: block;
+  color: #f2f2f7;
+  font-weight: 500;
+}
+.agent-elements {
+  max-height: 202px;
+  overflow: auto;
+  border: 1px solid #2a2a32;
+  border-radius: 8px;
+  background: #111116;
+}
+.agent-elements p {
+  text-align: center;
+}
+.agent-elements button {
+  display: grid;
+  grid-template-columns: minmax(36px, auto) minmax(0, 1fr);
+  align-items: baseline;
+  gap: 6px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 0;
+  text-align: left;
+  background: transparent;
+}
+.agent-elements button + button {
+  border-top: 1px solid #25252d;
+}
+.agent-elements button:hover {
+  background: #1c1c22;
+}
+.agent-elements button[aria-pressed="true"] {
+  background: #202c40;
+  box-shadow: inset 3px 0 #87b9ff;
+}
+.agent-elements button:focus-visible {
+  outline-offset: -2px;
+}
+.agent-elements code {
+  color: #98bfff;
+  font-size: 11px;
+}
+.agent-elements small {
+  display: block;
+  margin-top: 2px;
+  color: #aaaab5;
+  font-size: 11px;
+}
+.agent-actions {
+  grid-template-columns: 2fr 1fr;
+}

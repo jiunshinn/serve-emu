@@ -69,21 +69,21 @@ export function parseAccessibilitySelector(value: unknown): AccessibilitySelecto
     const fieldValue = selectorString(value[field], field);
     if (fieldValue !== undefined) selector[field] = fieldValue;
   }
-  const clickable = selectorBoolean(value.clickable, "clickable");
-  const enabled = selectorBoolean(value.enabled, "enabled");
+  const flags = ["clickable", "enabled", "checked", "focused", "selected"] as const;
+  for (const field of flags) {
+    const flag = selectorBoolean(value[field], field);
+    if (flag !== undefined) selector[field] = flag;
+  }
   const index = selectorIndex(value.index);
-  if (clickable !== undefined) selector.clickable = clickable;
-  if (enabled !== undefined) selector.enabled = enabled;
   if (index !== undefined) selector.index = index;
   const hasMatcher =
     SELECTOR_STRING_FIELDS.some((field) => selector[field] !== undefined) ||
-    selector.clickable !== undefined ||
-    selector.enabled !== undefined;
+    flags.some((field) => selector[field] !== undefined);
   if (!hasMatcher) throw new Error("selector must include at least one matcher");
   return selector;
 }
 
-function matchesSelector(node: AccessibilityNode, selector: AccessibilitySelector): boolean {
+export function matchesSelector(node: AccessibilityNode, selector: AccessibilitySelector): boolean {
   if (selector.id !== undefined && node.id !== selector.id) return false;
   if (selector.text !== undefined && node.text !== selector.text) return false;
   if (selector.textContains !== undefined && !node.text.includes(selector.textContains)) return false;
@@ -110,6 +110,9 @@ function matchesSelector(node: AccessibilityNode, selector: AccessibilitySelecto
   if (selector.packageName !== undefined && node.packageName !== selector.packageName) return false;
   if (selector.clickable !== undefined && node.clickable !== selector.clickable) return false;
   if (selector.enabled !== undefined && node.enabled !== selector.enabled) return false;
+  if (selector.checked !== undefined && node.checked !== selector.checked) return false;
+  if (selector.focused !== undefined && (node.focused ?? false) !== selector.focused) return false;
+  if (selector.selected !== undefined && (node.selected ?? false) !== selector.selected) return false;
   return true;
 }
 
@@ -236,7 +239,7 @@ export async function getAccessibilitySnapshot(
 
 const NODE_TAG_RE = /<node\b[^>]*>/g;
 const NODE_ATTR_RE = /([^\s=]+)="([^"]*)"/g;
-const BOUNDS_RE = /\[(\d+),(\d+)\]\[(\d+),(\d+)\]/;
+const BOUNDS_RE = /\[(-?\d+),(-?\d+)\]\[(\d+),(\d+)\]/;
 
 function parseDigits(text: string): number {
   let value = 0;
@@ -260,6 +263,11 @@ export function parseAccessibilityXml(xml: string): AccessibilityNode[] {
     let packageName = "";
     let clickable = false;
     let enabled = false;
+    let password = false;
+    let checkable = false;
+    let checked = false;
+    let selected = false;
+    let focused = false;
     let boundsValue: string | undefined;
     NODE_ATTR_RE.lastIndex = 0;
     let attr: RegExpExecArray | null;
@@ -287,6 +295,21 @@ export function parseAccessibilityXml(xml: string): AccessibilityNode[] {
         case "enabled":
           enabled = value === "true";
           break;
+        case "password":
+          password = value === "true";
+          break;
+        case "checkable":
+          checkable = value === "true";
+          break;
+        case "checked":
+          checked = value === "true";
+          break;
+        case "selected":
+          selected = value === "true";
+          break;
+        case "focused":
+          focused = value === "true";
+          break;
         case "resource-id":
           resourceId = decodeXml(value);
           break;
@@ -298,20 +321,23 @@ export function parseAccessibilityXml(xml: string): AccessibilityNode[] {
     if (boundsValue !== undefined) {
       const bounds = boundsValue.match(BOUNDS_RE);
       if (bounds) {
-        const left = parseDigits(bounds[1]!);
-        const top = parseDigits(bounds[2]!);
+        const left = Number(bounds[1]);
+        const top = Number(bounds[2]);
         const right = parseDigits(bounds[3]!);
         const bottom = parseDigits(bounds[4]!);
         if (right > left && bottom > top) {
           nodes.push({
             id: `${index++}`,
-            text,
-            contentDescription,
+            text: password ? "" : text,
+            contentDescription: password ? "" : contentDescription,
             resourceId,
             className,
             packageName,
             clickable,
             enabled,
+            ...(checkable && { checked }),
+            ...(selected && { selected }),
+            ...(focused && { focused }),
             bounds: { left, top, right, bottom },
           });
         }

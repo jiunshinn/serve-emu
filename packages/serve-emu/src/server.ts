@@ -5,7 +5,7 @@ import {
   getAccessibilitySnapshot,
   type AccessibilitySnapshot,
 } from "./accessibility.ts";
-import { listAllDevices } from "./adb.ts";
+import { getDisplaySize, listAllDevices } from "./adb.ts";
 import { createApiRouter } from "./api/router.ts";
 import type { ApiDependencies } from "./api/dependencies.ts";
 import { avdManager, type AvdManager } from "./avd-manager.ts";
@@ -35,6 +35,7 @@ import { JsonResponseTracker } from "./json-response.ts";
 import { openCaptureSession } from "./host-capture.ts";
 import { setEmulatorLocationAsync, type GeoFix } from "./location.ts";
 import { stageMultipartUpload } from "./multipart-upload.ts";
+import { createObserverBridge } from "./observer-bridge.ts";
 import {
   closeScrcpySession,
   SCRCPY_DEFAULTS,
@@ -100,6 +101,8 @@ export type ServerOpts = {
   allowedHosts?: readonly string[];
   maxFps?: number;
   hostCapture?: boolean;
+  /** Path to a trusted, opt-in Android accessibility observer JAR. */
+  agentBridge?: string;
   bitRate?: number;
   maxSize?: number;
   keyFrameInterval?: number;
@@ -163,6 +166,7 @@ export type ServerDependencies = {
     serial: string,
     signal: AbortSignal,
   ) => Promise<AccessibilitySnapshot>;
+  nativeSize?: (serial: string, signal: AbortSignal) => Promise<{ width: number; height: number } | null>;
   setLocation?: (
     serial: string,
     fix: GeoFix,
@@ -212,10 +216,19 @@ export async function startServer(
   });
   const listActiveAvds = dependencies.listRunningAvds ?? listRunningAvds;
   const availableAvds = dependencies.listAvds ?? listAvds;
-  const loadAccessibility =
-    dependencies.loadAccessibility ??
-    ((serial: string, signal: AbortSignal) =>
-      getAccessibilitySnapshot(serial, { signal }));
+  const observers = new WeakMap<DeviceContext, ReturnType<typeof createObserverBridge>>();
+  const loadAccessibility = (context: DeviceContext) => {
+    const { serial, signal } = context;
+    if (dependencies.loadAccessibility) return dependencies.loadAccessibility(serial, signal);
+    if (!opts.agentBridge) return getAccessibilitySnapshot(serial, { signal });
+    let observer = observers.get(context);
+    if (!observer) {
+      observer = createObserverBridge(serial, opts.agentBridge, signal);
+      observers.set(context, observer);
+      context.registerCleanup(observer.close);
+    }
+    return observer.read();
+  };
   const setLocation =
     dependencies.setLocation ??
     ((serial: string, fix: GeoFix, signal: AbortSignal) =>
@@ -386,6 +399,8 @@ export async function startServer(
       sessions,
       maxJsonBodyBytes: MAX_JSON_BODY_BYTES,
       loadAccessibility,
+      nativeSize: dependencies.nativeSize ?? (opts.agentBridge || dependencies.loadAccessibility
+        ? undefined : (serial, signal) => getDisplaySize(serial, { signal })),
       setLocation,
       listDevices,
       listAvds: () => availableAvds(emulatorSettings.emulatorPath),
@@ -403,14 +418,7 @@ export async function startServer(
     });
 
     const assertCanSwitch = () => {
-      if (pinnedSerial !== null) {
-        throw new ApiError(
-          409,
-          "conflict",
-          `This stream stays on ${pinnedSerial}; select devices without the /d/ prefix`,
-          { reason: "device-pinned" },
-        );
-      }
+      if (pinnedSerial !== null) rejectPinnedSwitch(pinnedSerial);
     };
     const switchSession = async (
       serial: string,
@@ -721,6 +729,15 @@ export async function startServer(
 
   const apiRouter = createApiRouter(createApiRoutes());
 
+  function rejectPinnedSwitch(serial: string): never {
+    throw new ApiError(
+      409,
+      "conflict",
+      `This stream stays on ${serial}. Select devices without the /d/ prefix.`,
+      { reason: "device-pinned" },
+    );
+  }
+
   /** Routes a request, with any `/d/<serial>` prefix removed, to a slot. */
   const routeToSlot = async (
     slot: DeviceSlot,
@@ -731,17 +748,30 @@ export async function startServer(
     srv: Bun.Server<WsData>,
   ): Promise<Response> => {
     if (path === "/api" || path.startsWith("/api/")) {
+      // A guarded swipe can span a fresh preflight read, a ten-second
+      // gesture and a 15-second verification. Bun needs the original request.
+      if (path.startsWith("/api/agent/") || path === "/api/accessibility/tap") srv.timeout?.(req, 60);
+      // A prefixed request can share the selected device's switchable slot.
+      const prefixed = path !== url.pathname;
+      const refuseSwitch = () => rejectPinnedSwitch(requestContext.serial);
       const apiResponse = await apiRouter.handle(
         withPathname(req, url, path),
         {
           ...slot.apiServices,
+          ...(prefixed && { assertCanSwitch: refuseSwitch, switchSession: refuseSwitch }),
           requestContext,
           srv,
           errorResponse: (err: unknown, fallback?: ApiErrorFallback) =>
             apiFailureResponse(err, fallback, req),
         },
-        path === url.pathname ? url : undefined,
+        prefixed ? undefined : url,
       );
+      // Keep the caller published until the stop handler finishes its checks.
+      // Another request may have replaced the slot or restarted its stream.
+      if (path === "/api/avds/stop" && apiResponse?.ok && requestContext.stoppedByClient &&
+          slot.sessions.current === requestContext && pinned.get(requestContext.serial)?.ready === slot) {
+        await closePinned(requestContext.serial, "emulator stopped");
+      }
       if (apiResponse) return apiResponse;
     }
 
