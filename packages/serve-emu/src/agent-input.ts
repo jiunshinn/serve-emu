@@ -36,13 +36,22 @@ export function parseWait(body: Record<string, unknown>): AgentWait {
   return { waitFor: selector, timeoutMs: timeout(body.timeoutMs) };
 }
 
+function optionalWait({ waitFor, timeoutMs }: Record<string, unknown>): Partial<AgentWait> {
+  return waitFor === undefined ? { timeoutMs: timeout(timeoutMs) } : parseWait({ waitFor, timeoutMs });
+}
+
 function parseAction(value: unknown): AgentAction {
   const action = object(value, "action");
+  if (action.type !== "tap") return parseNonTap(action);
+  fields(action, ["type", "ref"]);
+  if (typeof action.ref !== "string" || !/^@[1-9]\d{0,2}$/.test(action.ref)) {
+    invalid("Use a reference from the observation");
+  }
+  return { type: "tap", ref: action.ref };
+}
+
+function parseNonTap(action: Record<string, unknown>): Exclude<AgentAction, { type: "tap" }> {
   switch (action.type) {
-    case "tap":
-      fields(action, ["type", "ref"]);
-      if (typeof action.ref !== "string" || !/^@[1-9]\d{0,2}$/.test(action.ref)) invalid("Use a reference from the observation");
-      return { type: "tap", ref: action.ref };
     case "text":
       fields(action, ["type", "text"]);
       if (typeof action.text !== "string" || !action.text || Buffer.byteLength(action.text) > MAX_TEXT_BYTES) {
@@ -67,12 +76,10 @@ function parseAction(value: unknown): AgentAction {
 
 export function actionRequest(body: Record<string, unknown>): AgentActionRequest {
   fields(body, ["snapshot", "action", "waitFor", "timeoutMs", "record"]);
-  const { snapshot, record, timeoutMs } = body;
+  const { snapshot, record } = body;
   if (typeof snapshot !== "string" || !snapshot || snapshot.length > 128) invalid("A snapshot is required");
   if (record !== undefined && typeof record !== "boolean") invalid("record must be a boolean");
-  const action = parseAction(body.action);
-  if (body.waitFor !== undefined) return { snapshot, action, record, ...parseWait({ waitFor: body.waitFor, timeoutMs }) };
-  return { snapshot, action, record, timeoutMs: timeout(timeoutMs) };
+  return { snapshot, action: parseAction(body.action), record, ...optionalWait(body) };
 }
 
 function label(value: unknown): string {
@@ -85,12 +92,8 @@ function parseStep(value: unknown): AgentStep {
   fields(step, ["packageName", "action", "waitFor", "timeoutMs"]);
   const packageName = label(step.packageName);
   const input = object(step.action, "action");
-  const check = step.waitFor === undefined ? { timeoutMs: timeout(step.timeoutMs) }
-    : parseWait({ waitFor: step.waitFor, timeoutMs: step.timeoutMs });
-  if (input.type !== "tap") {
-    const action = parseAction(input);
-    if (action.type !== "tap") return { packageName, action, ...check };
-  }
+  const check = optionalWait(step);
+  if (input.type !== "tap") return { packageName, action: parseNonTap(input), ...check };
   fields(input, ["type", "name", "resourceId", "role"]);
   if (input.name === undefined && input.resourceId === undefined) invalid("A tap needs a name or resourceId");
   return {
