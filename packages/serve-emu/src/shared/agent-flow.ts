@@ -1,4 +1,4 @@
-import type { AgentAction, AgentObservation, AgentWait } from "./api-contracts";
+import type { AgentAction, AgentObservation, AgentWait, ApiErrorDetail } from "./api-contracts";
 
 type TapTarget = { type: "tap"; name?: string; role?: string; resourceId?: string };
 
@@ -25,6 +25,7 @@ export function resolveStep(screen: AgentObservation, step: AgentStep): AgentAct
   if (!matches.length) throw new Error("The target is missing.");
   if (matches.length !== 1) throw new Error("Several elements match the target.");
   const node = matches[0]!;
+  if (node.shortened) throw new Error("The target has a shortened label or identifier.");
   if (node.disabled) throw new Error("The target is disabled.");
   return { type: "tap", ref: node.ref };
 }
@@ -50,4 +51,14 @@ export function portableStep(
   const step: AgentStep = { packageName: screen.packageName, action, ...(waitFor && { waitFor }) };
   resolveStep(screen, step);
   return step;
+}
+
+// These errors guarantee that the server rejected the action before admission.
+// Session changes and ambiguous transport failures must stop a recording.
+export function rejectedBeforeInput(status: number, error: ApiErrorDetail): boolean {
+  if (status === 400 && error.code === "invalid_request") return true;
+  return status === 409 && error.code === "conflict" && [
+    "stale-snapshot", "already-matched", "input-busy", "agent-busy",
+    "element-disabled", "screen-size-changed",
+  ].includes(error.reason ?? "");
 }

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import type { AgentObservation, ApiRequest } from "../../shared/api-contracts";
-import { MAX_AGENT_STEPS, portableStep, type AgentFlow, type AgentStep } from "../../shared/agent-flow";
-import { apiErrorMessage, apiRequest } from "../lib/api-client";
+import { isApiFailure, type AgentObservation, type ApiRequest } from "../../shared/api-contracts";
+import { MAX_AGENT_STEPS, portableStep, rejectedBeforeInput, type AgentFlow, type AgentStep } from "../../shared/agent-flow";
+import { ApiClientError, apiErrorMessage, apiRequest } from "../lib/api-client";
 import { useDeviceSessionSnapshot } from "../lib/device-session-store";
 import "./agent-panel.css";
 
@@ -98,6 +98,10 @@ function AgentControls({ revision, draft, onDraft }: Props & { revision: number 
       }
     } catch (error) {
       if (signal.aborted) return;
+      if (step && draft && error instanceof ApiClientError && isApiFailure(error.payload) &&
+          rejectedBeforeInput(error.status, error.payload.error)) {
+        onDraft(draft);
+      }
       setScreen(null);
       setWarning(true);
       setStatus(apiErrorMessage(error));
@@ -165,6 +169,7 @@ function AgentControls({ revision, draft, onDraft }: Props & { revision: number 
                   {item.name || item.resourceId || item.role}
                   <small>
                     {item.role}
+                    {item.shortened && " · Shortened"}
                     {item.checked === undefined ? "" : item.checked ? " · On" : " · Off"}
                     {item.focused && " · Focused"}
                     {item.selected && " · Selected"}

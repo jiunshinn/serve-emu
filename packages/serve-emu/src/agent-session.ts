@@ -37,30 +37,47 @@ function sameScreen(a: Capture, b: Capture): boolean {
     isDeepStrictEqual(a.nodes, b.nodes);
 }
 
+function stableResult(before: Capture, first: Capture, next: Capture, selector?: AgentWait["waitFor"]): boolean {
+  if (first.windowId !== next.windowId || first.width !== next.width || first.height !== next.height ||
+      first.nodes[0]?.packageName !== next.nodes[0]?.packageName) return false;
+  if (!selector && sameScreen(first, next)) return true;
+  return next.nodes.some((node, index) => {
+    const prior = first.nodes[index];
+    if (!prior) return false;
+    if (selector) {
+      return matchesSelector(node, selector) && matchesSelector(prior, selector) &&
+        node.resourceId === prior.resourceId && node.className === prior.className &&
+        node.packageName === prior.packageName && isDeepStrictEqual(node.bounds, prior.bounds);
+    }
+    return isDeepStrictEqual(node, prior) && !isDeepStrictEqual(node, before.nodes[index]);
+  });
+}
+
 /** The caller sees short references. Only this device session retains the coordinates. */
 function compact(context: DeviceContext, capture: Capture): View {
   const targets = new Map<string, AccessibilityNode>();
   const elements: AgentObservation["elements"] = [];
-  let truncated = false;
   const shorten = (text: string) => {
     if (text.length <= 160) return text;
-    truncated = true;
     return text.slice(0, 159).replace(/[\uD800-\uDBFF]$/, "") + "…";
   };
   const packageName = shorten(capture.nodes[0]?.packageName ?? "");
+  let truncated = packageName !== capture.nodes[0]?.packageName;
   for (const node of capture.nodes) {
     const name = node.text.trim() || node.contentDescription.trim();
-    if (!name && !node.clickable && !node.focused && node.checked === undefined) continue;
+    if (!name && !node.resourceId && !node.clickable && !node.focused && node.checked === undefined) continue;
     if (elements.length === MAX_ELEMENTS) {
       truncated = true;
       break;
     }
     const ref = `@${elements.length + 1}`;
     targets.set(ref, node);
+    const role = node.className.slice(node.className.lastIndexOf(".") + 1) || "View";
     elements.push({
       ref,
       name: shorten(name),
-      role: shorten(node.className.slice(node.className.lastIndexOf(".") + 1) || "View"),
+      role: shorten(role),
+      ...([name, role, node.resourceId].some((value) => value.length > 160) && { shortened: true }),
       ...(node.resourceId && { resourceId: shorten(node.resourceId) }),
       ...(node.clickable && { clickable: true }),
       ...(!node.enabled && { disabled: true }),
@@ -111,10 +128,13 @@ function tap(view: View, node: AccessibilityNode | undefined, screen: Screen, na
       height = Math.max(height, entry.bounds.bottom);
     }
   }
-  const { left, right, top, bottom } = node.bounds;
+  const left = Math.max(0, node.bounds.left);
+  const top = Math.max(0, node.bounds.top);
+  const right = Math.min(width, node.bounds.right);
+  const bottom = Math.min(height, node.bounds.bottom);
   const scale = width / screen.width;
   if (Math.abs(height / scale - screen.height) > 16 ||
-      left < 0 || top < 0 || right > width || bottom > height || left >= right || top >= bottom) {
+      left >= right || top >= bottom) {
     throw new ApiError(409, "conflict", "The screen and the video dimensions disagree", {
       reason: "screen-size-changed",
     });
@@ -197,7 +217,7 @@ export class AgentSession {
       const check = AbortSignal.any([signal, this.context.signal]);
       // Do not trust a cached tree or a read that started before this action.
       const [fresh, size] = await Promise.all([
-        this.#initialRead(check, true),
+        this.#initialRead(signal, true),
         action.type === "tap" ? this.#tapSize(check) : undefined,
       ]);
       if (fresh.observation.snapshot !== request.snapshot || check.aborted ||
@@ -243,6 +263,7 @@ export class AgentSession {
     try {
       return await this.#capture(AbortSignal.any([signal, this.context.signal, deadline]), afterPending);
     } catch (error) {
+      this.context.assertUsable();
       if (deadline.aborted) {
         throw new ApiError(504, "downstream_timeout", "The screen read timed out", { reason: "screen-timeout" });
       }
@@ -271,6 +292,10 @@ export class AgentSession {
     const capture = await interruptible(this.read(afterPending, signal), signal);
     signal.throwIfAborted();
     if (revision !== this.context.screenRevision) throw stale();
+    if (!capture.nodes.length) {
+      this.#view = undefined;
+      throw new CommandFailureError("adb-device-unavailable", "No active Android screen is available");
+    }
     const current = this.#view;
     if (current && current.revision === revision &&
         performance.now() - current.issued < SNAPSHOT_LIFETIME_MS &&
@@ -292,7 +317,7 @@ export class AgentSession {
     const deadline = AbortSignal.timeout(timeoutMs);
     const signal = AbortSignal.any([requestSignal, this.context.signal, deadline]);
     let observation: AgentObservation | null = null;
-    let candidate: string | undefined;
+    let candidate: Capture | undefined;
     let first = true;
     try {
       while (true) {
@@ -304,12 +329,13 @@ export class AgentSession {
             ? next.capture.nodes.some((node) => matchesSelector(node, waitFor))
             : previous && !sameScreen(next.capture, previous);
           if (found) {
-            // A screen can appear before its labels finish loading. A second
-            // matching tree makes the returned references useful immediately.
-            if (!previous || observation.source !== "observer" || candidate === observation.snapshot) {
+            // Verify the same result twice. An unrelated clock or animation
+            // must not reset the candidate on every poll.
+            if (!previous || observation.source !== "observer" ||
+                (candidate && stableResult(previous, candidate, next.capture, waitFor))) {
               return { verification: waitFor ? "matched" : "changed", observation };
             }
-            candidate = observation.snapshot;
+            candidate = next.capture;
           } else {
             candidate = undefined;
           }
@@ -322,7 +348,8 @@ export class AgentSession {
         await sleep(POLL_MS, undefined, { signal });
       }
     } catch (error) {
-      if (requestSignal.aborted || this.context.signal.aborted || revision !== this.context.screenRevision) {
+      this.context.assertUsable();
+      if (requestSignal.aborted || revision !== this.context.screenRevision) {
         throw stale();
       }
       if (!deadline.aborted) throw error;

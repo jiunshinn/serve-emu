@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util";
 import { parseAgentFlow } from "./agent-input.ts";
-import { resolveStep } from "./shared/agent-flow.ts";
+import { rejectedBeforeInput, resolveStep } from "./shared/agent-flow.ts";
 import { parseApiFailure, parseApiResponse, type AgentActionRequest } from "./shared/api-contracts.ts";
 
 const HELP = `Usage: serve-emu run <flow.json> [-s <serial>] [--url <origin>]
@@ -23,6 +23,8 @@ const STOP_REASONS = new Set([
   "session_changed", "screen-size-changed", "screen-size-unavailable", "screen-timeout",
   "control-writer-error", "adb-device-unavailable", "adb-timeout", "adb-output-limit",
 ]);
+
+class InputRejected extends Error {}
 
 function serverBase({ url, serial }: RunOptions): string {
   const origin = new URL(url);
@@ -55,7 +57,9 @@ export async function runAgentFlow(value: unknown, options: RunOptions) {
       const error = await response.json().then(parseApiFailure).catch(() => null);
       const reason = error?.error.reason;
       const detail = reason && STOP_REASONS.has(reason) ? ` (${reason})` : "";
-      throw new Error(`The server returned HTTP ${response.status}${detail}.`);
+      const message = `The server returned HTTP ${response.status}${detail}.`;
+      if (error && rejectedBeforeInput(response.status, error.error)) throw new InputRejected(message);
+      throw new Error(message);
     }
     return response.json();
   };
@@ -85,7 +89,7 @@ export async function runAgentFlow(value: unknown, options: RunOptions) {
       results.push({ step: index + 1, action: action.type, verification: result.verification, elapsedMs: result.elapsedMs });
     } catch (error) {
       const detail = error instanceof Error ? error.message : "Could not run the step.";
-      const advice = sent ? " Check the screen before repeating the step." : " The runner sent no input for this step.";
+      const advice = sent && !(error instanceof InputRejected) ? " Check the screen before repeating the step." : " The runner sent no input for this step.";
       throw new Error(`Step ${index + 1} stopped. ${detail}${advice}`);
     }
   }
@@ -108,7 +112,8 @@ export async function runAgentCommand(args: string[]): Promise<void> {
   }
   if (positionals.length !== 1) throw new Error(HELP.split("\n")[0]);
   const file = Bun.file(positionals[0]!);
-  if (!await file.exists() || file.size > 1024 * 1024) throw new Error("Use a flow file of at most 1 MiB.");
+  if (!await file.exists()) throw new Error("Cannot find the flow file.");
+  if (file.size > 1024 * 1024) throw new Error("Use a flow file of at most 1 MiB.");
   const value = await file.json().catch(() => { throw new Error("The flow must contain valid JSON."); });
   const result = await runAgentFlow(value, {
     url: values.url, serial: values.serial, token: process.env.SERVE_EMU_TOKEN,

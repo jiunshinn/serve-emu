@@ -17,6 +17,7 @@ Start the server on a test device. Open the preview URL.
 
 The draft stays in memory when you collapse the panel. Save before you reload or leave the page.
 A device change or an uncertain action stops recording. Save the verified steps before you start a new flow.
+If the server confirms it rejected a step before input, read the screen again and continue the same draft.
 The file contains app identifiers, element labels and expected text. Inspect it before you share it.
 Only the panel's verified actions enter the file. Canvas input and other tools do not enter this flow.
 
@@ -77,7 +78,10 @@ Each element has a local `ref`, a short class name in `role` and a `name` from t
 A named child can represent a tap target inside a clickable parent.
 The response can include a resource ID, a disabled flag and the checked, focused or selected state.
 The server limits the list to 200 elements and each label to 160 UTF-16 code units.
-The `truncated` flag identifies omitted entries or shortened labels.
+The `truncated` flag identifies an incomplete list or package name. Portable taps require both to be complete.
+The `shortened` flag marks an element with a shortened name, role or resource ID.
+Portable taps cannot select that element. Other targets remain available.
+The list includes unnamed elements with resource IDs so the runner can detect duplicate matches.
 
 Use the snapshot ID and element reference together. The next example selects a unique Apps label with `jq`.
 
@@ -118,7 +122,9 @@ The response includes `elapsedMs` and the most recent `observation`, or `null` i
 | `unavailable` | The server could not read the result. |
 
 A screen change alone cannot prove that a particular task succeeded. Prefer a specific expected label or state.
-The observer checks for two matching trees 100 ms apart after an action.
+After an action, the observer checks for a consistent result on two reads at least 100 ms apart.
+An unrelated timer can change between reads. The server still checks the entire tree before sending input.
+An empty capture cannot confirm an action. The server continues checking until it gets a valid result or reaches the deadline.
 The default reader performs a slower Android dump and accepts one matching tree.
 The verification timeout starts after the control write. It defaults to 5,000 ms and accepts 1–15,000 ms.
 A timeout or lost response can follow a successful action. Check the result without sending more input.
@@ -158,6 +164,8 @@ It uses Android platform interfaces for startup and display information. Differe
 Both the Agent and Accessibility panels share this reader. Other Android automation tools can compete for the same connection.
 The helper exits after 60 idle seconds or when the device session closes. The server then requests JAR removal.
 A disconnected device can retain a temporary file. Restart without `--agent-bridge` if the device does not support the helper.
+The server does not switch readers automatically. This also applies to the original accessibility endpoints.
+If Android returns a missing child, the observer rejects the incomplete tree. Test this behavior with WebViews, Compose and scrolling lists.
 
 The helper clears the Android accessibility cache before each read. It tries grouped reads on API 33 and later.
 It uses standard tree traversal when the grouped method is unavailable. It omits password text and descriptions.

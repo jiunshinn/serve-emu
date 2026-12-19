@@ -239,7 +239,7 @@ export async function getAccessibilitySnapshot(
 
 const NODE_TAG_RE = /<node\b[^>]*>/g;
 const NODE_ATTR_RE = /([^\s=]+)="([^"]*)"/g;
-const BOUNDS_RE = /\[(\d+),(\d+)\]\[(\d+),(\d+)\]/;
+const BOUNDS_RE = /\[(-?\d+),(-?\d+)\]\[(\d+),(\d+)\]/;
 
 function parseDigits(text: string): number {
   let value = 0;
@@ -321,8 +321,8 @@ export function parseAccessibilityXml(xml: string): AccessibilityNode[] {
     if (boundsValue !== undefined) {
       const bounds = boundsValue.match(BOUNDS_RE);
       if (bounds) {
-        const left = parseDigits(bounds[1]!);
-        const top = parseDigits(bounds[2]!);
+        const left = Number(bounds[1]);
+        const top = Number(bounds[2]);
         const right = parseDigits(bounds[3]!);
         const bottom = parseDigits(bounds[4]!);
         if (right > left && bottom > top) {

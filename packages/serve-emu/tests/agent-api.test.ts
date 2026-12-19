@@ -1,3 +1,5 @@
+import { runAgentFlow } from "../src/agent-run.ts";
+import { portableStep } from "../src/shared/agent-flow.ts";
 import { describe, expect, test } from "bun:test";
 import { parseAccessibilityXml } from "../src/accessibility.ts";
 import { CommandFailureError } from "../src/command-failure.ts";
@@ -8,7 +10,7 @@ import {
 } from "../src/shared/api-contracts.ts";
 import { deferred } from "./helpers/deferred.ts";
 import {
-  createHarness, fakeScrcpy, json, jsonInit, waitFor, type Harness,
+  createHarness, fakeScrcpy, json, jsonInit, response, waitFor, type Harness,
 } from "./helpers/server-harness.ts";
 
 const baseNode: AccessibilityNode = {
@@ -41,7 +43,7 @@ const wait = (h: Harness, request: unknown) =>
 describe("agent observations", () => {
   test("keeps named children, hides layout-only nodes and bounds, and marks disabled controls", async () => {
     const nodes = [
-      { ...baseNode, text: "", className: "Layout", id: "wrapper" },
+      { ...baseNode, text: "", resourceId: "", className: "Layout", id: "wrapper" },
       baseNode,
       { ...baseNode, id: "1", text: "", contentDescription: "Subscribe", clickable: true,
         enabled: false, checked: false, selected: true, focused: true },
@@ -417,4 +419,82 @@ describe("agent waits and invalidation", () => {
     expect(reads).toBe(0);
     expect(h.session.fakeControlSocket.writes).toHaveLength(0);
   });
+});
+
+describe("agent target and verification boundaries", () => {
+  test("an unnamed resource ID still makes a portable tap ambiguous", async () => {
+    const nodes = [baseNode, { ...baseNode, id: "1", text: "" }];
+    const h = await createHarness({}, { loadAccessibility: async () => ({ ...screen(), nodes }) });
+    const flow = { version: 1, steps: [{ packageName: "app", action: { type: "tap", resourceId: baseNode.resourceId }, timeoutMs: 20 }] };
+    await expect(runAgentFlow(flow, {
+      url: "http://localhost", fetcher: (url, init) => response(h.request(new URL(url).pathname, init)),
+    })).rejects.toThrow("Several elements");
+    expect(h.session.fakeControlSocket.writes).toHaveLength(0);
+  });
+
+  test("a shortened description blocks only its own portable tap", async () => {
+    const nodes = [baseNode, { ...baseNode, id: "1", text: "x".repeat(200) }];
+    const h = await createHarness({}, { loadAccessibility: async () => ({ ...screen(), nodes }) });
+    const view = await observe(h);
+    expect(portableStep(view, { type: "tap", ref: "@1" }).action).toMatchObject({ name: "Continue" });
+    expect(() => portableStep(view, { type: "tap", ref: "@2" })).toThrow("shortened");
+  });
+
+  test.each([true, false])("empty XML cannot verify a change, with recovery %s", async (recover) => {
+    let reads = 0;
+    const h = await createHarness({}, { loadAccessibility: async () =>
+      ++reads <= 2 ? screen() : recover && reads > 3 ? screen("Done") : { ...screen(), nodes: [] } });
+    const result = await act(h, { ...tap((await observe(h)).snapshot), timeoutMs: recover ? 1000 : 30 });
+    expect(result.body.verification).toBe(recover ? "changed" : "timeout");
+    if (recover) expect(result.body.observation.elements[0].name).toBe("Done");
+    else expect(result.body.observation).toBeNull();
+  });
+
+  test.each([true, false])("observer ignores an unrelated timer during verification, selector %s", async (explicit) => {
+    let reads = 0;
+    const h = await createHarness({}, { loadAccessibility: async () => ({
+      ...screen(), width: 720, height: 1280,
+      nodes: [screen(++reads <= 2 ? "Continue" : "Done").nodes[0]!, { ...baseNode, id: "1", text: String(Math.max(2, reads)) }],
+    }) });
+    const result = await act(h, { ...tap((await observe(h)).snapshot), timeoutMs: 550, ...(explicit && { waitFor: {text: "Done"} }) });
+    expect(result.body.verification).toBe(explicit ? "matched" : "changed");
+  });
+
+  test("clips XML to the visible portion and rejects an invisible target", async () => {
+    const nodes = parseAccessibilityXml('<node text="Visible" enabled="true" bounds="[-40,1200][160,1400]" /><node text="Off" enabled="true" bounds="[0,1280][100,1400]" />');
+    const h = await createHarness({}, { loadAccessibility: async () => ({ ...screen(), nodes }), nativeSize: async () => ({width: 720, height: 1280}) });
+    const call = (text: string) => json(h, "/api/accessibility/tap", jsonInit({ selector: { text } }));
+    expect((await call("Off")).status).toBe(409);
+    expect((await call("Visible")).status).toBe(200);
+    const packet = h.session.fakeControlSocket.writes[0]!;
+    expect([packet.readInt32BE(10), packet.readInt32BE(14)]).toEqual([80, 1240]);
+  });
+
+  test("a legacy reader can reuse a fresh agent capture", async () => {
+    let reads = 0;
+    const h = await createHarness({}, { loadAccessibility: async () => screen(String(++reads)) });
+    await observe(h);
+    expect((await json(h, "/api/accessibility")).body.nodes[0].text).toBe("1");
+    expect((await observe(h)).elements[0]!.name).toBe("2");
+  });
+});
+
+test.each(["act", "wait"])("a session change during %s preserves the conflict reason", async (method) => {
+  const gate = deferred<AccessibilitySnapshot>();
+  let reads = 0;
+  const h = await createHarness({ serials: ["A", "B"] }, {
+    loadAccessibility: async () => ++reads === 1 ? screen() : gate.promise,
+  });
+  const view = await observe(h);
+  const result = method === "act" ? act(h, tap(view.snapshot)) : wait(h, { waitFor: { text: "Done" } });
+  await waitFor(() => reads === 2);
+  const switching = json(h, "/api/devices/select", jsonInit({ serial: "B" }));
+  try {
+    await waitFor(() => h.started.deviceSerial === "B");
+    expect((await result).body.error.reason).toBe("session_changed");
+    expect(h.session.fakeControlSocket.writes).toHaveLength(0);
+  } finally {
+    gate.resolve(screen());
+    await switching;
+  }
 });

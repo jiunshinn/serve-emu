@@ -110,7 +110,6 @@ export class ActiveDeviceSession<
   #accessibilitySnapshotCache: {
     snapshot: AccessibilitySnapshot;
     loadedMs: number;
-    cacheMs: number;
   } | null = null;
   #accessibilitySnapshotInFlight: Promise<AccessibilitySnapshot> | null = null;
   #captureRevision = 0;
@@ -218,7 +217,7 @@ export class ActiveDeviceSession<
     const cached = this.#accessibilitySnapshotCache;
     if (cached) {
       const age = this.#now() - cached.loadedMs;
-      if (age >= 0 && age < Math.min(cacheMs, cached.cacheMs)) {
+      if (age >= 0 && age < cacheMs) {
         return Promise.resolve(cached.snapshot);
       }
     }
@@ -237,7 +236,7 @@ export class ActiveDeviceSession<
       .then((snapshot) => {
         this.assertUsable();
         if (this.#captureRevision === this.#screenRevision) {
-          this.#accessibilitySnapshotCache = { snapshot, loadedMs: this.#now(), cacheMs };
+          this.#accessibilitySnapshotCache = { snapshot, loadedMs: this.#now() };
         }
         return snapshot;
       })

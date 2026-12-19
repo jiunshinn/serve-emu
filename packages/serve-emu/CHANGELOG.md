@@ -8,6 +8,13 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html):
 - `minor` for backwards-compatible user-facing features or APIs
 - `major` for breaking CLI, HTTP API, WebSocket protocol, package, or runtime behavior
 
+## Unreleased
+
+### Changed
+
+- `POST /api/accessibility/tap` now reads a fresh tree and taps the visible part of a target. It can return HTTP 409 for competing input, a busy agent, a disabled target or incompatible bounds. It returns HTTP 503 if Android cannot report the display size.
+- Device-prefixed requests cannot change the global device selection. Stopping a pinned emulator releases its stream slot.
+
 ## 0.2.0 - 2026-12-16
 
 ### Added

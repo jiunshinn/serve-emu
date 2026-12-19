@@ -99,6 +99,20 @@ describe("flow runner", () => {
     );
   });
 
+  test("a stale snapshot reports no input and does not select a replacement automatically", async () => {
+    const methods: string[] = [];
+    await expect(runAgentFlow(flow, {
+      url, fetcher: async (_, init) => {
+        methods.push(init.method!);
+        if (init.method === "GET") return Response.json(observation);
+        return Response.json({
+          ok: false, error: { code: "conflict", message: "changed", reason: "stale-snapshot" },
+        }, { status: 409 });
+      },
+    })).rejects.toThrow("The runner sent no input");
+    expect(methods).toEqual(["GET", "POST"]);
+  });
+
   test("a lost response or changed generation stops the flow", async () => {
     for (const lost of [false, true]) {
       let calls = 0;
@@ -148,7 +162,7 @@ describe("flow runner", () => {
 
   test("CLI checks files before starting a server or contacting adb", async () => {
     await expect(runCli(["run"])).rejects.toThrow("Usage: serve-emu run");
-    await expect(runCli(["run", "missing-file.json"])).rejects.toThrow("flow file");
+    await expect(runCli(["run", "missing-file.json"])).rejects.toThrow("Cannot find the flow file");
     await expect(runCli(["--agent-bridge", "missing-observer.jar"])).rejects.toThrow("observer JAR");
   });
 });

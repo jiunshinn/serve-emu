@@ -694,6 +694,7 @@ const agentObservationSchema = okObj("agent observation", {
     ref: string,
     role: string,
     name: string,
+    shortened: opt(boolean),
     resourceId: opt(string),
     disabled: opt(boolean),
     clickable: opt(boolean),

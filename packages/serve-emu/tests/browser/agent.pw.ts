@@ -20,6 +20,12 @@ test("Agent verifies a tap and discards the selected target on device switch", a
   await filter.fill("open");
   await expect(panel.getByRole("button", { name: /Orders/ })).toHaveCount(0);
   await panel.getByRole("button", { name: /Open order/ }).click();
+  await panel.getByLabel("Expected screen text").fill("Orders");
+  await tap.click();
+  await expect(panel.getByRole("status")).toContainText("already visible");
+  await expect(panel.getByText(/Recording stopped/)).toHaveCount(0);
+  await read.click();
+  await panel.getByRole("button", { name: /Open order/ }).click();
   await panel.getByLabel("Expected screen text").fill("Order details");
   await tap.click();
   await expect(panel.getByRole("status")).toContainText("Found the expected text.");

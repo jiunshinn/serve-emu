@@ -1,6 +1,7 @@
 # serve-emu design review and prototype results
 
 This review used commit `71adcd7` and the local prototype. Three Astra 6.3 agents reviewed streaming, device ownership and agent workflows.
+These measurements predate the review fixes in PR #265. The current element list also includes unnamed nodes with resource IDs.
 
 ## Recommendation
 
