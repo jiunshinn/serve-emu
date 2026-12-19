@@ -11,14 +11,28 @@ describe("decoder latency budget", () => {
     const tracker = new StreamPerformance();
     tracker.submitted(0, 0);
     tracker.submitted(66_667, 67);
-    expect(tracker.shouldRecover(2, 250)).toBe(false);
-    expect(tracker.shouldRecover(2, 251)).toBe(true);
-    expect(tracker.shouldRecover(0, 5000)).toBe(false);
-    expect(tracker.shouldRecover(48, 1)).toBe(true);
+    expect(tracker.decodeRecovery(2, 250)).toBe("none");
+    expect(tracker.decodeRecovery(2, 251)).toBe("soft");
+    expect(tracker.decodeRecovery(0, 5000)).toBe("none");
     tracker.decoded(0, 100);
     expect(tracker.pendingMs(300)).toBe(233);
     tracker.decoded(66_667, 200);
     expect(tracker.pendingMs(300)).toBe(0);
+  });
+
+  test("only continuous queued work without output triggers the stall timeout", () => {
+    const tracker = new StreamPerformance();
+    tracker.submitted(1, 0);
+    tracker.submitted(2, 1);
+    expect(tracker.decodeRecovery(2, 100)).toBe("none");
+    tracker.decoded(2, 2_900);
+    expect(tracker.decodeRecovery(1, 3_100)).toBe("soft");
+    expect(tracker.decodeRecovery(0, 6_100)).toBe("none");
+    expect(tracker.decodeRecovery(1, 10_000)).toBe("soft");
+    expect(tracker.decodeRecovery(1, 12_999)).toBe("soft");
+    expect(tracker.decodeRecovery(1, 13_000)).toBe("hard");
+    tracker.reset();
+    expect(tracker.decodeRecovery(1, 13_001)).toBe("none");
   });
 
   test("reports bounded p95 samples and resets them with each statistics interval", () => {
@@ -82,9 +96,19 @@ describe("stream clock synchronization", () => {
 });
 
 describe("admitDuringRecovery", () => {
-  const neverAsked = () => {
-    throw new Error("the backlog must not decide this packet");
-  };
+  test("a requested keyframe cannot push the decode queue past 48 (#247)", () => {
+    const tracker = new StreamPerformance();
+    tracker.submitted(1, 0);
+    const admit = (size: number) => admitDuringRecovery({
+      dropping: true,
+      isKey: true,
+      decoderReady: true,
+      recovery: tracker.decodeRecovery(size, 300),
+    });
+    expect(admit(47)).toEqual({ action: "decode", endsDrop: true });
+    expect(admit(48)).toEqual({ action: "replace" });
+    expect(admit(49)).toEqual({ action: "replace" });
+  });
 
   test.each([
     { dropping: true, isKey: true, decoderReady: true, expected: { action: "decode", endsDrop: true } },
@@ -94,16 +118,16 @@ describe("admitDuringRecovery", () => {
     { dropping: false, isKey: true, decoderReady: false, expected: { action: "drop", requestKeyframe: false } },
   ])("admits %o", ({ dropping, isKey, decoderReady, expected }) => {
     expect(
-      admitDuringRecovery({ dropping, isKey, decoderReady, backlogged: neverAsked }),
+      admitDuringRecovery({ dropping, isKey, decoderReady, recovery: "soft" }),
     ).toEqual(expected);
   });
 
   test("starts recovery on a backlog and otherwise decodes", () => {
     const base = { dropping: false, isKey: false, decoderReady: true };
-    expect(admitDuringRecovery({ ...base, backlogged: () => true })).toEqual({
+    expect(admitDuringRecovery({ ...base, recovery: "soft" })).toEqual({
       action: "recover",
     });
-    expect(admitDuringRecovery({ ...base, backlogged: () => false })).toEqual({
+    expect(admitDuringRecovery({ ...base, recovery: "none" })).toEqual({
       action: "decode",
       endsDrop: false,
     });
@@ -114,7 +138,6 @@ describe("admitDuringRecovery", () => {
     // keyframe arrives while the old backlog has not drained yet.
     const perf = new StreamPerformance();
     perf.submitted(1, 0);
-    const backlogged = () => perf.shouldRecover(3, 400);
     let dropping = false;
     const sequence = [
       { isKey: false, expected: "recover" },
@@ -128,7 +151,7 @@ describe("admitDuringRecovery", () => {
         dropping,
         isKey: step.isKey,
         decoderReady: true,
-        backlogged,
+        recovery: perf.decodeRecovery(3, 400),
       });
       expect(admission.action).toBe(step.expected as RecoveryAdmission["action"]);
       if (admission.action === "recover") dropping = true;

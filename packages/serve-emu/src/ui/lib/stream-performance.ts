@@ -1,7 +1,10 @@
 /** Local elapsed times are independent of server/browser clock skew. */
 const SAMPLE_CAPACITY = 256;
 const MAX_DECODE_WAIT_MS = 250;
+const DECODE_STALL_MS = 3_000;
 const HARD_DECODE_QUEUE_SIZE = 48;
+
+type DecodeRecovery = "none" | "soft" | "hard";
 
 class Samples {
   #values = new Float64Array(SAMPLE_CAPACITY);
@@ -27,7 +30,8 @@ class Samples {
 export type RecoveryAdmission =
   | { action: "decode"; endsDrop: boolean }
   | { action: "drop"; requestKeyframe: boolean }
-  | { action: "recover" };
+  | { action: "recover" }
+  | { action: "replace" };
 
 /**
  * Decides what an incoming packet does to a pipeline that may be recovering.
@@ -35,16 +39,16 @@ export type RecoveryAdmission =
  * While dropping until a keyframe, every dropped delta re-asks for one (the
  * request has its own cooldown), so a request lost to a cooldown or coalesced
  * by the server cannot leave the stream frozen until the encoder's next
- * periodic IDR. The keyframe that ends the drop is always decoded: it is the
- * frame recovery asked for, and holding it back because older work is still
- * queued would only start another drop.
+ * periodic IDR. A keyframe bypasses soft recovery so the decoder can catch up.
+ * Even a requested keyframe must not enter a full or stalled decoder.
  */
 export function admitDuringRecovery(input: {
   dropping: boolean;
   isKey: boolean;
   decoderReady: boolean;
-  backlogged: () => boolean;
+  recovery: DecodeRecovery;
 }): RecoveryAdmission {
+  if (input.recovery === "hard") return { action: "replace" };
   if (input.dropping) {
     if (!input.isKey || !input.decoderReady) {
       return { action: "drop", requestKeyframe: true };
@@ -54,7 +58,7 @@ export function admitDuringRecovery(input: {
   if (!input.decoderReady) {
     return { action: "drop", requestKeyframe: !input.isKey };
   }
-  if (input.backlogged()) return { action: "recover" };
+  if (input.recovery === "soft") return { action: "recover" };
   return { action: "decode", endsDrop: false };
 }
 
@@ -175,6 +179,7 @@ export function nextPresentation<Frame>(
 
 export class StreamPerformance {
   #pending = new Map<number, number>();
+  #queuedSince: number | null = null;
   #decode = new Samples();
   #present = new Samples();
 
@@ -184,6 +189,7 @@ export class StreamPerformance {
     this.#pending.set(timestamp, now);
   }
   decoded(timestamp: number, now: number): void {
+    this.#queuedSince = null;
     const submitted = this.#pending.get(timestamp);
     this.#pending.delete(timestamp);
     if (submitted !== undefined) this.#decode.add(now - submitted);
@@ -195,13 +201,19 @@ export class StreamPerformance {
     const oldest = this.#pending.values().next().value;
     return oldest === undefined ? 0 : Math.max(0, now - oldest);
   }
-  shouldRecover(queueSize: number, now: number): boolean {
+  decodeRecovery(queueSize: number, now: number): DecodeRecovery {
     // A static source may leave output in a hardware pipeline while no decode
     // work is queued. That is not evidence of decoder overload.
-    return (
-      queueSize >= HARD_DECODE_QUEUE_SIZE ||
-      (queueSize > 0 && this.pendingMs(now) > MAX_DECODE_WAIT_MS)
-    );
+    if (queueSize === 0) {
+      this.#queuedSince = null;
+      return "none";
+    }
+    // An old timestamp can outlive a dropped frame. Only count time with
+    // queued work and no output, even while waiting for a keyframe.
+    this.#queuedSince ??= now;
+    if (queueSize >= HARD_DECODE_QUEUE_SIZE || now - this.#queuedSince >= DECODE_STALL_MS)
+      return "hard";
+    return this.pendingMs(now) > MAX_DECODE_WAIT_MS ? "soft" : "none";
   }
   takeStats() {
     return {
@@ -211,6 +223,7 @@ export class StreamPerformance {
   }
   reset(): void {
     this.#pending.clear();
+    this.#queuedSince = null;
     this.#decode = new Samples();
     this.#present = new Samples();
   }
