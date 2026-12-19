@@ -143,7 +143,11 @@ public final class ServeEmuObserver {
         Point size = displaySize();
         ServeEmuObserver tree = new ServeEmuObserver(size, grouped);
         if (Build.VERSION.SDK_INT >= 34) automation.clearCache();
-        else automation.setServiceInfo(automation.getServiceInfo());
+        else {
+            AccessibilityServiceInfo info = automation.getServiceInfo();
+            if (info == null) return UNAVAILABLE;
+            automation.setServiceInfo(info);
+        }
         AccessibilityNodeInfo root = grouped
             ? (AccessibilityNodeInfo) UiAutomation.class.getMethod("getRootInActiveWindow", int.class)
                 .invoke(automation, PREFETCH)
@@ -184,6 +188,7 @@ public final class ServeEmuObserver {
             .invoke(automation, UiAutomation.FLAG_DONT_SUPPRESS_ACCESSIBILITY_SERVICES);
         if (Build.VERSION.SDK_INT >= 30) {
             AccessibilityServiceInfo info = automation.getServiceInfo();
+            if (info == null) throw new IllegalStateException("Missing automation service information");
             info.flags |= AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS;
             automation.setServiceInfo(info);
         }

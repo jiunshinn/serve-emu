@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 const root = resolve(import.meta.dir, "..");
 const sdk = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT ||
@@ -18,6 +18,9 @@ function latest(directory: string, version: RegExp, file: string) {
 }
 
 const platform = latest("platforms", /^android-\d+(\.\d+)?$/, "android.jar");
+if (parseInt(basename(dirname(platform)).slice("android-".length), 10) < 34) {
+  throw new Error("Install Android SDK platform 34 or later to build the observer.");
+}
 const d8 = latest("build-tools", /^\d+\.\d+\.\d+$/, process.platform === "win32" ? "d8.bat" : "d8");
 const javac = process.env.JAVA_HOME ? join(process.env.JAVA_HOME, "bin", "javac") : "javac";
 const dist = join(root, "dist");
