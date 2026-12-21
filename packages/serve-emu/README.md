@@ -19,8 +19,6 @@ Stream your Android devices side by side, run the same app flow on each, and cap
 
 **Try the two-device demo:** Open the same checkout deep link on a phone and an unfolded foldable — **Continue** falls outside the card on the phone but fits on the larger display. **[Run the phone/foldable demo](https://github.com/jiunshinn/serve-emu/blob/main/examples/phone-foldable/README.md)** for the sample APK, setup steps, and a copy-paste agent prompt.
 
-**Downstream use:** [Expo Device Hub](https://expo.dev/blog/xcode-27-device-hub-expo-device-hub) uses a [fork of serve-emu](https://www.npmjs.com/package/expo-device-hub?activeTab=readme) for its Android streaming and input. [Callstack Mobile Dev](https://github.com/callstackincubator/mobile-dev/blob/main/THIRD_PARTY_NOTICES.md) ships a Node.js port of serve-emu v0.0.6.
-
 ---
 
 ## Part 1: For Humans

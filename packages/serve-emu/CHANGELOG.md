@@ -8,6 +8,12 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html):
 - `minor` for backwards-compatible user-facing features or APIs
 - `major` for breaking CLI, HTTP API, WebSocket protocol, package, or runtime behavior
 
+## 1.0.1 - 2026-12-22
+
+### Changed
+
+- Removed the downstream project references from the README.
+
 ## 1.0.0 - 2026-12-21
 
 ### Added
