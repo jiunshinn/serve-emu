@@ -1,14 +1,23 @@
 import type { AccessibilitySnapshot } from "../accessibility.ts";
 import { AgentSession } from "../agent-session.ts";
-import type { ApplyLocationOptions } from "../api/dependencies.ts";
-import { loadDeviceGrid } from "../device-grid.ts";
+import { loadDeviceGrid, type DeviceGridDependencies } from "../device-grid.ts";
 import type { DeviceSessionManager } from "../device-session-context.ts";
-import type { RunningAvd } from "../emulator.ts";
 import type { Gesture, Screen } from "../input.ts";
 import type { GeoFix } from "../location.ts";
 import { readJsonLimited } from "../request-body.ts";
-import type { Device, DeviceGridResponse } from "../shared/api-contracts.ts";
+import type { DeviceGridResponse } from "../shared/api-contracts.ts";
 import type { DeviceContext } from "./types.ts";
+
+type ApplyLocationOptions = {
+  /** Session-recording source, for example "rest:location". */
+  source: string;
+  /** Defaults to true; replay applies without recording. */
+  record?: boolean;
+  /** Defaults to the device session's signal. */
+  signal?: AbortSignal;
+  /** Throws when the caller may no longer apply; defaults to the session check. */
+  ensureCurrent?: () => void;
+};
 
 /**
  * Work the API routes and the WebSocket do against one device session. Each
@@ -25,9 +34,9 @@ export function createSessionServices(deps: {
     fix: GeoFix,
     signal: AbortSignal,
   ) => Promise<void>;
-  listDevices: () => Promise<Device[]>;
-  listAvds: () => Promise<string[]>;
-  listRunningAvds: (devices: readonly Device[]) => Promise<RunningAvd[]>;
+  listDevices: DeviceGridDependencies["listAllDevices"];
+  listAvds: DeviceGridDependencies["listAvds"];
+  listRunningAvds: DeviceGridDependencies["resolveRunningAvds"];
 }) {
   const {
     sessions,
@@ -40,16 +49,18 @@ export function createSessionServices(deps: {
     listRunningAvds,
   } = deps;
 
+  const gridSources = {
+    listAllDevices: () => listDevices(),
+    listAvds: () => listAvds(),
+    resolveRunningAvds: (devices) => listRunningAvds(devices),
+  } satisfies DeviceGridDependencies;
+
   const deviceGrid = async (
     context: DeviceContext,
   ): Promise<DeviceGridResponse> => {
     // One `adb devices` snapshot per request: running-AVD names resolve from
     // that same list, so the rows cannot disagree with each other.
-    const grid = await loadDeviceGrid(context.serial, context.status, {
-      listAllDevices: () => listDevices(),
-      listAvds: () => listAvds(),
-      resolveRunningAvds: (devices) => listRunningAvds(devices),
-    });
+    const grid = await loadDeviceGrid(context.serial, context.status, gridSources);
     sessions.assertPublished(context);
     return grid;
   };

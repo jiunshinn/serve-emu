@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import type { CameraResponse } from "../../shared/api-contracts";
 import { apiErrorMessage, apiRequest } from "../lib/api-client";
 import { deviceSessionStore, useDeviceSessionSnapshot } from "../lib/device-session-store";
-import { usePoll } from "../lib/use-poll";
+import { useDevicePoll } from "../lib/use-poll";
 import { ToolSection } from "./tool-section";
 
 async function imagePng(file: File): Promise<Blob> {
@@ -24,8 +24,8 @@ export function CameraTool() {
   const [result, setResult] = useState<{ revision: number; state: CameraResponse } | null>(null);
   const state = result?.revision === session.revision ? result.state : null;
   const hasUploaded = state?.back === "uploaded" || state?.front === "uploaded";
-  usePoll({
-    poll: ({ signal }) => apiRequest("/api/camera", { method: "GET", signal, cache: "no-store" }),
+  useDevicePoll({
+    task: ({ signal }) => apiRequest("/api/camera", { method: "GET", signal, cache: "no-store" }),
     onResult: (nextState, context) =>
       setResult((prev) =>
         prev &&
@@ -37,8 +37,7 @@ export function CameraTool() {
       ),
     onError: () => setResult((prev) => (prev === null ? prev : null)),
     intervalMs: 3_000,
-    pollKey: session.revision,
-    enabled: !session.transitioning && (state === null || hasUploaded),
+    enabled: state === null || hasUploaded,
   });
   if (!hasUploaded || !state) return null;
   return <ToolSection id="camera-tool" title="Camera"><CameraPanel key={session.revision} state={state} /></ToolSection>;

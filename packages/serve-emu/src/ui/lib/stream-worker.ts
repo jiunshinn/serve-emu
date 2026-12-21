@@ -81,11 +81,10 @@ let lifecycle = createStreamLifecycle(epochNowMs(), "stopped");
 let activeClientEpoch = 0;
 let initFailureStatus: StreamFatalStatus | null = null;
 
-// Per-frame receive/server timestamps keyed by chunk timestamp, so decoded
+// Per-frame server and decode timestamps keyed by chunk timestamp, so decoded
 // VideoFrames (which carry the same timestamp) can be matched back for
 // latency measurement.
 type FrameTiming = {
-  recvMs: number;
   serverTsMs: number | null;
   decodedAt: number | null;
 };
@@ -100,10 +99,25 @@ const resources = new StreamSessionResources<VideoFrame, FrameTiming>({
   timingCapacity: PENDING_TIMING_LIMIT,
 });
 let renderedSinceTick = 0;
-let transitSumMs = 0;
-let transitCount = 0;
-let e2eSumMs = 0;
-let e2eCount = 0;
+class LatencyAverage {
+  #sum = 0;
+  #count = 0;
+
+  add(serverMs: number, now: number): void {
+    const elapsed = clockSync.elapsedSinceServer(serverMs, now);
+    if (elapsed === null) return;
+    this.#sum += elapsed;
+    this.#count++;
+  }
+
+  take(): number | null {
+    const average = this.#count ? Math.round((this.#sum / this.#count) * 10) / 10 : null;
+    this.#sum = this.#count = 0;
+    return average;
+  }
+}
+const transit = new LatencyAverage();
+const endToEnd = new LatencyAverage();
 
 const postEvent = (event: StreamWorkerEventPayload) =>
   workerPort.postMessage({ ...event, clientEpoch: activeClientEpoch });
@@ -132,11 +146,8 @@ const postStats = (includeLifecycleSnapshot = true) => {
   const stats: StreamStats = {
     fps: renderedSinceTick,
     decodeQueue: decoder?.decodeQueueSize ?? 0,
-    transitMs:
-      transitCount > 0
-        ? Math.round((transitSumMs / transitCount) * 10) / 10
-        : null,
-    e2eMs: e2eCount > 0 ? Math.round((e2eSumMs / e2eCount) * 10) / 10 : null,
+    transitMs: transit.take(),
+    e2eMs: endToEnd.take(),
     codec: lifecycle.codec,
     rendered: lifecycle.rendered,
     ...streamPerformance.takeStats(),
@@ -145,7 +156,7 @@ const postStats = (includeLifecycleSnapshot = true) => {
     recoveries: recoveryCount,
     clockUncertaintyMs: clockSync.estimate(epochNowMs())?.uncertaintyMs ?? null,
   };
-  resetTickCounters();
+  renderedSinceTick = 0;
   postDerivedStatus();
   if (includeLifecycleSnapshot) postLifecycle();
   postEvent({ type: "stats", generation, stats });
@@ -156,14 +167,6 @@ const cancelRender = () => {
     cancelFrame(renderHandle);
     renderHandle = 0;
   }
-};
-
-const resetTickCounters = () => {
-  renderedSinceTick = 0;
-  transitSumMs = 0;
-  transitCount = 0;
-  e2eSumMs = 0;
-  e2eCount = 0;
 };
 
 const closeDecoderInstance = () => {
@@ -185,7 +188,9 @@ const resetSessionResources = () => {
   frameIdx = 0;
   lastDecoderRecoveryAt = Number.NEGATIVE_INFINITY;
   droppingUntilKeyframe = false;
-  resetTickCounters();
+  renderedSinceTick = 0;
+  transit.take();
+  endToEnd.take();
   controlDropNotifiedGeneration = null;
 };
 
@@ -345,16 +350,7 @@ const renderFromQueue = (generation: number, vsyncAt?: number) => {
   const timing = resources.takeTiming(frame.timestamp);
   const renderedAt = epochNowMs();
   if (timing) {
-    if (timing.serverTsMs !== null) {
-      const elapsed = clockSync.elapsedSinceServer(
-        timing.serverTsMs,
-        renderedAt,
-      );
-      if (elapsed !== null) {
-        e2eSumMs += elapsed;
-        e2eCount++;
-      }
-    }
+    if (timing.serverTsMs !== null) endToEnd.add(timing.serverTsMs, renderedAt);
     if (timing.decodedAt !== null) {
       streamPerformance.presented(timing.decodedAt, renderedAt);
     }
@@ -457,13 +453,7 @@ const feedFrame = (raw: ArrayBuffer, generation: number) => {
     lifecycle.lastPacketAt =
       lifecycle.lastPacketAt === null ? at : Math.max(lifecycle.lastPacketAt, at);
   }
-  if (packet.serverTsMs !== null) {
-    const elapsed = clockSync.elapsedSinceServer(packet.serverTsMs, recvMs);
-    if (elapsed !== null) {
-      transitSumMs += elapsed;
-      transitCount++;
-    }
-  }
+  if (packet.serverTsMs !== null) transit.add(packet.serverTsMs, recvMs);
   const needsScan =
     packet.isKey === null ||
     (packet.isKey && (!decoder || decoder.state !== "configured"));
@@ -504,7 +494,6 @@ const feedFrame = (raw: ArrayBuffer, generation: number) => {
   try {
     streamPerformance.submitted(timestamp, recvMs);
     resources.rememberTiming(timestamp, {
-      recvMs,
       serverTsMs: packet.serverTsMs,
       decodedAt: null,
     });

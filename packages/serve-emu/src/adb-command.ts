@@ -52,43 +52,38 @@ export type AdbCommand = {
   lane?: ExecLane;
 };
 
-/**
- * Runs a short-lived adb command and returns its stdout. A failure throws
- * {@link adbCommandFailure}, classified and named by `command.operation`.
- */
-export async function adbText(
+/** A checked command uses the same device arguments and bounds for either encoding. */
+async function checkedAdb<T extends string | Buffer>(
+  run: (cmd: string, args: string[], opts: ExecOpts) => Promise<ExecResult<T>>,
+  serial: string | null,
+  args: readonly string[],
+  command: AdbCommand,
+  signal?: AbortSignal,
+): Promise<T> {
+  const { timeout, maxBuffer, lane } = command;
+  const target = serial === null ? [...args] : ["-s", serial, ...args];
+  const result = await run("adb", target, { timeout, maxBuffer, lane, signal });
+  if (!adbSucceeded(result)) throw adbCommandFailure(command.operation, result);
+  return result.stdout;
+}
+
+export function adbText(
   serial: string | null,
   args: readonly string[],
   command: AdbCommand,
   deps: AdbDeps = {},
 ): Promise<string> {
-  const result = await runAdb(serial, args, {
-    timeout: command.timeout,
-    maxBuffer: command.maxBuffer,
-    lane: command.lane,
-    signal: deps.signal,
-    execText: deps.execText,
-  });
-  if (!adbSucceeded(result)) throw adbCommandFailure(command.operation, result);
-  return result.stdout;
+  return checkedAdb(deps.execText ?? execText, serial, args, command, deps.signal);
 }
 
 /** {@link adbText} for binary output, such as `exec-out screencap -p`. */
-export async function adbBuffer(
+export function adbBuffer(
   serial: string,
   args: readonly string[],
   command: AdbCommand,
   deps: AdbDeps = {},
 ): Promise<Buffer> {
-  const run = deps.execBuffer ?? execBuffer;
-  const result = await run("adb", ["-s", serial, ...args], {
-    timeout: command.timeout,
-    maxBuffer: command.maxBuffer,
-    lane: command.lane,
-    signal: deps.signal,
-  });
-  if (!adbSucceeded(result)) throw adbCommandFailure(command.operation, result);
-  return result.stdout;
+  return checkedAdb(deps.execBuffer ?? execBuffer, serial, args, command, deps.signal);
 }
 
 /**

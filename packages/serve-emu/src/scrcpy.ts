@@ -1420,6 +1420,10 @@ export async function startScrcpy(
   const scid = runtime.randomScid();
   const forwardTarget = `localabstract:scrcpy_${scid}`;
   const startupController = new AbortController();
+  const startup = startupController.signal;
+  const checkStartup = () => throwIfAborted(startup, "scrcpy startup aborted");
+  const step = <T>(timeout: number, label: string, operation: (signal: AbortSignal) => Promise<T>) =>
+    withDeadline(runtime, startup, timeout, label, operation);
   let startupComplete = false;
   let jarPreparationStarted = false;
   let forwardAttempted = false;
@@ -1429,11 +1433,10 @@ export async function startScrcpy(
   let localPort: number | null = null;
   let proc: ChildProcess | null = null;
   let childSettled = true;
-  let childDone: Promise<void> = Promise.resolve();
+  const childDone = Promise.withResolvers<void>();
   let videoSock: Socket | null = null;
   let controlSock: Socket | null = null;
   let closeTask: Promise<void> | null = null;
-  let closeWithReason!: (reason: Error) => Promise<void>;
 
   const externalAbort = () => {
     const reason = abortError(opts.signal!, "scrcpy startup aborted");
@@ -1445,7 +1448,7 @@ export async function startScrcpy(
     }
   };
 
-  closeWithReason = (reason: Error): Promise<void> => {
+  function closeWithReason(reason: Error): Promise<void> {
     if (closeTask) return closeTask;
     opts.signal?.removeEventListener("abort", externalAbort);
     startupController.abort(reason);
@@ -1456,7 +1459,7 @@ export async function startScrcpy(
     const stopping =
       proc && !childSettled
         ? terminateChild(proc, {
-            exited: childDone,
+            exited: childDone.promise,
             graceMs: timeouts.processExitMs,
             label: "scrcpy process",
             setTimer: runtime.setTimer,
@@ -1488,32 +1491,23 @@ export async function startScrcpy(
           ? removeWorkingJars(runtime, timeouts, serial, paths)
           : Promise.resolve(),
       ]);
-      cleanupErrors.push(
-        ...cleanupResults.flatMap((result) =>
-          result.status === "rejected" ? [result.reason] : [],
-        ),
-      );
+      for (const result of cleanupResults) {
+        if (result.status === "rejected") cleanupErrors.push(result.reason);
+      }
       if (cleanupErrors.length > 0) {
         throw new AggregateError(cleanupErrors, "scrcpy cleanup failed");
       }
     })();
     return closeTask;
-  };
+  }
 
   opts.signal?.addEventListener("abort", externalAbort, { once: true });
   if (opts.signal?.aborted) externalAbort();
 
   try {
-    throwIfAborted(startupController.signal, "scrcpy startup aborted");
-    await waitForBootCompleted(
-      runtime,
-      timeouts,
-      serial,
-      startupController.signal,
-    );
-    const jar = await withDeadline(
-      runtime,
-      startupController.signal,
+    checkStartup();
+    await waitForBootCompleted(runtime, timeouts, serial, startup);
+    const jar = await step(
       timeouts.pushMs,
       "locating scrcpy server",
       () => runtime.ensureServer(),
@@ -1523,9 +1517,7 @@ export async function startScrcpy(
     const fingerprint =
       !deps.ensureServer && !deps.serverFingerprint
         ? SCRCPY_SERVER_SHA256
-        : await withDeadline(
-            runtime,
-            startupController.signal,
+        : await step(
             timeouts.pushMs,
             "hashing scrcpy server",
             () => runtime.serverFingerprint(jar),
@@ -1536,7 +1528,7 @@ export async function startScrcpy(
       temporary: `${DEVICE_JAR_CACHE_PATH}-${cacheKey}.${scid}.tmp`,
       working: `/data/local/tmp/serve-emu-scrcpy-${scid}.jar`,
     };
-    throwIfAborted(startupController.signal, "scrcpy startup aborted");
+    checkStartup();
 
     // Device jar preparation and host ADB port forwarding are independent:
     // run them concurrently to cut a full ADB round-trip from startup. When
@@ -1564,14 +1556,14 @@ export async function startScrcpy(
         jar,
         fingerprint,
         jarPaths,
-        startupController.signal,
+        startup,
       ).catch(failFast),
       forwardAbstractSocket(
         runtime,
         timeouts,
         serial,
         forwardTarget,
-        startupController.signal,
+        startup,
         () => {
           forwardAmbiguous = true;
         },
@@ -1585,7 +1577,7 @@ export async function startScrcpy(
     if (jarResult.status === "rejected") throw jarResult.reason;
     if (forwardResult.status === "rejected") throw forwardResult.reason;
     localPort = forwardResult.value;
-    throwIfAborted(startupController.signal, "scrcpy startup aborted");
+    checkStartup();
 
     proc = runtime.spawnAdb(serial, [
       "shell",
@@ -1614,27 +1606,25 @@ export async function startScrcpy(
     ]);
     childSettled = false;
     let stderrTail = "";
-    childDone = new Promise<void>((resolve) => {
-      const settle = (startupError: Error) => {
-        if (childSettled) return;
-        childSettled = true;
-        resolve();
-        if (!startupComplete) startupController.abort(startupError);
-      };
-      proc!.once("error", (err) =>
-        settle(new Error(`scrcpy process failed during startup: ${err.message}`)),
+    const settle = (startupError: Error) => {
+      if (childSettled) return;
+      childSettled = true;
+      childDone.resolve();
+      if (!startupComplete) startupController.abort(startupError);
+    };
+    proc.once("error", (err) =>
+      settle(new Error(`scrcpy process failed during startup: ${err.message}`)),
+    );
+    proc.once("exit", (code, signal) => {
+      // The server's stderr (often a Java stack trace) is echoed to our
+      // stderr and kept in the message, but stays out of the public message.
+      settle(
+        new CommandFailureError(
+          "adb-failed",
+          `scrcpy process exited during startup (code=${code ?? "null"}, signal=${signal ?? "none"})`,
+          stderrTail.trim() || undefined,
+        ),
       );
-      proc!.once("exit", (code, signal) => {
-        // The server's stderr (often a Java stack trace) is echoed to our
-        // stderr and kept in the message, but stays out of the public message.
-        settle(
-          new CommandFailureError(
-            "adb-failed",
-            `scrcpy process exited during startup (code=${code ?? "null"}, signal=${signal ?? "none"})`,
-            stderrTail.trim() || undefined,
-          ),
-        );
-      });
     });
     proc.stdout?.on("data", (b: Buffer) =>
       process.stdout.write(`[scrcpy] ${b}`),
@@ -1644,9 +1634,7 @@ export async function startScrcpy(
       process.stderr.write(`[scrcpy] ${b}`);
     });
 
-    const connectedVideo = await withDeadline(
-      runtime,
-      startupController.signal,
+    const connectedVideo = await step(
       timeouts.socketReadyMs,
       `waiting for scrcpy abstract socket @scrcpy_${scid}`,
       (signal) =>
@@ -1662,18 +1650,14 @@ export async function startScrcpy(
     );
     videoSock = connectedVideo.sock;
     const reader = connectedVideo.reader;
-    throwIfAborted(startupController.signal, "scrcpy startup aborted");
+    checkStartup();
     controlSock =
       opts.video === false
         ? videoSock
-        : await withDeadline(
-      runtime,
-      startupController.signal,
-      timeouts.connectMs,
-      "connecting scrcpy control socket",
-      (signal) => runtime.connect(localPort!, timeouts.connectMs, signal),
-    );
-    throwIfAborted(startupController.signal, "scrcpy startup aborted");
+        : await step(timeouts.connectMs, "connecting scrcpy control socket", (signal) =>
+            runtime.connect(localPort!, timeouts.connectMs, signal),
+          );
+    checkStartup();
     controlSock.on("data", () => {});
 
     const session = (
@@ -1695,14 +1679,12 @@ export async function startScrcpy(
     });
 
     if (opts.video === false) {
-      const deviceMeta = await withDeadline(
-        runtime,
-        startupController.signal,
+      const deviceMeta = await step(
         timeouts.preambleMs,
         "reading scrcpy control device metadata",
         () => reader.read(65, "header"),
       );
-      throwIfAborted(startupController.signal, "scrcpy startup aborted");
+      checkStartup();
       if (deviceMeta[0] !== 0) {
         throw new ScrcpyStreamError("protocol-parse", "Invalid scrcpy dummy byte");
       }
@@ -1720,14 +1702,12 @@ export async function startScrcpy(
       );
     }
 
-    const preambleBytes = await withDeadline(
-      runtime,
-      startupController.signal,
+    const preambleBytes = await step(
       timeouts.preambleMs,
       "reading scrcpy video preamble",
       () => reader.read(81, "header"),
     );
-    throwIfAborted(startupController.signal, "scrcpy startup aborted");
+    checkStartup();
     const preamble = parseVideoPreamble(preambleBytes);
     if (preamble.codecName !== "h264") {
       throw new ScrcpyStreamError(

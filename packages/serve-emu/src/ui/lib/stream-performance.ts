@@ -74,7 +74,7 @@ const VSYNC_SAMPLE_MAX_AGE_MS = 2_000;
  * several vsyncs; the shortest recent gap is one interval once callbacks
  * ran on consecutive vsyncs. On a fast display showing slower content they
  * rarely do, and the estimate is the content's interval instead, which only
- * makes presentOldestFrame stricter.
+ * makes the pacing rule stricter.
  */
 export class VsyncEstimator {
   #last: number | null = null;
@@ -120,6 +120,13 @@ export class VsyncEstimator {
   }
 }
 
+type PresentationQueue<Frame> = {
+  readonly queuedFrameCount: number;
+  peekOldestFrame(): Frame | null;
+  takeOldestFrame(): Frame | null;
+  takeLatestFrame(): Frame | null;
+};
+
 /**
  * Adaptive pacing (#75): which decoded frame a vsync shows.
  *
@@ -132,33 +139,6 @@ export class VsyncEstimator {
  * player fell behind, after a stall or a burst: it skips to the newest, as
  * before, so latency recovers at once.
  */
-function presentOldestFrame(input: {
-  queued: number;
-  oldestAgeMs: number | null;
-  vsyncMs: number;
-}): boolean {
-  return (
-    input.queued === 2 &&
-    input.oldestAgeMs !== null &&
-    input.oldestAgeMs < 1.5 * input.vsyncMs
-  );
-}
-
-/** The decoded-frame queue as a vsync reads it (StreamSessionResources). */
-type PresentationQueue<Frame> = {
-  readonly queuedFrameCount: number;
-  peekOldestFrame(): Frame | null;
-  takeOldestFrame(): Frame | null;
-  takeLatestFrame(): Frame | null;
-};
-
-/**
- * One vsync's presentation (#75): the frame to draw, chosen by
- * presentOldestFrame, and whether a frame stays queued for the next vsync.
- * The caller must then request that vsync itself: on a static screen no
- * decoder output follows to request it, and the kept frame would wait until
- * the screen next changes.
- */
 export function nextPresentation<Frame>(
   queue: PresentationQueue<Frame>,
   decodedAtOf: (frame: Frame) => number | null,
@@ -167,11 +147,8 @@ export function nextPresentation<Frame>(
 ): { frame: Frame | null; reschedule: boolean } {
   const oldest = queue.peekOldestFrame();
   const decodedAt = oldest ? decodedAtOf(oldest) : null;
-  const frame = presentOldestFrame({
-    queued: queue.queuedFrameCount,
-    oldestAgeMs: decodedAt === null ? null : nowMs - decodedAt,
-    vsyncMs,
-  })
+  const keepLatest = queue.queuedFrameCount === 2 && decodedAt !== null && nowMs - decodedAt < 1.5 * vsyncMs;
+  const frame = keepLatest
     ? queue.takeOldestFrame()
     : queue.takeLatestFrame();
   return { frame, reschedule: frame !== null && queue.queuedFrameCount > 0 };

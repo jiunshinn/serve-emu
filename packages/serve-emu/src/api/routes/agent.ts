@@ -1,13 +1,11 @@
 import { actionRequest, parseWait } from "../../agent-input.ts";
-import type { ApiDependencies } from "../dependencies.ts";
-import type { ApiRoute } from "../router.ts";
-import { jsonHandler, readObject } from "./device-route-helpers.ts";
+import { type Route, jsonHandler, readObject } from "./helpers.ts";
 
 function json(result: unknown): Response {
   return Response.json(result, { headers: { "Cache-Control": "no-store" } });
 }
 
-export function agentRoutes(): ApiRoute<ApiDependencies>[] {
+export function agentRoutes(): Route[] {
   return [
     {
       method: "GET", path: "/api/agent/observe",

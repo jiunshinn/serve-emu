@@ -33,6 +33,28 @@ const untilAborted = (signal: AbortSignal) =>
   });
 
 describe("device routes use the injected device service", () => {
+  test("logcat disables the timeout and passes bounded filters and cancellation to the session", async () => {
+    const h = await createHarness();
+    const context = (await h.openWebSocket()).data.context as DeviceContext;
+    const client = new AbortController();
+    let subscribed: AbortSignal | undefined;
+    let timeout: number | undefined;
+    Object.assign(h.server, { timeout: (_req: Request, seconds: number) => { timeout = seconds; } });
+    context.logcat.subscribe = (filters, signal) => {
+      expect(filters).toEqual({ packageName: "com.Example", search: "a".repeat(200) });
+      subscribed = signal;
+      return new Response("ready");
+    };
+
+    const query = new URLSearchParams({ package: " com.Example ", search: " " + "A".repeat(220) });
+    const result = await response(h.request(`/api/logcat?${query}`, { signal: client.signal }));
+    expect(await result.text()).toBe("ready");
+    expect(timeout).toBe(0);
+    expect(subscribed?.aborted).toBe(false);
+    client.abort();
+    expect(subscribed?.aborted).toBe(true);
+  });
+
   test("settings, screenshot, foreground, and app routes pass the session signal", async () => {
     const png = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
     const device = fakeDevice(async (method) =>

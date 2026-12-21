@@ -1,5 +1,4 @@
-import type { ApiDependencies } from "../dependencies.ts";
-import type { ApiRoute } from "../router.ts";
+import type { Route } from "./helpers.ts";
 import { agentRoutes } from "./agent.ts";
 import { applicationRoutes } from "./applications.ts";
 import { cameraRoutes } from "./camera.ts";
@@ -11,7 +10,7 @@ import { inspectionRoutes } from "./inspection.ts";
 import { locationRoutes } from "./location.ts";
 import { sessionRoutes } from "./session.ts";
 
-export function createApiRoutes(): ApiRoute<ApiDependencies>[] {
+export function createApiRoutes(): Route[] {
   return [
     ...agentRoutes(),
     ...avdRoutes(),

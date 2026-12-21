@@ -1,69 +1,49 @@
-import type { importMediaFile, installApk } from "../app-management.ts";
 import { MAX_CAMERA_IMAGE_BYTES } from "../camera-images.ts";
+import { numericOptions } from "../numeric-options.ts";
+import type { importMediaFile, installApk } from "../app-management.ts";
 import type { DeviceSessionManager } from "../device-session-context.ts";
 import {
   MultipartUploadError,
   type stageMultipartUpload,
-  type StagedMultipartFile,
 } from "../multipart-upload.ts";
 import { MAX_ROUTE_BODY_BYTES } from "../shared/route-limits.ts";
 import {
+  DEFAULT_MAX_ACTIVE_UPLOADS,
+  DEFAULT_MAX_QUEUED_UPLOADS,
+  DEFAULT_UPLOAD_QUEUE_TIMEOUT_MS,
   MAX_UPLOAD_QUEUE_TIMEOUT_MS,
   UploadManagerError,
-  type UploadContext,
   type UploadManager,
 } from "../upload-manager.ts";
 import type { DeviceContext } from "./types.ts";
 
 export const DEFAULT_MAX_APK_UPLOAD_BYTES = 512 * 1024 * 1024;
 export const DEFAULT_MAX_MEDIA_UPLOAD_BYTES = 1024 * 1024 * 1024;
-export const DEFAULT_MAX_ACTIVE_UPLOADS = 2;
-export const DEFAULT_MAX_QUEUED_UPLOADS = 4;
-export const DEFAULT_UPLOAD_QUEUE_TIMEOUT_MS = 5_000;
+export { DEFAULT_MAX_ACTIVE_UPLOADS, DEFAULT_MAX_QUEUED_UPLOADS, DEFAULT_UPLOAD_QUEUE_TIMEOUT_MS };
 const MULTIPART_BODY_OVERHEAD_BYTES = 1024 * 1024;
 
-function serverLimit(
-  value: number | undefined,
-  fallback: number,
-  name: string,
-  allowZero = false,
-): number {
-  const resolved = value ?? fallback;
-  if (!Number.isSafeInteger(resolved) || resolved < (allowZero ? 0 : 1)) {
-    throw new Error(
-      `${name} must be ${allowZero ? "a non-negative" : "a positive"} safe integer`,
-    );
-  }
-  return resolved;
-}
+const UPLOAD_DEFAULTS = {
+  maxApkUploadBytes: DEFAULT_MAX_APK_UPLOAD_BYTES,
+  maxMediaUploadBytes: DEFAULT_MAX_MEDIA_UPLOAD_BYTES,
+  maxActiveUploads: DEFAULT_MAX_ACTIVE_UPLOADS,
+  maxQueuedUploads: DEFAULT_MAX_QUEUED_UPLOADS,
+  uploadQueueTimeoutMs: DEFAULT_UPLOAD_QUEUE_TIMEOUT_MS,
+};
 
-export function resolveUploadLimits(opts: {
-  maxApkUploadBytes?: number;
-  maxMediaUploadBytes?: number;
-  maxActiveUploads?: number;
-  maxQueuedUploads?: number;
-  uploadQueueTimeoutMs?: number;
-}) {
-  const limit = (name: keyof typeof opts, fallback: number, allowZero = false) =>
-    serverLimit(opts[name], fallback, name, allowZero);
-  const maxApkUploadBytes = limit("maxApkUploadBytes", DEFAULT_MAX_APK_UPLOAD_BYTES);
-  const maxMediaUploadBytes = limit(
-    "maxMediaUploadBytes",
-    DEFAULT_MAX_MEDIA_UPLOAD_BYTES,
-  );
-  const maxActiveUploads = limit("maxActiveUploads", DEFAULT_MAX_ACTIVE_UPLOADS);
-  const maxQueuedUploads = limit("maxQueuedUploads", DEFAULT_MAX_QUEUED_UPLOADS, true);
-  const uploadQueueTimeoutMs = limit(
-    "uploadQueueTimeoutMs",
-    DEFAULT_UPLOAD_QUEUE_TIMEOUT_MS,
-    true,
-  );
-  if (uploadQueueTimeoutMs > MAX_UPLOAD_QUEUE_TIMEOUT_MS) {
+/** Validate upload limits before computing the server's request body limit. */
+export function resolveUploadLimits(opts: Partial<typeof UPLOAD_DEFAULTS>) {
+  const limits = numericOptions(UPLOAD_DEFAULTS, opts, (value, name) => {
+    const allowZero = name === "maxQueuedUploads" || name === "uploadQueueTimeoutMs";
+    if (!Number.isSafeInteger(value) || value < (allowZero ? 0 : 1)) {
+      throw new Error(`${name} must be ${allowZero ? "a non-negative" : "a positive"} safe integer`);
+    }
+  });
+  if (limits.uploadQueueTimeoutMs > MAX_UPLOAD_QUEUE_TIMEOUT_MS) {
     throw new Error(
       `uploadQueueTimeoutMs must be at most ${MAX_UPLOAD_QUEUE_TIMEOUT_MS}`,
     );
   }
-  const maxUploadFileBytes = Math.max(maxApkUploadBytes, maxMediaUploadBytes);
+  const maxUploadFileBytes = Math.max(limits.maxApkUploadBytes, limits.maxMediaUploadBytes);
   if (
     maxUploadFileBytes >
     Number.MAX_SAFE_INTEGER - MULTIPART_BODY_OVERHEAD_BYTES * 2
@@ -75,18 +55,14 @@ export function resolveUploadLimits(opts: {
     MAX_ROUTE_BODY_BYTES,
     MAX_CAMERA_IMAGE_BYTES,
   );
-  return {
-    maxApkUploadBytes,
-    maxMediaUploadBytes,
-    maxActiveUploads,
-    maxQueuedUploads,
-    uploadQueueTimeoutMs,
-    maxRequestBodySize,
-  };
+  return { ...limits, maxRequestBodySize };
 }
 
+/** Multipart uploads staged to disk and then applied to a session's device. */
 export type UploadEndpoints = {
+  /** Stages the `apk` field and installs it; resolves with the install result. */
   install(context: DeviceContext, req: Request): Promise<unknown>;
+  /** Stages the `file` field and imports it into the device's media. */
   importFile(context: DeviceContext, req: Request): Promise<unknown>;
 };
 
@@ -99,42 +75,20 @@ export function createUploadEndpoints(deps: {
   installApk: typeof installApk;
   importMediaFile: typeof importMediaFile;
 }): UploadEndpoints {
-  const {
-    uploads,
-    sessions,
-    stageUpload,
-    installApk: installStagedApk,
-    importMediaFile: importStagedMedia,
-  } = deps;
-
-  const runUpload = async (
-    context: DeviceContext,
-    req: Request,
-    options: {
-      fieldName: "apk" | "file";
-      maxFileBytes: number;
-      action: (
-        serial: string,
-        file: StagedMultipartFile,
-        signal: AbortSignal,
-      ) => Promise<unknown>;
-    },
-  ) => {
-    const uploadContext: UploadContext = {
-      serial: context.serial,
-      generation: context.generation,
-    };
+  const { uploads, sessions, stageUpload, installApk, importMediaFile } = deps;
+  const endpoint = (
+    fieldName: "apk" | "file",
+    action: typeof installApk | typeof importMediaFile,
+  ) => async (context: DeviceContext, req: Request) => {
+    const maxFileBytes = fieldName === "apk" ? deps.maxApkUploadBytes : deps.maxMediaUploadBytes;
+    const { serial, generation } = context;
     return uploads.run(
-      {
-        context: uploadContext,
-        requestSignal: req.signal,
-        sessionSignal: context.signal,
-      },
+      { context: { serial, generation }, requestSignal: req.signal, sessionSignal: context.signal },
       async ({ context: acceptedContext, signal }) => {
         const staged = await stageUpload(req, {
-          fieldName: options.fieldName,
-          maxFileBytes: options.maxFileBytes,
-          maxBodyBytes: options.maxFileBytes + MULTIPART_BODY_OVERHEAD_BYTES,
+          fieldName,
+          maxFileBytes,
+          maxBodyBytes: maxFileBytes + MULTIPART_BODY_OVERHEAD_BYTES,
           signal,
         });
         try {
@@ -149,7 +103,7 @@ export function createUploadEndpoints(deps: {
               acceptedContext,
             );
           }
-          return await options.action(context.serial, staged, signal);
+          return await action(context.serial, staged, { signal });
         } finally {
           try {
             await staged.cleanup();
@@ -166,19 +120,7 @@ export function createUploadEndpoints(deps: {
   };
 
   return {
-    install: (context, req) =>
-      runUpload(context, req, {
-        fieldName: "apk",
-        maxFileBytes: deps.maxApkUploadBytes,
-        action: (serial, file, signal) =>
-          installStagedApk(serial, file, { signal }),
-      }),
-    importFile: (context, req) =>
-      runUpload(context, req, {
-        fieldName: "file",
-        maxFileBytes: deps.maxMediaUploadBytes,
-        action: (serial, file, signal) =>
-          importStagedMedia(serial, file, { signal }),
-      }),
+    install: endpoint("apk", installApk),
+    importFile: endpoint("file", importMediaFile),
   };
 }

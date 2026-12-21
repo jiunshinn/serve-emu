@@ -1,3 +1,4 @@
+import { isRecord } from "./shared/validate.ts";
 export const DEFAULT_SESSION_PAGE_LIMIT = 50;
 export const MAX_SESSION_PAGE_LIMIT = 200;
 
@@ -34,10 +35,5 @@ export function parseSessionPageQuery(
  * `record: false`.
  */
 export function shouldRecordPayload(value: unknown): boolean {
-  return (
-    typeof value !== "object" ||
-    value === null ||
-    Array.isArray(value) ||
-    (value as Record<string, unknown>).record !== false
-  );
+  return !isRecord(value) || value.record !== false;
 }

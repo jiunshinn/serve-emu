@@ -5,11 +5,10 @@ import { apiErrorMessage, apiRequest } from "../lib/api-client";
 import {
   deviceSessionStore,
   settledSessionKey,
-  useDeviceSessionSnapshot,
 } from "../lib/device-session-store";
 import type { LocationPoint } from "../lib/route-map";
 import { useRouteFileLoader } from "../lib/use-route-file-loader";
-import { usePoll } from "../lib/use-poll";
+import { useDevicePoll } from "../lib/use-poll";
 import { Field } from "./field";
 import { PanelHeading } from "./panel-heading";
 
@@ -66,13 +65,10 @@ export function RoutePlaybackPanel({
   followRouteRef.current = followRoute;
   const onRoutePositionRef = useRef(onRoutePosition);
   onRoutePositionRef.current = onRoutePosition;
-  const deviceSession = useDeviceSessionSnapshot();
-  const { refresh: refreshRoute } = usePoll({
-    pollKey: deviceSession.revision,
-    enabled: !deviceSession.transitioning,
+  const { refresh: refreshRoute, session: deviceSession } = useDevicePoll({
     intervalMs: 1_000,
     // The typed client rejects failures and malformed snapshots.
-    poll: ({ signal }) => apiRequest("/api/route", { method: "GET", signal }),
+    task: ({ signal }) => apiRequest("/api/route", { method: "GET", signal }),
     onResult: (route) => {
       // A start/stop in flight owns the route state until it settles.
       if (routeMutationCountRef.current > 0) return;

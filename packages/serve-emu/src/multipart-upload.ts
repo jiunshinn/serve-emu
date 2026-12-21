@@ -1,3 +1,4 @@
+import { StreamWriter } from "./stream-writer.ts";
 import Busboy, { type BusboyFileStream, Dicer } from "@fastify/busboy";
 import { createWriteStream } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -73,22 +74,6 @@ export type StageMultipartUploadOptions = {
   writerFactory?: (path: string) => Writable;
 };
 
-type Deferred<T> = {
-  promise: Promise<T>;
-  resolve: (value: T) => void;
-  reject: (error: unknown) => void;
-};
-
-function deferred<T>(): Deferred<T> {
-  let resolve!: (value: T) => void;
-  let reject!: (error: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
 function assertNonNegativeSafeInteger(value: number, name: string): void {
   if (!Number.isSafeInteger(value) || value < 0) {
     throw new RangeError(`${name} must be a non-negative safe integer`);
@@ -129,65 +114,6 @@ function endAtClosingBoundary(parser: Busboy): void {
   }
   dicer.once("finish", () => {
     if (!parser.writableEnded) parser.end();
-  });
-}
-
-async function writeParserChunk(
-  parser: Busboy,
-  chunk: Buffer,
-  signal: AbortSignal,
-): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    let callbackDone = false;
-    let drainDone = false;
-    let settled = false;
-
-    const cleanup = () => {
-      signal.removeEventListener("abort", onAbort);
-      parser.off("close", onClose);
-      parser.off("drain", onDrain);
-      parser.off("finish", onFinish);
-    };
-    const fail = (error: unknown) => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      reject(error);
-    };
-    const onFinish = () => {
-      if (settled) return;
-      settled = true;
-      cleanup();
-      resolve();
-    };
-    const maybeFinish = () => {
-      if (callbackDone && drainDone) onFinish();
-    };
-    const onAbort = () => fail(signal.reason);
-    const onClose = () => fail(signal.reason ?? parserFailure("parser closed"));
-    const onDrain = () => {
-      drainDone = true;
-      maybeFinish();
-    };
-
-    signal.addEventListener("abort", onAbort, { once: true });
-    parser.once("close", onClose);
-    parser.once("finish", onFinish);
-    try {
-      const accepted = parser.write(chunk, (error?: Error | null) => {
-        if (error) {
-          fail(error);
-          return;
-        }
-        callbackDone = true;
-        maybeFinish();
-      });
-      drainDone = accepted;
-      if (!accepted && !settled) parser.once("drain", onDrain);
-      maybeFinish();
-    } catch (error) {
-      fail(error);
-    }
   });
 }
 
@@ -249,8 +175,8 @@ export async function stageMultipartUpload(
   let filePipeline: Promise<void> | null = null;
   let primaryFailure: Error | null = null;
   const processing = new AbortController();
-  const parserDone = deferred<void>();
-  const fileDone = deferred<void>();
+  const parserDone = Promise.withResolvers<void>();
+  const fileDone = Promise.withResolvers<void>();
   void parserDone.promise.catch(() => {});
   void fileDone.promise.catch(() => {});
 
@@ -331,6 +257,7 @@ export async function stageMultipartUpload(
     }
 
     endAtClosingBoundary(parser);
+    const writer = new StreamWriter(parser);
 
     parser.once("error", (error) => {
       const failure = recordFailure(parserFailure(error));
@@ -345,6 +272,7 @@ export async function stageMultipartUpload(
     });
     parser.once("finish", () => {
       parserFinished = true;
+      writer.finish();
       if (!fileSeen) {
         fileDone.reject(
           recordFailure(
@@ -529,7 +457,7 @@ export async function stageMultipartUpload(
           buffered += count;
           offset += count;
           if (buffered === batch.byteLength) {
-            await writeParserChunk(input, batch, processing.signal);
+            await writer.write(batch, processing.signal);
             // File streams can retain slices after the write callback.
             batch = Buffer.allocUnsafe(PARSER_FEED_BYTES);
             buffered = 0;
@@ -541,8 +469,7 @@ export async function stageMultipartUpload(
         }
       }
       if (!input.writableEnded && buffered > 0) {
-        await writeParserChunk(
-          input,
+        await writer.write(
           batch.subarray(0, buffered),
           processing.signal,
         );

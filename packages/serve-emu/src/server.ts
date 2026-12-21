@@ -41,6 +41,7 @@ import {
   closeScrcpySession,
   SCRCPY_DEFAULTS,
   type ScrcpySession,
+  type StartOpts,
 } from "./scrcpy.ts";
 import { createRequestGate } from "./server/auth.ts";
 import {
@@ -83,13 +84,11 @@ import {
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const UI_DIR = join(__dirname, "..", "dist", "ui");
 
-export type ServerOpts = {
+export type ServerOpts = Omit<StartOpts, "video"> & Parameters<typeof resolveUploadLimits>[0] & {
   apksim?: ApksimOptions;
   fastAccessibility?: boolean;
   fastInspection?: boolean;
-  serial: string;
   port: number;
-  signal?: AbortSignal;
   /** Address to bind. Defaults to loopback (127.0.0.1). */
   host?: string;
   /**
@@ -103,19 +102,9 @@ export type ServerOpts = {
    * LAN host names. IP literals, `localhost`, and `host` are always accepted.
    */
   allowedHosts?: readonly string[];
-  maxFps?: number;
   hostCapture?: boolean;
   /** Path to a trusted, opt-in Android accessibility observer JAR. */
   agentBridge?: string;
-  bitRate?: number;
-  maxSize?: number;
-  keyFrameInterval?: number;
-  repeatFrameMs?: number;
-  maxApkUploadBytes?: number;
-  maxMediaUploadBytes?: number;
-  maxActiveUploads?: number;
-  maxQueuedUploads?: number;
-  uploadQueueTimeoutMs?: number;
   /** Launch settings shared with the CLI's --avd options. */
   emulator?: Pick<StartEmulatorOpts, "emulatorPath" | "gpu" | "window" | "hostCapture">;
   initialEmulatorLaunch?: EmulatorLaunch;
@@ -723,12 +712,18 @@ export async function startServer(
   const sessions = primary.sessions;
   logReady(sessions.current);
 
+  const uploadCloseError = (message: string) => {
+    const { serial, generation } = sessions.current;
+    return new UploadManagerError("closed", message, { serial, generation });
+  };
+
   /** Undoes startup that cannot finish, then hands the error back. */
   const failStartup = async (err: unknown) => {
     stopRequested = true;
     clearInterval(idleSweep);
     primary.deviceRecovery.stop();
     await sessions.close("server startup failed");
+    await uploads.close(uploadCloseError("server startup failed"));
     return err;
   };
   try {
@@ -887,14 +882,7 @@ export async function startServer(
   try {
     server = serve<WsData>(serverOptions);
   } catch (err) {
-    await failStartup(err);
-    await uploads.close(
-      new UploadManagerError("closed", "server startup failed", {
-        serial: sessions.current.serial,
-        generation: sessions.current.generation,
-      }),
-    );
-    throw err;
+    throw await failStartup(err);
   }
 
   let stopTask: Promise<void> | null = null;
@@ -905,11 +893,7 @@ export async function startServer(
     clearInterval(idleSweep);
     primary.deviceRecovery.stop();
     server.stop(true);
-    const context = sessions.current;
-    const error = new UploadManagerError("closed", "server is stopping", {
-      serial: context.serial,
-      generation: context.generation,
-    });
+    const error = uploadCloseError("server is stopping");
     stopTask = Promise.all([
       emulators.shutdown(),
       sessions.close("server stopping"),

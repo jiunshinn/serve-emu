@@ -1,8 +1,7 @@
 import { useRef, useState, type DragEvent } from "react";
 import type { AppActionResponse, ForegroundApp } from "../../shared/api-contracts";
 import { apiErrorMessage, apiRequest } from "../lib/api-client";
-import { useDeviceSessionSnapshot } from "../lib/device-session-store";
-import { usePoll } from "../lib/use-poll";
+import { useDevicePoll } from "../lib/use-poll";
 import { Field } from "./field";
 import { PanelHeading } from "./panel-heading";
 
@@ -19,10 +18,9 @@ export function AppManagementPanel() {
   const [dragOver, setDragOver] = useState(false);
   const [foreground, setForeground] = useState<ForegroundApp | null>(null);
   const [foregroundError, setForegroundError] = useState<string | null>(null);
-  const deviceSession = useDeviceSessionSnapshot();
 
-  const { refresh: refreshForeground } = usePoll({
-    poll: ({ signal }) =>
+  const { refresh: refreshForeground } = useDevicePoll({
+    task: ({ signal }) =>
       apiRequest("/api/foreground", { method: "GET", cache: "no-store", signal }),
     onResult: ({ app }) => {
       setForeground(app);
@@ -33,8 +31,6 @@ export function AppManagementPanel() {
       setForegroundError(apiErrorMessage(error));
     },
     intervalMs: null,
-    pollKey: deviceSession.revision,
-    enabled: !deviceSession.transitioning,
   });
 
   const run = async (label: string, request: () => Promise<AppActionResponse>) => {

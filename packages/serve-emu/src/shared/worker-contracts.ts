@@ -1,3 +1,5 @@
+import { isRecord } from "./validate";
+
 // Messages between the UI thread (use-stream.ts) and the stream worker
 // (stream-worker.ts). Both import these types; the worker validates every
 // command with parseWorkerCommand.
@@ -96,18 +98,17 @@ export function parseWorkerCommand<Canvas>(
   value: unknown,
   isCanvas: (value: unknown) => value is Canvas,
 ): WorkerCommand<Canvas> | null {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
-  const item = value as Record<string, unknown>;
-  const clientEpoch = item.clientEpoch;
+  if (!isRecord(value)) return null;
+  const clientEpoch = value.clientEpoch;
   if (!isValidClientEpoch(clientEpoch)) return null;
-  switch (item.type) {
+  switch (value.type) {
     case "init":
-      if (!isCanvas(item.canvas) || typeof item.url !== "string" || !item.url) return null;
-      return { type: "init", clientEpoch, canvas: item.canvas, url: item.url };
+      if (!isCanvas(value.canvas) || typeof value.url !== "string" || !value.url) return null;
+      return { type: "init", clientEpoch, canvas: value.canvas, url: value.url };
     case "connect":
       return { type: "connect", clientEpoch };
     case "send":
-      return typeof item.text === "string" ? { type: "send", clientEpoch, text: item.text } : null;
+      return typeof value.text === "string" ? { type: "send", clientEpoch, text: value.text } : null;
     case "stop":
       return { type: "stop", clientEpoch };
     default:
