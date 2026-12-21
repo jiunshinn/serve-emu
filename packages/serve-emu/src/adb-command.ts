@@ -12,7 +12,6 @@ import {
   ExecError,
   execBuffer,
   execText,
-  type ExecLane,
   type ExecOpts,
   type ExecResult,
 } from "./exec.ts";
@@ -21,7 +20,7 @@ import {
 // bounded executor, long-running ones as child processes, one classifier for
 // "the device is gone", and one way to stop a child process.
 
-export type RunAdbOptions = Pick<ExecOpts, "timeout" | "maxBuffer" | "signal" | "lane"> & {
+export type RunAdbOptions = ExecOpts & {
   execText?: typeof execText;
 };
 
@@ -49,51 +48,44 @@ export type AdbDeps = {
 };
 
 /** A short-lived adb command's bounds and its name in errors. */
-export type AdbCommand = {
+export type AdbCommand = Omit<ExecOpts, "signal"> & {
   /** Names the command in errors; must not contain user input. */
   operation: string;
   timeout: number;
-  maxBuffer?: number;
-  lane?: ExecLane;
 };
 
-/**
- * Runs a short-lived adb command and returns its stdout. A failure throws
- * {@link adbCommandFailure}, classified and named by `command.operation`.
- */
-export async function adbText(
+/** A checked command uses the same device arguments and bounds for either encoding. */
+async function checkedAdb<T extends string | Buffer>(
+  run: (cmd: string, args: string[], opts: ExecOpts) => Promise<ExecResult<T>>,
+  serial: string | null,
+  args: readonly string[],
+  command: AdbCommand,
+  signal?: AbortSignal,
+): Promise<T> {
+  const { timeout, maxBuffer, lane } = command;
+  const target = serial === null ? [...args] : ["-s", serial, ...args];
+  const result = await run("adb", target, { timeout, maxBuffer, lane, signal });
+  if (!adbSucceeded(result)) throw adbCommandFailure(command.operation, result);
+  return result.stdout;
+}
+
+export function adbText(
   serial: string | null,
   args: readonly string[],
   command: AdbCommand,
   deps: AdbDeps = {},
 ): Promise<string> {
-  const result = await runAdb(serial, args, {
-    timeout: command.timeout,
-    maxBuffer: command.maxBuffer,
-    lane: command.lane,
-    signal: deps.signal,
-    execText: deps.execText,
-  });
-  if (!adbSucceeded(result)) throw adbCommandFailure(command.operation, result);
-  return result.stdout;
+  return checkedAdb(deps.execText ?? execText, serial, args, command, deps.signal);
 }
 
 /** {@link adbText} for binary output, such as `exec-out screencap -p`. */
-export async function adbBuffer(
+export function adbBuffer(
   serial: string,
   args: readonly string[],
   command: AdbCommand,
   deps: AdbDeps = {},
 ): Promise<Buffer> {
-  const run = deps.execBuffer ?? execBuffer;
-  const result = await run("adb", ["-s", serial, ...args], {
-    timeout: command.timeout,
-    maxBuffer: command.maxBuffer,
-    lane: command.lane,
-    signal: deps.signal,
-  });
-  if (!adbSucceeded(result)) throw adbCommandFailure(command.operation, result);
-  return result.stdout;
+  return checkedAdb(deps.execBuffer ?? execBuffer, serial, args, command, deps.signal);
 }
 
 /**
@@ -105,6 +97,19 @@ export function throwIfAdbAborted(signal: AbortSignal | undefined, message: stri
   throw signal.reason instanceof Error
     ? signal.reason
     : new DOMException(message, "AbortError");
+}
+
+/** Startup races use the caller's error, or a step-specific fallback. */
+export function abortError(signal: AbortSignal, fallback: string): Error {
+  return signal.reason instanceof Error ? signal.reason : new Error(fallback);
+}
+
+export function watchAbort(signal: AbortSignal, fallback: string) {
+  const { promise, reject } = Promise.withResolvers<never>();
+  const onAbort = () => reject(abortError(signal, fallback));
+  if (signal.aborted) onAbort();
+  else signal.addEventListener("abort", onAbort, { once: true });
+  return { promise, dispose: () => signal.removeEventListener("abort", onAbort) };
 }
 
 export type AdbChild = ChildProcessByStdio<null, Readable, Readable>;

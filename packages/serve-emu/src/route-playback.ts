@@ -1,3 +1,5 @@
+import { isRecord, finiteNumber, optionalNumber } from "./shared/validation.ts";
+import { SYSTEM_CLOCK, type IntervalClock } from "./clock.ts";
 import { publicErrorMessage } from "./command-failure.ts";
 import type { GeoFix } from "./location.ts";
 import { MAX_ROUTE_WAYPOINTS } from "./shared/route-limits.ts";
@@ -21,13 +23,6 @@ export class RoutePlaybackConflictError extends Error {
   }
 }
 
-class RoutePlaybackDisposedError extends RoutePlaybackConflictError {
-  constructor(message: string) {
-    super(message);
-    this.name = "RoutePlaybackDisposedError";
-  }
-}
-
 /** A location update failed while starting playback; `cause` is the failure. */
 export class RoutePlaybackApplyError extends Error {
   constructor(message: string, options?: ErrorOptions) {
@@ -36,11 +31,7 @@ export class RoutePlaybackApplyError extends Error {
   }
 }
 
-export type RoutePlaybackClock = {
-  now: () => number;
-  setInterval: (callback: () => void, intervalMs: number) => unknown;
-  clearInterval: (handle: unknown) => void;
-};
+export type RoutePlaybackClock = IntervalClock;
 
 type RoutePlaybackOpts = {
   applyLocation: (fix: GeoFix, signal: AbortSignal) => void | Promise<void>;
@@ -59,25 +50,6 @@ const DEFAULT_SPEED_KPH = 30;
 const DEFAULT_INTERVAL_MS = 1000;
 const MIN_INTERVAL_MS = 250;
 const MAX_INTERVAL_MS = 60_000;
-
-const SYSTEM_CLOCK: RoutePlaybackClock = {
-  now: Date.now,
-  setInterval: (callback, intervalMs) => setInterval(callback, intervalMs),
-  clearInterval: (handle) =>
-    clearInterval(handle as ReturnType<typeof setInterval>),
-};
-
-function finiteNumber(value: unknown, name: string): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new Error(`${name} must be a finite number`);
-  }
-  return value;
-}
-
-function optionalNumber(value: unknown, name: string): number | undefined {
-  if (value === undefined || value === null) return undefined;
-  return finiteNumber(value, name);
-}
 
 function clamp(n: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, n));
@@ -132,10 +104,6 @@ function interpolate(a: RouteWaypoint, b: RouteWaypoint, t: number): GeoFix {
     ...(altitude === undefined ? {} : { altitude }),
     velocity: a.velocity ?? b.velocity,
   };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function parseWaypoint(value: unknown, index: number): RouteWaypoint {
@@ -347,11 +315,7 @@ export class RoutePlayback {
     return this.snapshot();
   }
 
-  #tick(runId: number): void {
-    void this.#tickNow(runId);
-  }
-
-  async #tickNow(runId: number): Promise<void> {
+  async #tick(runId: number): Promise<void> {
     if (
       !this.#isRunActive(runId) ||
       this.#status !== "running" ||
@@ -401,11 +365,6 @@ export class RoutePlayback {
       return true;
     } catch (err) {
       if (this.#isRunActive(runId) && this.#route === route) {
-        if (err instanceof RoutePlaybackDisposedError) {
-          this.close();
-          if (propagateError) throw err;
-          return false;
-        }
         const message = publicErrorMessage(err);
         this.#status = "error";
         this.#lastError = message;
@@ -450,7 +409,7 @@ export class RoutePlayback {
     if (!this.#isRunActive(runId) || this.#status !== "running") return;
     this.#clearTimer();
     const handle = this.#clock.setInterval(
-      () => this.#tick(runId),
+      () => void this.#tick(runId),
       this.#intervalMs,
     );
     if (!this.#isRunActive(runId) || this.#status !== "running") {

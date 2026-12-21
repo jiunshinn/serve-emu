@@ -2,6 +2,7 @@ import type { DeviceSessionManager } from "../device-session-context.ts";
 import { resetVideoPacket } from "../input.ts";
 import { ScrcpyStreamError } from "../scrcpy.ts";
 import {
+  DEFAULT_SESSION_RESET_COOLDOWN_MS,
   SessionRecoveryWatchdog,
   type RecoveryWatchdogClock,
 } from "../session-recovery-watchdog.ts";
@@ -25,12 +26,10 @@ import { sendJson } from "./ws.ts";
 
 const DROP_FRAME_BUFFERED_BYTES = 512 * 1024;
 const CLOSE_CLIENT_BUFFERED_BYTES = 16 * 1024 * 1024;
-const VIDEO_RESET_COOLDOWN_MS = 500;
-const FIRST_FRAME_RESET_MS = 5000;
-export const SOURCE_STALL_RESET_MS = 2500;
-const AWAITING_KEYFRAME_RESET_MS = 2500;
-export const RESET_SETTLE_MS = 2500;
-const MAX_RESET_SETTLE_MS = 30_000;
+export {
+  DEFAULT_SOURCE_STALL_RESET_MS as SOURCE_STALL_RESET_MS,
+  DEFAULT_RESET_SETTLE_MS as RESET_SETTLE_MS,
+} from "../session-recovery-watchdog.ts";
 
 function withFrameMeta(
   frameData: Buffer,
@@ -104,7 +103,7 @@ export function createVideoPipeline(deps: {
     const recovery = recoveries.get(context);
     const blocked = recovery
       ? !recovery.canRequestReset(now)
-      : now - context.lastVideoResetMs < VIDEO_RESET_COOLDOWN_MS;
+      : now - context.lastVideoResetMs < DEFAULT_SESSION_RESET_COOLDOWN_MS;
     if (blocked) {
       return { completion: Promise.resolve({ status: "coalesced" as const }) };
     }
@@ -125,13 +124,6 @@ export function createVideoPipeline(deps: {
       clock,
       clients: () => context.clients,
       startedMs: clock.now(),
-      intervalMs: 1_000,
-      sessionResetCooldownMs: VIDEO_RESET_COOLDOWN_MS,
-      firstFrameResetMs: FIRST_FRAME_RESET_MS,
-      sourceStallResetMs: SOURCE_STALL_RESET_MS,
-      awaitingKeyFrameResetMs: AWAITING_KEYFRAME_RESET_MS,
-      resetSettleMs: RESET_SETTLE_MS,
-      maxResetSettleMs: MAX_RESET_SETTLE_MS,
       requestReset: (reason, now) => {
         if (!sessions.isCurrent(context) || context.status !== "streaming") {
           return false;
@@ -160,7 +152,7 @@ export function createVideoPipeline(deps: {
 
   const sendFrame = (
     client: Client,
-    data: () => Buffer,
+    data: (meta: boolean) => Buffer,
     isKeyFrame: boolean,
   ) => {
     const decision = frameDeliveryDecision({
@@ -188,7 +180,7 @@ export function createVideoPipeline(deps: {
     }
     let sent: number;
     try {
-      sent = client.ws.send(data());
+      sent = client.ws.send(data(client.frameMeta));
     } catch {
       client.context.clients.delete(client);
       try {
@@ -196,13 +188,14 @@ export function createVideoPipeline(deps: {
       } catch {}
       return;
     }
-    if (sendResultDecision(sent) === "backpressure") {
+    const result = sendResultDecision(sent);
+    if (result === "backpressure") {
       client.backpressureEvents++;
       client.context.totalBackpressureEvents++;
       dropUntilKeyFrame(client);
       return;
     }
-    if (sendResultDecision(sent) === "closed") {
+    if (result === "closed") {
       client.context.clients.delete(client);
       return;
     }
@@ -247,19 +240,14 @@ export function createVideoPipeline(deps: {
           context.frameCount++;
           recoveries.get(context)?.recordFrame(f.isKey);
           context.frameStats.record(f.data.length, f.isKey);
+          if (!context.clients.size) continue;
           const config = f.isKey ? context.cachedConfig : null;
           let rawOut: Buffer | null = null;
           let framedOut: Buffer | null = null;
-          for (const c of context.clients) {
-            sendFrame(
-              c,
-              () =>
-                c.frameMeta
-                  ? (framedOut ??= withFrameMeta(f.data, f, config))
-                  : (rawOut ??= withConfig(f.data, config)),
-              f.isKey,
-            );
-          }
+          const data = (meta: boolean) => meta
+            ? (framedOut ??= withFrameMeta(f.data, f, config))
+            : (rawOut ??= withConfig(f.data, config));
+          for (const c of context.clients) sendFrame(c, data, f.isKey);
         }
       } catch (err) {
         if (

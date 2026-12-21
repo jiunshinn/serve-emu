@@ -42,23 +42,21 @@ export function createEmulatorRegistry(deps: {
       bootingEmulators.delete(booting);
     }
     if (!launch.ownsProcess) return launch;
+    // The port can belong to another AVD by the time this process exits.
+    const forget = () => {
+      if (launchedEmulators.get(launch.serial) === owned) {
+        launchedEmulators.delete(launch.serial);
+      }
+    };
     const owned: EmulatorLaunch = {
       ...launch,
       stop: async () => {
-        if (launchedEmulators.get(launch.serial) === owned) {
-          launchedEmulators.delete(launch.serial);
-        }
+        forget();
         await launch.stop();
       },
     };
     launchedEmulators.set(launch.serial, owned);
-    // Once it exits on its own, its port may go to another AVD, which
-    // /api/avds/stop and stop() must not treat as this launch.
-    launch.proc?.once("exit", () => {
-      if (launchedEmulators.get(launch.serial) === owned) {
-        launchedEmulators.delete(launch.serial);
-      }
-    });
+    launch.proc?.once("exit", forget);
     return owned;
   };
 

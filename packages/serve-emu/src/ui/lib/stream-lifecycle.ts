@@ -183,27 +183,11 @@ export function gateStreamEventGeneration(
     return { gate, disposition };
   }
 
-  if (gate.awaitingConnectBoundary) {
-    if (
-      disposition !== "new-generation" ||
-      boundaryReason !== "connect"
-    ) {
-      return { gate, disposition: "awaiting-boundary" };
-    }
-    return {
-      gate: {
-        currentGeneration: incomingGeneration,
-        awaitingConnectBoundary: false,
-      },
-      disposition,
-    };
+  if (gate.awaitingConnectBoundary && (disposition !== "new-generation" || boundaryReason !== "connect")) {
+    return { gate, disposition: "awaiting-boundary" };
   }
-
   if (disposition === "new-generation") {
-    return {
-      gate: { ...gate, currentGeneration: incomingGeneration },
-      disposition,
-    };
+    gate = { currentGeneration: incomingGeneration, awaitingConnectBoundary: false };
   }
   return { gate, disposition };
 }
@@ -276,21 +260,9 @@ export function deriveStreamDisplayStatus(
   thresholds: StreamStatusThresholds = {},
 ): StreamDisplayStatus {
   const currentTime = finiteTimestamp(now, "status timestamp");
-  const waitingMs = nonNegativeThreshold(
-    thresholds.waitingMs,
-    DEFAULT_STREAM_WAITING_MS,
-    "waitingMs",
-  );
-  const stallMs = nonNegativeThreshold(
-    thresholds.stallMs,
-    DEFAULT_STREAM_STALL_MS,
-    "stallMs",
-  );
-  const packetFreshMs = nonNegativeThreshold(
-    thresholds.packetFreshMs,
-    DEFAULT_PACKET_FRESH_MS,
-    "packetFreshMs",
-  );
+  const waitingMs = nonNegativeThreshold(thresholds.waitingMs, DEFAULT_STREAM_WAITING_MS, "waitingMs");
+  const stallMs = nonNegativeThreshold(thresholds.stallMs, DEFAULT_STREAM_STALL_MS, "stallMs");
+  const packetFreshMs = nonNegativeThreshold(thresholds.packetFreshMs, DEFAULT_PACKET_FRESH_MS, "packetFreshMs");
 
   const packetIsFresh =
     state.lastPacketAt !== null && elapsed(currentTime, state.lastPacketAt) <= packetFreshMs;
@@ -355,7 +327,6 @@ export class StreamSessionResources<
   Frame extends ClosableStreamFrame,
   Timing,
 > {
-  readonly #frameCapacity: number;
   readonly #timingCapacity: number;
   readonly #frames: (Frame | null)[];
   readonly #timings = new Map<number, Timing>();
@@ -364,9 +335,9 @@ export class StreamSessionResources<
   #skippedFrames = 0;
 
   constructor(options: StreamSessionResourceOptions = {}) {
-    this.#frameCapacity = positiveCapacity(options.frameCapacity, 3, "frameCapacity");
+    const capacity = positiveCapacity(options.frameCapacity, 3, "frameCapacity");
     this.#timingCapacity = positiveCapacity(options.timingCapacity, 256, "timingCapacity");
-    this.#frames = new Array<Frame | null>(this.#frameCapacity).fill(null);
+    this.#frames = new Array<Frame | null>(capacity).fill(null);
   }
 
   get queuedFrameCount(): number {
@@ -379,11 +350,9 @@ export class StreamSessionResources<
 
   rememberTiming(timestamp: number, timing: Timing): void {
     finiteTimestamp(timestamp, "frame timestamp");
-    if (this.#timings.has(timestamp)) this.#timings.delete(timestamp);
-    while (this.#timings.size >= this.#timingCapacity) {
-      const oldest = this.#timings.keys().next();
-      if (oldest.done) break;
-      this.#timings.delete(oldest.value);
+    // Reinserting a timestamp makes it the newest entry.
+    if (!this.#timings.delete(timestamp) && this.#timings.size === this.#timingCapacity) {
+      this.#timings.delete(this.#timings.keys().next().value!);
     }
     this.#timings.set(timestamp, timing);
   }
@@ -411,79 +380,48 @@ export class StreamSessionResources<
 
   /** The frame that has waited longest, still owned by the queue. */
   peekOldestFrame(): Frame | null {
-    if (this.#frameCount === 0) return null;
-    return this.#frames[this.#oldestIndex()] ?? null;
+    return this.#frames[this.#frameHead];
   }
 
   /** Transfers ownership of the oldest frame and keeps the newer ones. */
   takeOldestFrame(): Frame | null {
-    if (this.#frameCount === 0) return null;
-    const oldest = this.#oldestIndex();
-    const frame = this.#frames[oldest] ?? null;
-    this.#frames[oldest] = null;
-    this.#frameCount -= 1;
+    const frame = this.peekOldestFrame();
+    if (!frame) return null;
+    this.#frames[this.#frameHead] = null;
+    this.#frameHead = (this.#frameHead + 1) % this.#frames.length;
+    this.#frameCount--;
     return frame;
   }
 
-  #oldestIndex(): number {
-    return (this.#frameHead - this.#frameCount + this.#frameCapacity) % this.#frameCapacity;
+  #skipOldest(): void {
+    const frame = this.takeOldestFrame()!;
+    this.#timings.delete(frame.timestamp);
+    this.#safeClose(frame);
+    this.#skippedFrames++;
   }
 
   /** Returns 1 when an overflow frame was closed, otherwise 0. */
   pushFrame(frame: Frame): number {
     finiteTimestamp(frame.timestamp, "frame timestamp");
-    let closedFrames = 0;
-    if (this.#frameCount >= this.#frameCapacity) {
-      const oldest = this.#oldestIndex();
-      const stale = this.#frames[oldest];
-      if (stale) {
-        this.#timings.delete(stale.timestamp);
-        this.#safeClose(stale);
-        closedFrames = 1;
-        this.#skippedFrames += 1;
-      }
-      this.#frames[oldest] = null;
-      this.#frameCount -= 1;
-    }
-    this.#frames[this.#frameHead] = frame;
-    this.#frameHead = (this.#frameHead + 1) % this.#frameCapacity;
-    this.#frameCount += 1;
-    return closedFrames;
+    const full = this.#frameCount === this.#frames.length;
+    if (full) this.#skipOldest();
+    const tail = (this.#frameHead + this.#frameCount) % this.#frames.length;
+    this.#frames[tail] = frame;
+    this.#frameCount++;
+    return full ? 1 : 0;
   }
 
   /** Closes all superseded frames and transfers ownership of the newest one. */
   takeLatestFrame(): Frame | null {
-    if (this.#frameCount === 0) return null;
-    const newest = (this.#frameHead - 1 + this.#frameCapacity) % this.#frameCapacity;
-    const latest = this.#frames[newest];
-    for (let index = 0; index < this.#frames.length; index += 1) {
-      const frame = this.#frames[index];
-      if (frame && index !== newest) {
-        this.#timings.delete(frame.timestamp);
-        this.#safeClose(frame);
-        this.#skippedFrames += 1;
-      }
-      this.#frames[index] = null;
-    }
-    this.#frameHead = 0;
-    this.#frameCount = 0;
-    return latest;
+    while (this.#frameCount > 1) this.#skipOldest();
+    return this.takeOldestFrame();
   }
 
   reset(): StreamResourceReset {
-    let closedFrames = 0;
-    for (let index = 0; index < this.#frames.length; index += 1) {
-      const frame = this.#frames[index];
-      if (frame) {
-        this.#safeClose(frame);
-        closedFrames += 1;
-      }
-      this.#frames[index] = null;
-    }
+    const closedFrames = this.#frameCount;
+    while (this.#frameCount) this.#safeClose(this.takeOldestFrame()!);
     const clearedTimings = this.#timings.size;
     this.#timings.clear();
-    this.#frameHead = 0;
-    this.#frameCount = 0;
     // Skips not yet reported belong to the ended generation too.
     this.#skippedFrames = 0;
     return { closedFrames, clearedTimings };

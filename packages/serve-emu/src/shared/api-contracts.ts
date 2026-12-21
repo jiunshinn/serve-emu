@@ -1,4 +1,5 @@
-import type { AvdCatalog, AvdProfile, AvdSystemImage } from "./avd-contracts";
+import { isRecord, record } from "./validation";
+import type { AvdCatalog, AvdProfile, AvdSystemImage, CreateAvdOptions } from "./avd-contracts";
 import { FOLD_POSTURES, type FoldPosture, type FoldableState } from "./foldable-contracts";
 import { parseGesture, type Gesture } from "./control-contracts";
 
@@ -36,40 +37,17 @@ export type ApiFailure = {
 export type ApiSuccess<T extends object = Record<never, never>> = { ok: true } & T;
 export type ApiResult<T extends object = Record<never, never>> = ApiSuccess<T> | ApiFailure;
 
-export type SessionStatus = "streaming" | "stopped" | "error";
-export type DeviceSize = { width: number; height: number };
+// Infer response fields directly from the validators. Keep request-only fields
+// and optional output fields that are assigned after validation explicit.
+export type ApiInfoResponse = ReturnType<typeof parseApiInfoResponse>;
+export type SessionStatus = ApiInfoResponse["status"];
+export type DeviceSize = ReturnType<typeof parseDeviceSize>;
 export type Device = { serial: string; state: string };
-
+export type DeviceGridResponse = ReturnType<typeof parseDeviceGridResponse>;
+export type GridDevice = DeviceGridResponse["devices"][number];
 export type GridDeviceKind = "physical" | "emulator" | "avd";
-export type GridDevice = {
-  id: string;
-  kind: GridDeviceKind;
-  serial: string | null;
-  avd: string | null;
-  name: string;
-  state: string;
-  current: boolean;
-  canSelect: boolean;
-  canStart: boolean;
-  canStop: boolean;
-};
-
-export type DeviceGridResponse = ApiSuccess<{
-  currentSerial: string;
-  sessionStatus: SessionStatus;
-  devices: GridDevice[];
-}>;
-
-export type DeviceListResponse = ApiSuccess<{
-  currentSerial: string;
-  devices: Array<Device & { current: boolean }>;
-}>;
-
-export type DeviceSelectionResponse = ApiSuccess<{
-  serial: string;
-  generation: number;
-  device: string;
-}>;
+export type DeviceListResponse = ReturnType<typeof parseDeviceListResponse>;
+export type DeviceSelectionResponse = ReturnType<typeof parseDeviceSelectionResponse>;
 
 export type AvdStartResponse = ApiSuccess<{
   serial: string;
@@ -81,58 +59,25 @@ export type AvdStartResponse = ApiSuccess<{
 
 export type AvdStopResponse = ApiSuccess<{ serial: string }>;
 
-export type OrientationMode = "auto" | "portrait" | "landscape";
-export type OrientationStatus = {
-  mode: "free" | "lock" | "unknown";
-  rotation: number | null;
-  orientation: OrientationMode | "unknown";
-  raw: string;
-};
+export type OrientationStatus = ReturnType<typeof parseOrientationStatus>;
+export type OrientationMode = Exclude<OrientationStatus["orientation"], "unknown">;
 export type OrientationResponse = ApiSuccess<{ orientation: OrientationStatus }>;
-
-export type NightMode = "auto" | "dark" | "light";
-export type NightModeStatus = { mode: NightMode | "unknown"; raw: string };
-export type NightModeResponse = ApiSuccess<{ nightMode: NightModeStatus }>;
-
+export type NightModeResponse = ReturnType<typeof parseNightModeResponse>;
+export type NightModeStatus = NightModeResponse["nightMode"];
+export type NightMode = Exclude<NightModeStatus["mode"], "unknown">;
 export type FoldableResponse = ApiSuccess<{ foldable: FoldableState }>;
 export type AvdCatalogResponse = ApiSuccess<AvdCatalog>;
 export type AvdCreateResponse = ApiSuccess<{ avd: string }>;
-
-export type FontScaleStatus = { scale: number; raw: string };
-export type FontScaleResponse = ApiSuccess<{ fontScale: FontScaleStatus }>;
-
-export type NetworkRadioStatus = "enabled" | "disabled" | "unknown";
-export type NetworkStatus = {
-  enabled: boolean | null;
-  wifi: NetworkRadioStatus;
-  mobileData: NetworkRadioStatus;
-  raw: { wifi: string; mobileData: string };
-};
-export type NetworkResponse = ApiSuccess<{ network: NetworkStatus }>;
-
-export type ForegroundApp = {
-  packageName: string | null;
-  activity: string | null;
-  pid: number | null;
-  label: string | null;
-  versionName: string | null;
-  versionCode: string | null;
-  debuggable: boolean | null;
-};
+export type FontScaleResponse = ReturnType<typeof parseFontScaleResponse>;
+export type FontScaleStatus = FontScaleResponse["fontScale"];
+export type NetworkResponse = ReturnType<typeof parseNetworkResponse>;
+export type NetworkStatus = NetworkResponse["network"];
+export type NetworkRadioStatus = NetworkStatus["wifi"];
+export type ForegroundApp = ReturnType<typeof parseForegroundApp>;
 export type ForegroundResponse = ApiSuccess<{ app: ForegroundApp }>;
 
-export type AccessibilityBounds = { left: number; top: number; right: number; bottom: number };
-export type AccessibilityNode = {
-  id: string;
-  text: string;
-  contentDescription: string;
-  resourceId: string;
-  className: string;
-  packageName: string;
-  clickable: boolean;
-  enabled: boolean;
-  bounds: AccessibilityBounds;
-};
+export type AccessibilityNode = ReturnType<typeof parseAccessibilityNode>;
+export type AccessibilityBounds = AccessibilityNode["bounds"];
 export type AccessibilitySelector = {
   id?: string;
   text?: string;
@@ -147,14 +92,8 @@ export type AccessibilitySelector = {
   enabled?: boolean;
   index?: number;
 };
-export type AccessibilitySnapshot = ApiSuccess<{
-  capturedAt: string;
-  nodes: AccessibilityNode[];
-}>;
-export type AccessibilityTapResponse = ApiSuccess<{
-  node: AccessibilityNode;
-  capturedAt: string;
-}>;
+export type AccessibilitySnapshot = ReturnType<typeof parseAccessibilitySnapshot>;
+export type AccessibilityTapResponse = ReturnType<typeof parseAccessibilityTapResponse>;
 
 export type GeoFix = {
   latitude: number;
@@ -164,11 +103,7 @@ export type GeoFix = {
   velocity?: number;
 };
 export type AppliedGeoFix = GeoFix & { appliedAt: string };
-export type LocationResponse = {
-  serial: string;
-  emulator: boolean;
-  location: AppliedGeoFix | null;
-};
+export type LocationResponse = ReturnType<typeof parseLocationResponse>;
 export type LocationUpdateResponse = ApiSuccess<{ location: AppliedGeoFix }>;
 
 export type RouteWaypoint = GeoFix;
@@ -179,118 +114,30 @@ export type RoutePlaybackRequest = {
   intervalMs?: number;
   loop?: boolean;
 };
-export type RoutePlaybackStatus =
-  | "idle"
-  | "running"
-  | "paused"
-  | "completed"
-  | "error"
-  | "closed";
-export type RoutePlaybackSnapshot = {
-  status: RoutePlaybackStatus;
-  waypointCount: number;
-  totalMeters: number;
-  progressMeters: number;
-  speedKph: number;
-  multiplier: number;
-  intervalMs: number;
-  loop: boolean;
-  startedAt: string | null;
-  updatedAt: string | null;
-  pausedAt: string | null;
-  completedAt: string | null;
-  lastError: string | null;
-  currentLocation: AppliedGeoFix | null;
-};
+export type RoutePlaybackSnapshot = ReturnType<typeof parseRoutePlaybackSnapshot>;
+export type RoutePlaybackStatus = RoutePlaybackSnapshot["status"];
 export type RouteMutationResponse = ApiSuccess<{ route: RoutePlaybackSnapshot }>;
 
-export type GestureSessionEvent = {
-  id: number;
-  at: string;
-  delayMs: number;
-  source: string;
-  kind: "gesture";
-  gesture: Gesture;
-};
-export type LocationSessionEvent = {
-  id: number;
-  at: string;
-  delayMs: number;
-  source: string;
-  kind: "location";
-  location: GeoFix;
-};
-export type PostureSessionEvent = {
-  id: number;
-  at: string;
-  delayMs: number;
-  source: string;
-  kind: "posture";
-  posture: FoldPosture;
-};
-export type SessionEvent =
-  | GestureSessionEvent
-  | LocationSessionEvent
-  | PostureSessionEvent;
-export type SessionReplayStatus =
-  | "idle"
-  | "running"
-  | "completed"
-  | "cancelled"
-  | "error";
+type SessionEventBase = { id: number; at: string; delayMs: number; source: string };
+export type GestureSessionEvent = SessionEventBase & { kind: "gesture"; gesture: Gesture };
+export type LocationSessionEvent = SessionEventBase & { kind: "location"; location: GeoFix };
+export type PostureSessionEvent = SessionEventBase & { kind: "posture"; posture: FoldPosture };
+export type SessionEvent = GestureSessionEvent | LocationSessionEvent | PostureSessionEvent;
 /** Full recorder state, returned when replay starts or stops. */
-export type SessionSnapshot = {
-  events: SessionEvent[];
-  recording: boolean;
-  replaying: boolean;
-  replayStatus: SessionReplayStatus;
-  replayStartedAt: string | null;
-  replayCompletedAt: string | null;
-  replayCancelledAt: string | null;
-  lastError: string | null;
-};
+export type SessionSnapshot = ReturnType<typeof parseSessionSnapshot>;
+export type SessionReplayStatus = "idle" | "running" | "completed" | "cancelled" | "error";
 /** Bounded recorder state without events, used by /health and clear. */
-export type SessionSummary = {
-  eventCount: number;
-  retainedBytes: number;
-  limits: { maxEvents: number; maxBytes: number };
-  droppedEvents: number;
-  oldestEventId: number | null;
-  newestEventId: number | null;
-  oldestEventAt: string | null;
-  newestEventAt: string | null;
-  recording: boolean;
-  replaying: boolean;
-  replayStartedAt: string | null;
-  replayCompletedAt: string | null;
-  lastError: string | null;
-};
-/** `GET /api/session`: newest-first pages of retained events. */
-export type SessionPage = {
-  session: SessionSummary;
-  events: SessionEvent[];
-  nextBefore: number | null;
-  hasMore: boolean;
-};
-/** `GET /api/session/export`: every retained event, oldest first. */
-export type SessionExport = {
-  session: SessionSummary;
-  events: SessionEvent[];
-};
+export type SessionSummary = ReturnType<typeof parseSessionSummary>;
+/** Pages start with the latest batch. Each batch lists events in chronological order. */
+export type SessionPage = ReturnType<typeof parseSessionPage>;
+/** Every retained event, oldest first. */
+export type SessionExport = ReturnType<typeof parseSessionExport>;
 export type SessionMutationResponse = ApiSuccess<{ session: SessionSnapshot }>;
 export type SessionClearResponse = ApiSuccess<{ session: SessionSummary }>;
 
 export type AppActionResponse = ApiSuccess<{ output: string }>;
-export type FileImportResponse = ApiSuccess<{
-  output: string;
-  path: string;
-  kind: "image" | "video" | "file";
-}>;
-
-export type ScreenshotBase64Response = ApiSuccess<{
-  mimeType: "image/png";
-  data: string;
-}>;
+export type FileImportResponse = ReturnType<typeof parseFileImportResponse>;
+export type ScreenshotBase64Response = ReturnType<typeof parseScreenshotBase64Response>;
 
 export type LogcatLine = { line: string; at: string };
 export type LogcatEventMap = {
@@ -334,172 +181,78 @@ export type DeviceContention = {
   checkedAt: string;
 };
 
-export type HealthResponse = {
-  ok: boolean;
-  status: SessionStatus;
-  serial: string;
-  device: string;
-  codec: string;
-  size: DeviceSize;
-  clients: number;
-  frames: number;
-  sourceFps: number;
-  frameStats: FrameStatsSummary | null;
-  configPackets: number;
-  droppedFrames: number;
-  backpressureEvents: number;
-  videoResetRequests: number;
-  lastVideoResetAt: string | null;
-  lastVideoResetReason: string | null;
-  /** Accepted video resets by reason, since the session started. */
-  videoResetsByReason: Record<string, number>;
-  videoResetsLastMinute: number;
-  /** Other scrcpy sessions on the device; null until the first probe answers. */
-  contention: DeviceContention | null;
-  location: AppliedGeoFix | null;
-  route: RoutePlaybackSnapshot;
-  session: SessionSummary;
-  clientsDetail: HealthClient[];
-  startedAt: string;
-  stoppedAt: string | null;
-  lastFrameAt: string | null;
-  lastError: string | null;
-  lastErrorCode: string | null;
-  lastErrorMeta: Record<string, string | number> | null;
-  /** Changes whenever the active scrcpy device session changes. */
-  generation: number;
-};
-
-export type ApiInfoResponse = {
-  serial: string;
-  device: string;
-  codec: string;
-  size: DeviceSize;
-  status: SessionStatus;
-  clients: number;
-};
+export type HealthResponse = ReturnType<typeof parseHealthResponse>;
 
 export type EmptyResponse = ApiSuccess;
 export type BinaryPngResponse = Uint8Array;
 
-export type TapRequest = { x: number; y: number; record?: boolean };
-export type SwipeRequest = {
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
-  durationMs?: number;
-  record?: boolean;
-};
-export type TextRequest = { text: string; record?: boolean };
+type GestureRequest<T extends Gesture["type"]> =
+  Omit<Extract<Gesture, { type: T }>, "type"> & { record?: boolean };
+
+export type TapRequest = GestureRequest<"tap">;
+export type SwipeRequest = GestureRequest<"swipe">;
+export type TextRequest = GestureRequest<"text">;
 export type LocationRequest = GeoFix & { record?: boolean };
 export type KeyRequest =
   | { key: "back" | "home" | "recents" | "power"; record?: boolean }
-  | { keycode: number; action?: "down" | "up"; metaState?: number; record?: boolean };
+  | GestureRequest<"key">;
 
 export type EndpointContract<Request, Response> = {
   request: Request;
   response: Response;
 };
 
+type Get<Response> = { GET: EndpointContract<undefined, Response> };
+type Post<Request, Response> = { POST: EndpointContract<Request, Response> };
+type GetPost<Request, Response> = Get<Response> & Post<Request, Response>;
+
 /**
  * Compile-time source of truth for JSON API request and response bodies.
  * Errors are added by ApiResponse so endpoint success shapes stay readable.
  */
 export type ApiContractMap = {
-  "/api": { GET: EndpointContract<undefined, ApiInfoResponse> };
-  "/api/devices": { GET: EndpointContract<undefined, DeviceListResponse> };
-  "/api/device-grid": { GET: EndpointContract<undefined, DeviceGridResponse> };
-  "/api/devices/select": {
-    POST: EndpointContract<{ serial: string }, DeviceSelectionResponse>;
-  };
-  "/api/avds/start": {
-    POST: EndpointContract<{ avd: string; select?: boolean }, AvdStartResponse>;
-  };
-  "/api/avds/stop": {
-    POST: EndpointContract<{ serial?: string; avd?: string }, AvdStopResponse>;
-  };
-  "/api/avds/catalog": { GET: EndpointContract<undefined, AvdCatalogResponse> };
-  "/api/avds/create": {
-    POST: EndpointContract<
-      { name: string; profile: string; image: string },
-      AvdCreateResponse
-    >;
-  };
-  "/api/foldable": {
-    GET: EndpointContract<undefined, FoldableResponse>;
-    POST: EndpointContract<{ posture: FoldPosture; record?: boolean }, FoldableResponse>;
-  };
-  "/api/orientation": {
-    GET: EndpointContract<undefined, OrientationResponse>;
-    POST: EndpointContract<{ orientation: OrientationMode }, OrientationResponse>;
-  };
-  "/api/night-mode": {
-    GET: EndpointContract<undefined, NightModeResponse>;
-    POST: EndpointContract<{ mode: NightMode }, NightModeResponse>;
-  };
-  "/api/font-scale": {
-    GET: EndpointContract<undefined, FontScaleResponse>;
-    POST: EndpointContract<{ scale: number }, FontScaleResponse>;
-  };
-  "/api/network": {
-    GET: EndpointContract<undefined, NetworkResponse>;
-    POST: EndpointContract<{ enabled: boolean }, NetworkResponse>;
-  };
-  "/api/logcat": { GET: EndpointContract<undefined, never> };
-  "/api/screenshot": {
-    GET: EndpointContract<undefined, ScreenshotBase64Response | BinaryPngResponse>;
-    POST: EndpointContract<undefined, ScreenshotBase64Response | BinaryPngResponse>;
-  };
-  "/api/foreground": { GET: EndpointContract<undefined, ForegroundResponse> };
-  "/api/accessibility": { GET: EndpointContract<undefined, AccessibilitySnapshot> };
-  "/api/accessibility/tap": {
-    POST: EndpointContract<
-      { selector: AccessibilitySelector; record?: boolean },
-      AccessibilityTapResponse
-    >;
-  };
-  "/api/tap": { POST: EndpointContract<TapRequest, EmptyResponse> };
-  "/api/swipe": { POST: EndpointContract<SwipeRequest, EmptyResponse> };
-  "/api/text": { POST: EndpointContract<TextRequest, EmptyResponse> };
-  "/api/key": { POST: EndpointContract<KeyRequest, EmptyResponse> };
-  "/api/session": {
-    GET: EndpointContract<undefined, SessionPage>;
+  "/api": Get<ApiInfoResponse>;
+  "/api/devices": Get<DeviceListResponse>;
+  "/api/device-grid": Get<DeviceGridResponse>;
+  "/api/devices/select": Post<{ serial: string }, DeviceSelectionResponse>;
+  "/api/avds/start": Post<{ avd: string; select?: boolean }, AvdStartResponse>;
+  "/api/avds/stop": Post<{ serial?: string; avd?: string }, AvdStopResponse>;
+  "/api/avds/catalog": Get<AvdCatalogResponse>;
+  "/api/avds/create": Post<CreateAvdOptions, AvdCreateResponse>;
+  "/api/foldable": GetPost<{ posture: FoldPosture; record?: boolean }, FoldableResponse>;
+  "/api/orientation": GetPost<{ orientation: OrientationMode }, OrientationResponse>;
+  "/api/night-mode": GetPost<{ mode: NightMode }, NightModeResponse>;
+  "/api/font-scale": GetPost<{ scale: number }, FontScaleResponse>;
+  "/api/network": GetPost<{ enabled: boolean }, NetworkResponse>;
+  "/api/logcat": Get<never>;
+  "/api/screenshot": GetPost<undefined, ScreenshotBase64Response | BinaryPngResponse>;
+  "/api/foreground": Get<ForegroundResponse>;
+  "/api/accessibility": Get<AccessibilitySnapshot>;
+  "/api/accessibility/tap": Post<
+    { selector: AccessibilitySelector; record?: boolean },
+    AccessibilityTapResponse
+  >;
+  "/api/tap": Post<TapRequest, EmptyResponse>;
+  "/api/swipe": Post<SwipeRequest, EmptyResponse>;
+  "/api/text": Post<TextRequest, EmptyResponse>;
+  "/api/key": Post<KeyRequest, EmptyResponse>;
+  "/api/session": Get<SessionPage> & {
     DELETE: EndpointContract<undefined, SessionClearResponse>;
   };
-  "/api/session/export": { GET: EndpointContract<undefined, SessionExport> };
-  "/api/session/replay": {
-    POST: EndpointContract<{ multiplier?: number }, SessionMutationResponse>;
-  };
-  "/api/session/replay/stop": {
-    POST: EndpointContract<undefined, SessionMutationResponse>;
-  };
-  "/api/apps/install": { POST: EndpointContract<FormData, AppActionResponse> };
-  "/api/files/import": { POST: EndpointContract<FormData, FileImportResponse> };
-  "/api/apps/launch": {
-    POST: EndpointContract<{ packageName: string; activity?: string }, AppActionResponse>;
-  };
-  "/api/apps/clear": {
-    POST: EndpointContract<{ packageName: string }, AppActionResponse>;
-  };
-  "/api/apps/force-stop": {
-    POST: EndpointContract<{ packageName: string }, AppActionResponse>;
-  };
-  "/api/apps/grant": {
-    POST: EndpointContract<{ packageName: string; permission: string }, AppActionResponse>;
-  };
-  "/api/location": {
-    GET: EndpointContract<undefined, LocationResponse>;
-    POST: EndpointContract<LocationRequest, LocationUpdateResponse>;
-  };
-  "/api/route": {
-    GET: EndpointContract<undefined, RoutePlaybackSnapshot>;
-    POST: EndpointContract<RoutePlaybackRequest, RouteMutationResponse>;
+  "/api/session/export": Get<SessionExport>;
+  "/api/session/replay": Post<{ multiplier?: number }, SessionMutationResponse>;
+  "/api/session/replay/stop": Post<undefined, SessionMutationResponse>;
+  "/api/apps/install": Post<FormData, AppActionResponse>;
+  "/api/files/import": Post<FormData, FileImportResponse>;
+  "/api/apps/launch": Post<{ packageName: string; activity?: string }, AppActionResponse>;
+  "/api/apps/clear": Post<{ packageName: string }, AppActionResponse>;
+  "/api/apps/force-stop": Post<{ packageName: string }, AppActionResponse>;
+  "/api/apps/grant": Post<{ packageName: string; permission: string }, AppActionResponse>;
+  "/api/location": Get<LocationResponse> & Post<LocationRequest, LocationUpdateResponse>;
+  "/api/route": Get<RoutePlaybackSnapshot> & Post<RoutePlaybackRequest, RouteMutationResponse> & {
     DELETE: EndpointContract<undefined, RouteMutationResponse>;
   };
-  "/api/route/control": {
-    POST: EndpointContract<{ action: "pause" | "resume" | "stop" }, RouteMutationResponse>;
-  };
+  "/api/route/control": Post<{ action: "pause" | "resume" | "stop" }, RouteMutationResponse>;
 };
 
 export type ApiPath = keyof ApiContractMap;
@@ -523,16 +276,14 @@ export type ApiSuccessResponse<
   Method extends ApiMethod<Path>,
 > = Exclude<ApiResponse<Path, Method>, ApiFailure>;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function fail(message: string): never {
   throw new TypeError(message);
 }
 
-function record(value: unknown, name: string): Record<string, unknown> {
-  return isRecord(value) ? value : fail(`${name} must be an object`);
+function successRecord(value: unknown, name: string): Record<string, unknown> {
+  const root = record(value, name);
+  if (root.ok !== true) fail(`${name}.ok must be true`);
+  return root;
 }
 
 function string(value: unknown, name: string): string {
@@ -601,7 +352,7 @@ export function parseApiResult<T extends object>(
     : parseSuccess(value);
 }
 
-function parseDeviceSize(value: unknown, name = "size"): DeviceSize {
+function parseDeviceSize(value: unknown, name = "size") {
   const item = record(value, name);
   const width = number(item.width, `${name}.width`);
   const height = number(item.height, `${name}.height`);
@@ -609,7 +360,7 @@ function parseDeviceSize(value: unknown, name = "size"): DeviceSize {
   return { width, height };
 }
 
-export function parseApiInfoResponse(value: unknown): ApiInfoResponse {
+export function parseApiInfoResponse(value: unknown) {
   const root = record(value, "API info response");
   return {
     serial: string(root.serial, "API info response.serial"),
@@ -625,12 +376,11 @@ export function parseApiInfoResponse(value: unknown): ApiInfoResponse {
   };
 }
 
-export function parseDeviceListResponse(value: unknown): DeviceListResponse {
-  const root = record(value, "device list response");
-  if (root.ok !== true) fail("device list response.ok must be true");
+export function parseDeviceListResponse(value: unknown) {
+  const root = successRecord(value, "device list response");
   if (!Array.isArray(root.devices)) fail("device list response.devices must be an array");
   return {
-    ok: true,
+    ok: true as const,
     currentSerial: string(root.currentSerial, "device list response.currentSerial"),
     devices: root.devices.map((value, index) => {
       const item = record(value, `devices[${index}]`);
@@ -651,21 +401,21 @@ function generation(value: unknown, name: string): number {
   return parsed;
 }
 
-function parseOkDeviceResponse(value: unknown, kind: "selection" | "avd-start"): DeviceSelectionResponse | AvdStartResponse {
-  const root = record(value, `${kind} response`);
-  if (root.ok !== true) fail(`${kind} response.ok must be true`);
-  const serial = string(root.serial, `${kind} response.serial`);
-  if (kind === "selection") {
-    return {
-      ok: true,
-      serial,
-      generation: generation(root.generation, "selection response.generation"),
-      device: string(root.device, "selection response.device"),
-    };
-  }
+export function parseDeviceSelectionResponse(value: unknown) {
+  const root = successRecord(value, "selection response");
+  return {
+    ok: true as const,
+    serial: string(root.serial, "selection response.serial"),
+    generation: generation(root.generation, "selection response.generation"),
+    device: string(root.device, "selection response.device"),
+  };
+}
+
+export function parseAvdStartResponse(value: unknown): AvdStartResponse {
+  const root = successRecord(value, "avd-start response");
   const result: AvdStartResponse = {
     ok: true,
-    serial,
+    serial: string(root.serial, "avd-start response.serial"),
     avd: string(root.avd, "avd-start response.avd"),
   };
   if (root.generation !== undefined) {
@@ -675,29 +425,23 @@ function parseOkDeviceResponse(value: unknown, kind: "selection" | "avd-start"):
   return result;
 }
 
-export function parseDeviceSelectionResponse(value: unknown): DeviceSelectionResponse {
-  return parseOkDeviceResponse(value, "selection") as DeviceSelectionResponse;
-}
-
-export function parseAvdStartResponse(value: unknown): AvdStartResponse {
-  return parseOkDeviceResponse(value, "avd-start") as AvdStartResponse;
-}
-
 export function parseAvdStopResponse(value: unknown): AvdStopResponse {
-  const root = record(value, "AVD stop response");
-  if (root.ok !== true) fail("AVD stop response.ok must be true");
+  const root = successRecord(value, "AVD stop response");
   return { ok: true, serial: string(root.serial, "AVD stop response.serial") };
 }
 
-export function parseDeviceGridResponse(value: unknown): DeviceGridResponse {
-  const root = record(value, "device grid response");
-  if (root.ok !== true) fail("device grid response.ok must be true");
+export function parseDeviceGridResponse(value: unknown) {
+  const root = successRecord(value, "device grid response");
   const devices = Array.isArray(root.devices)
-    ? root.devices.map((value, index): GridDevice => {
+    ? root.devices.map((value, index) => {
         const item = record(value, `devices[${index}]`);
         return {
           id: string(item.id, `devices[${index}].id`),
-          kind: oneOf(item.kind, ["physical", "emulator", "avd"] as const, `devices[${index}].kind`),
+          kind: oneOf(
+            item.kind,
+            ["physical", "emulator", "avd"] as const satisfies readonly GridDeviceKind[],
+            `devices[${index}].kind`,
+          ),
           serial: nullableString(item.serial, `devices[${index}].serial`),
           avd: nullableString(item.avd, `devices[${index}].avd`),
           name: string(item.name, `devices[${index}].name`),
@@ -710,7 +454,7 @@ export function parseDeviceGridResponse(value: unknown): DeviceGridResponse {
       })
     : fail("device grid response.devices must be an array");
   return {
-    ok: true,
+    ok: true as const,
     currentSerial: string(root.currentSerial, "device grid response.currentSerial"),
     sessionStatus: oneOf(
       root.sessionStatus,
@@ -721,7 +465,7 @@ export function parseDeviceGridResponse(value: unknown): DeviceGridResponse {
   };
 }
 
-function parseOrientationStatus(value: unknown): OrientationStatus {
+function parseOrientationStatus(value: unknown) {
   const item = record(value, "orientation");
   const rotation = item.rotation === null ? null : number(item.rotation, "orientation.rotation");
   return {
@@ -737,17 +481,15 @@ function parseOrientationStatus(value: unknown): OrientationStatus {
 }
 
 export function parseOrientationResponse(value: unknown): OrientationResponse {
-  const root = record(value, "orientation response");
-  if (root.ok !== true) fail("orientation response.ok must be true");
+  const root = successRecord(value, "orientation response");
   return { ok: true, orientation: parseOrientationStatus(root.orientation) };
 }
 
-export function parseNightModeResponse(value: unknown): NightModeResponse {
-  const root = record(value, "night mode response");
-  if (root.ok !== true) fail("night mode response.ok must be true");
+export function parseNightModeResponse(value: unknown) {
+  const root = successRecord(value, "night mode response");
   const status = record(root.nightMode, "nightMode");
   return {
-    ok: true,
+    ok: true as const,
     nightMode: {
       mode: oneOf(status.mode, ["auto", "dark", "light", "unknown"] as const, "nightMode.mode"),
       raw: string(status.raw, "nightMode.raw"),
@@ -756,8 +498,7 @@ export function parseNightModeResponse(value: unknown): NightModeResponse {
 }
 
 function parseFoldableResponse(value: unknown): FoldableResponse {
-  const root = record(value, "foldable response");
-  if (root.ok !== true) fail("foldable response.ok must be true");
+  const root = successRecord(value, "foldable response");
   const item = record(root.foldable, "foldable");
   return {
     ok: true,
@@ -789,8 +530,7 @@ function parseAvdSystemImage(value: unknown, index: number): AvdSystemImage {
 }
 
 function parseAvdCatalogResponse(value: unknown): AvdCatalogResponse {
-  const root = record(value, "avd catalog response");
-  if (root.ok !== true) fail("avd catalog response.ok must be true");
+  const root = successRecord(value, "avd catalog response");
   if (!Array.isArray(root.profiles)) fail("profiles must be an array");
   if (!Array.isArray(root.images)) fail("images must be an array");
   return {
@@ -801,17 +541,15 @@ function parseAvdCatalogResponse(value: unknown): AvdCatalogResponse {
 }
 
 function parseAvdCreateResponse(value: unknown): AvdCreateResponse {
-  const root = record(value, "avd create response");
-  if (root.ok !== true) fail("avd create response.ok must be true");
+  const root = successRecord(value, "avd create response");
   return { ok: true, avd: string(root.avd, "avd") };
 }
 
-export function parseFontScaleResponse(value: unknown): FontScaleResponse {
-  const root = record(value, "font scale response");
-  if (root.ok !== true) fail("font scale response.ok must be true");
+export function parseFontScaleResponse(value: unknown) {
+  const root = successRecord(value, "font scale response");
   const status = record(root.fontScale, "fontScale");
   return {
-    ok: true,
+    ok: true as const,
     fontScale: {
       scale: number(status.scale, "fontScale.scale"),
       raw: string(status.raw, "fontScale.raw"),
@@ -819,13 +557,12 @@ export function parseFontScaleResponse(value: unknown): FontScaleResponse {
   };
 }
 
-export function parseNetworkResponse(value: unknown): NetworkResponse {
-  const root = record(value, "network response");
-  if (root.ok !== true) fail("network response.ok must be true");
+export function parseNetworkResponse(value: unknown) {
+  const root = successRecord(value, "network response");
   const status = record(root.network, "network");
   const raw = record(status.raw, "network.raw");
   return {
-    ok: true,
+    ok: true as const,
     network: {
       enabled: nullableBoolean(status.enabled, "network.enabled"),
       wifi: oneOf(status.wifi, ["enabled", "disabled", "unknown"] as const, "network.wifi"),
@@ -842,7 +579,7 @@ export function parseNetworkResponse(value: unknown): NetworkResponse {
   };
 }
 
-function parseForegroundApp(value: unknown): ForegroundApp {
+function parseForegroundApp(value: unknown) {
   const item = record(value, "foreground app");
   return {
     packageName: nullableString(item.packageName, "foreground app.packageName"),
@@ -856,12 +593,11 @@ function parseForegroundApp(value: unknown): ForegroundApp {
 }
 
 export function parseForegroundResponse(value: unknown): ForegroundResponse {
-  const root = record(value, "foreground response");
-  if (root.ok !== true) fail("foreground response.ok must be true");
+  const root = successRecord(value, "foreground response");
   return { ok: true, app: parseForegroundApp(root.app) };
 }
 
-function parseAccessibilityNode(value: unknown, name = "accessibility node"): AccessibilityNode {
+function parseAccessibilityNode(value: unknown, name = "accessibility node") {
   const item = record(value, name);
   const bounds = record(item.bounds, `${name}.bounds`);
   return {
@@ -882,22 +618,20 @@ function parseAccessibilityNode(value: unknown, name = "accessibility node"): Ac
   };
 }
 
-export function parseAccessibilitySnapshot(value: unknown): AccessibilitySnapshot {
-  const root = record(value, "accessibility snapshot");
-  if (root.ok !== true) fail("accessibility snapshot.ok must be true");
+export function parseAccessibilitySnapshot(value: unknown) {
+  const root = successRecord(value, "accessibility snapshot");
   if (!Array.isArray(root.nodes)) fail("accessibility snapshot.nodes must be an array");
   return {
-    ok: true,
+    ok: true as const,
     capturedAt: string(root.capturedAt, "accessibility snapshot.capturedAt"),
     nodes: root.nodes.map((node, index) => parseAccessibilityNode(node, `nodes[${index}]`)),
   };
 }
 
-export function parseAccessibilityTapResponse(value: unknown): AccessibilityTapResponse {
-  const root = record(value, "accessibility tap response");
-  if (root.ok !== true) fail("accessibility tap response.ok must be true");
+export function parseAccessibilityTapResponse(value: unknown) {
+  const root = successRecord(value, "accessibility tap response");
   return {
-    ok: true,
+    ok: true as const,
     node: parseAccessibilityNode(root.node),
     capturedAt: string(root.capturedAt, "accessibility tap response.capturedAt"),
   };
@@ -920,7 +654,7 @@ function parseAppliedGeoFix(value: unknown, name = "location"): AppliedGeoFix {
   return { ...parseGeoFix(item, name), appliedAt: string(item.appliedAt, `${name}.appliedAt`) };
 }
 
-export function parseLocationResponse(value: unknown): LocationResponse {
+export function parseLocationResponse(value: unknown) {
   const root = record(value, "location response");
   return {
     serial: string(root.serial, "location response.serial"),
@@ -930,12 +664,11 @@ export function parseLocationResponse(value: unknown): LocationResponse {
 }
 
 export function parseLocationUpdateResponse(value: unknown): LocationUpdateResponse {
-  const root = record(value, "location update response");
-  if (root.ok !== true) fail("location update response.ok must be true");
+  const root = successRecord(value, "location update response");
   return { ok: true, location: parseAppliedGeoFix(root.location) };
 }
 
-export function parseRoutePlaybackSnapshot(value: unknown): RoutePlaybackSnapshot {
+export function parseRoutePlaybackSnapshot(value: unknown) {
   const root = record(value, "route snapshot");
   return {
     status: oneOf(
@@ -963,8 +696,7 @@ export function parseRoutePlaybackSnapshot(value: unknown): RoutePlaybackSnapsho
 }
 
 export function parseRouteMutationResponse(value: unknown): RouteMutationResponse {
-  const root = record(value, "route mutation response");
-  if (root.ok !== true) fail("route mutation response.ok must be true");
+  const root = successRecord(value, "route mutation response");
   return { ok: true, route: parseRoutePlaybackSnapshot(root.route) };
 }
 
@@ -1006,7 +738,7 @@ function nullableNumber(value: unknown, name: string): number | null {
   return value === null ? null : number(value, name);
 }
 
-export function parseSessionSnapshot(value: unknown): SessionSnapshot {
+export function parseSessionSnapshot(value: unknown) {
   const root = record(value, "session snapshot");
   return {
     events: parseSessionEvents(root.events, "session snapshot.events"),
@@ -1014,7 +746,7 @@ export function parseSessionSnapshot(value: unknown): SessionSnapshot {
     replaying: boolean(root.replaying, "session snapshot.replaying"),
     replayStatus: oneOf(
       root.replayStatus,
-      ["idle", "running", "completed", "cancelled", "error"] as const,
+      ["idle", "running", "completed", "cancelled", "error"] as const satisfies readonly SessionReplayStatus[],
       "session snapshot.replayStatus",
     ),
     replayStartedAt: nullableString(root.replayStartedAt, "session snapshot.replayStartedAt"),
@@ -1024,7 +756,7 @@ export function parseSessionSnapshot(value: unknown): SessionSnapshot {
   };
 }
 
-export function parseSessionSummary(value: unknown, name = "session summary"): SessionSummary {
+export function parseSessionSummary(value: unknown, name = "session summary") {
   const root = record(value, name);
   const limits = record(root.limits, `${name}.limits`);
   return {
@@ -1047,7 +779,7 @@ export function parseSessionSummary(value: unknown, name = "session summary"): S
   };
 }
 
-export function parseSessionPage(value: unknown): SessionPage {
+export function parseSessionPage(value: unknown) {
   const root = record(value, "session page");
   return {
     session: parseSessionSummary(root.session, "session page.session"),
@@ -1057,7 +789,7 @@ export function parseSessionPage(value: unknown): SessionPage {
   };
 }
 
-export function parseSessionExport(value: unknown): SessionExport {
+export function parseSessionExport(value: unknown) {
   const root = record(value, "session export");
   return {
     session: parseSessionSummary(root.session, "session export.session"),
@@ -1066,14 +798,12 @@ export function parseSessionExport(value: unknown): SessionExport {
 }
 
 export function parseSessionMutationResponse(value: unknown): SessionMutationResponse {
-  const root = record(value, "session mutation response");
-  if (root.ok !== true) fail("session mutation response.ok must be true");
+  const root = successRecord(value, "session mutation response");
   return { ok: true, session: parseSessionSnapshot(root.session) };
 }
 
 export function parseSessionClearResponse(value: unknown): SessionClearResponse {
-  const root = record(value, "session clear response");
-  if (root.ok !== true) fail("session clear response.ok must be true");
+  const root = successRecord(value, "session clear response");
   return {
     ok: true,
     session: parseSessionSummary(root.session, "session clear response.session"),
@@ -1081,35 +811,31 @@ export function parseSessionClearResponse(value: unknown): SessionClearResponse 
 }
 
 export function parseEmptyResponse(value: unknown): EmptyResponse {
-  const root = record(value, "empty response");
-  if (root.ok !== true) fail("empty response.ok must be true");
+  const root = successRecord(value, "empty response");
   return { ok: true };
 }
 
 export function parseAppActionResponse(value: unknown): AppActionResponse {
-  const root = record(value, "app action response");
-  if (root.ok !== true) fail("app action response.ok must be true");
+  const root = successRecord(value, "app action response");
   return { ok: true, output: string(root.output, "app action response.output") };
 }
 
-export function parseFileImportResponse(value: unknown): FileImportResponse {
-  const root = record(value, "file import response");
-  if (root.ok !== true) fail("file import response.ok must be true");
+export function parseFileImportResponse(value: unknown) {
+  const root = successRecord(value, "file import response");
   return {
-    ok: true,
+    ok: true as const,
     output: string(root.output, "file import response.output"),
     path: string(root.path, "file import response.path"),
     kind: oneOf(root.kind, ["image", "video", "file"] as const, "file import response.kind"),
   };
 }
 
-export function parseScreenshotBase64Response(value: unknown): ScreenshotBase64Response {
-  const root = record(value, "screenshot response");
-  if (root.ok !== true) fail("screenshot response.ok must be true");
+export function parseScreenshotBase64Response(value: unknown) {
+  const root = successRecord(value, "screenshot response");
   if (root.mimeType !== "image/png") fail("screenshot response.mimeType must be image/png");
   return {
-    ok: true,
-    mimeType: "image/png",
+    ok: true as const,
+    mimeType: "image/png" as const,
     data: string(root.data, "screenshot response.data"),
   };
 }
@@ -1192,12 +918,8 @@ function parseFrameStatsSummary(value: unknown): FrameStatsSummary | null {
           p95: number(interval.p95, "health response.frameStats.intervalMs.p95"),
           max: number(interval.max, "health response.frameStats.intervalMs.max"),
         },
-    avgKeyFrameBytes: item.avgKeyFrameBytes === null
-      ? null
-      : number(item.avgKeyFrameBytes, "health response.frameStats.avgKeyFrameBytes"),
-    avgDeltaFrameBytes: item.avgDeltaFrameBytes === null
-      ? null
-      : number(item.avgDeltaFrameBytes, "health response.frameStats.avgDeltaFrameBytes"),
+    avgKeyFrameBytes: nullableNumber(item.avgKeyFrameBytes, "health response.frameStats.avgKeyFrameBytes"),
+    avgDeltaFrameBytes: nullableNumber(item.avgDeltaFrameBytes, "health response.frameStats.avgDeltaFrameBytes"),
     keyFramesInWindow: number(
       item.keyFramesInWindow,
       "health response.frameStats.keyFramesInWindow",
@@ -1206,33 +928,16 @@ function parseFrameStatsSummary(value: unknown): FrameStatsSummary | null {
 }
 
 function parseHealthClient(value: unknown, index: number): HealthClient {
-  const item = record(value, `health response.clientsDetail[${index}]`);
+  const name = `health response.clientsDetail[${index}]`;
+  const item = record(value, name);
   return {
-    id: number(item.id, `health response.clientsDetail[${index}].id`),
-    frameMeta: boolean(
-      item.frameMeta,
-      `health response.clientsDetail[${index}].frameMeta`,
-    ),
-    sentFrames: number(
-      item.sentFrames,
-      `health response.clientsDetail[${index}].sentFrames`,
-    ),
-    droppedFrames: number(
-      item.droppedFrames,
-      `health response.clientsDetail[${index}].droppedFrames`,
-    ),
-    backpressureEvents: number(
-      item.backpressureEvents,
-      `health response.clientsDetail[${index}].backpressureEvents`,
-    ),
-    bufferedBytes: number(
-      item.bufferedBytes,
-      `health response.clientsDetail[${index}].bufferedBytes`,
-    ),
-    awaitingKeyFrame: boolean(
-      item.awaitingKeyFrame,
-      `health response.clientsDetail[${index}].awaitingKeyFrame`,
-    ),
+    id: number(item.id, `${name}.id`),
+    frameMeta: boolean(item.frameMeta, `${name}.frameMeta`),
+    sentFrames: number(item.sentFrames, `${name}.sentFrames`),
+    droppedFrames: number(item.droppedFrames, `${name}.droppedFrames`),
+    backpressureEvents: number(item.backpressureEvents, `${name}.backpressureEvents`),
+    bufferedBytes: number(item.bufferedBytes, `${name}.bufferedBytes`),
+    awaitingKeyFrame: boolean(item.awaitingKeyFrame, `${name}.awaitingKeyFrame`),
   };
 }
 
@@ -1247,10 +952,10 @@ function parseErrorMeta(value: unknown): Record<string, string | number> | null 
   return result;
 }
 
-export function parseHealthResponse(value: unknown): HealthResponse {
+export function parseHealthResponse(value: unknown) {
   const root = record(value, "health response");
   // Validate the fields consumed by clients plus the nested state contracts.
-  const health: HealthResponse = {
+  const health = {
     ok: boolean(root.ok, "health response.ok"),
     status: oneOf(root.status, ["streaming", "stopped", "error"] as const, "health response.status"),
     serial: string(root.serial, "health response.serial"),
@@ -1267,8 +972,10 @@ export function parseHealthResponse(value: unknown): HealthResponse {
     videoResetRequests: number(root.videoResetRequests, "health response.videoResetRequests"),
     lastVideoResetAt: nullableString(root.lastVideoResetAt, "health response.lastVideoResetAt"),
     lastVideoResetReason: nullableString(root.lastVideoResetReason, "health response.lastVideoResetReason"),
+    /** Accepted video resets by reason since the session started. */
     videoResetsByReason: parseCounts(root.videoResetsByReason, "health response.videoResetsByReason"),
     videoResetsLastMinute: number(root.videoResetsLastMinute, "health response.videoResetsLastMinute"),
+    /** Other scrcpy sessions on this device. Null until the first probe answers. */
     contention: root.contention === null ? null : parseContention(root.contention),
     location: root.location === null ? null : parseAppliedGeoFix(root.location, "health response.location"),
     route: parseRoutePlaybackSnapshot(root.route),
@@ -1282,6 +989,7 @@ export function parseHealthResponse(value: unknown): HealthResponse {
     lastError: nullableString(root.lastError, "health response.lastError"),
     lastErrorCode: nullableString(root.lastErrorCode, "health response.lastErrorCode"),
     lastErrorMeta: parseErrorMeta(root.lastErrorMeta),
+    /** Changes whenever the active scrcpy device session changes. */
     generation: generation(root.generation, "health response.generation"),
   };
   return health;

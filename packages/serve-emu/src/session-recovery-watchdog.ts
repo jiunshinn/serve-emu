@@ -1,43 +1,22 @@
+import { numericOptions } from "./numeric-options.ts";
+import { SYSTEM_CLOCK, type IntervalClock } from "./clock.ts";
 export type RecoveryClientState = {
   awaitingKeyFrame: boolean;
   awaitingKeyFrameSinceMs: number | null;
   lastKeyFrameRequestMs: number | null;
 };
 
-export type RecoveryWatchdogClock = {
-  now(): number;
-  setInterval(callback: () => void, intervalMs: number): unknown;
-  clearInterval(timer: unknown): void;
-};
+export type RecoveryWatchdogClock = IntervalClock;
 
-export const SYSTEM_RECOVERY_WATCHDOG_CLOCK: RecoveryWatchdogClock = {
-  now: Date.now,
-  setInterval: (callback, intervalMs) => setInterval(callback, intervalMs),
-  clearInterval: (timer) =>
-    clearInterval(timer as ReturnType<typeof setInterval>),
-};
+export const SYSTEM_RECOVERY_WATCHDOG_CLOCK: RecoveryWatchdogClock = SYSTEM_CLOCK;
 
 export type SessionRecoveryWatchdogOptions<
   TClient extends RecoveryClientState,
-> = {
+> = Partial<typeof RECOVERY_DEFAULTS> & {
   clock?: RecoveryWatchdogClock;
   clients: () => Iterable<TClient>;
   requestReset: (reason: string, nowMs: number) => boolean;
   startedMs?: number;
-  intervalMs?: number;
-  sessionResetCooldownMs?: number;
-  firstFrameResetMs?: number;
-  sourceStallResetMs?: number;
-  /** Cap for the stall threshold while stall resets keep finding an idle screen. */
-  maxSourceStallResetMs?: number;
-  /**
-   * The longest run of frames that is still one change's burst (a frame plus
-   * its repeats). A longer run means the screen keeps changing.
-   */
-  resetBurstFrames?: number;
-  awaitingKeyFrameResetMs?: number;
-  resetSettleMs?: number;
-  maxResetSettleMs?: number;
 };
 
 /**
@@ -46,34 +25,27 @@ export type SessionRecoveryWatchdogOptions<
  */
 export type SourceState = "starting" | "streaming" | "idle" | "stalled";
 
-export type SessionRecoverySnapshot = {
-  sourceState: SourceState;
-  /** Quiet time after which the next stall reset is sent. */
-  stallResetAfterMs: number;
-  sourceFps: number;
-  lastFrameMs: number | null;
-  sourceFrameAgeMs: number;
-  awaitingClients: number;
-  oldestAwaitingAgeMs: number | null;
-  lastResetAttemptMs: number | null;
-  pendingResetAgeMs: number | null;
-  resetBackoffMs: number;
-};
+export type SessionRecoverySnapshot = ReturnType<SessionRecoveryWatchdog<RecoveryClientState>["snapshot"]>;
 
-const DEFAULT_INTERVAL_MS = 1_000;
-const DEFAULT_SESSION_RESET_COOLDOWN_MS = 500;
-const DEFAULT_FIRST_FRAME_RESET_MS = 5_000;
-const DEFAULT_SOURCE_STALL_RESET_MS = 2_500;
-const DEFAULT_MAX_SOURCE_STALL_RESET_MS = 30_000;
-// A restarted encoder sends its key frame, and on a static screen Android
-// repeats a frame at most 10 more times, so each change (a restart, a status
-// bar tick) arrives as a run of about 11 frames.
-const DEFAULT_RESET_BURST_FRAMES = 16;
-// Frames closer together than this belong to one run.
+export const DEFAULT_SESSION_RESET_COOLDOWN_MS = 500;
+export const DEFAULT_SOURCE_STALL_RESET_MS = 2_500;
+export const DEFAULT_RESET_SETTLE_MS = 2_500;
 const FRAME_RUN_GAP_MS = 1_000;
-const DEFAULT_AWAITING_KEYFRAME_RESET_MS = 2_500;
-const DEFAULT_RESET_SETTLE_MS = 2_500;
-const DEFAULT_MAX_RESET_SETTLE_MS = 30_000;
+
+const RECOVERY_DEFAULTS = {
+  intervalMs: 1_000,
+  sessionResetCooldownMs: DEFAULT_SESSION_RESET_COOLDOWN_MS,
+  firstFrameResetMs: 5_000,
+  sourceStallResetMs: DEFAULT_SOURCE_STALL_RESET_MS,
+  /** Cap for the stall threshold when resets keep finding an idle screen. */
+  maxSourceStallResetMs: 30_000,
+  // Android repeats a static frame up to ten times after a reset. Only a
+  // longer burst indicates sustained changes and clears the idle backoff.
+  resetBurstFrames: 16,
+  awaitingKeyFrameResetMs: 2_500,
+  resetSettleMs: DEFAULT_RESET_SETTLE_MS,
+  maxResetSettleMs: 30_000,
+};
 
 /**
  * Owns the timer and recovery timing for exactly one scrcpy session.
@@ -95,15 +67,7 @@ export class SessionRecoveryWatchdog<TClient extends RecoveryClientState> {
   #clock: RecoveryWatchdogClock;
   #clients: () => Iterable<TClient>;
   #requestReset: (reason: string, nowMs: number) => boolean;
-  #intervalMs: number;
-  #sessionResetCooldownMs: number;
-  #firstFrameResetMs: number;
-  #sourceStallResetMs: number;
-  #maxSourceStallResetMs: number;
-  #resetBurstFrames: number;
-  #awaitingKeyFrameResetMs: number;
-  #resetSettleMs: number;
-  #maxResetSettleMs: number;
+  readonly #timing: typeof RECOVERY_DEFAULTS;
   #timer: unknown | null = null;
   #runEpoch = 0;
   #frameCount = 0;
@@ -124,23 +88,7 @@ export class SessionRecoveryWatchdog<TClient extends RecoveryClientState> {
     this.#requestReset = options.requestReset;
     this.startedMs = options.startedMs ?? this.#clock.now();
     this.#lastFpsSampleMs = this.startedMs;
-    this.#intervalMs = options.intervalMs ?? DEFAULT_INTERVAL_MS;
-    this.#sessionResetCooldownMs =
-      options.sessionResetCooldownMs ?? DEFAULT_SESSION_RESET_COOLDOWN_MS;
-    this.#firstFrameResetMs =
-      options.firstFrameResetMs ?? DEFAULT_FIRST_FRAME_RESET_MS;
-    this.#sourceStallResetMs =
-      options.sourceStallResetMs ?? DEFAULT_SOURCE_STALL_RESET_MS;
-    this.#maxSourceStallResetMs =
-      options.maxSourceStallResetMs ?? DEFAULT_MAX_SOURCE_STALL_RESET_MS;
-    this.#resetBurstFrames =
-      options.resetBurstFrames ?? DEFAULT_RESET_BURST_FRAMES;
-    this.#awaitingKeyFrameResetMs =
-      options.awaitingKeyFrameResetMs ??
-      DEFAULT_AWAITING_KEYFRAME_RESET_MS;
-    this.#resetSettleMs = options.resetSettleMs ?? DEFAULT_RESET_SETTLE_MS;
-    this.#maxResetSettleMs =
-      options.maxResetSettleMs ?? DEFAULT_MAX_RESET_SETTLE_MS;
+    this.#timing = numericOptions(RECOVERY_DEFAULTS, options);
   }
 
   get running(): boolean {
@@ -153,7 +101,7 @@ export class SessionRecoveryWatchdog<TClient extends RecoveryClientState> {
     this.#timer = this.#clock.setInterval(() => {
       if (this.#timer === null || epoch !== this.#runEpoch) return;
       this.tick();
-    }, this.#intervalMs);
+    }, this.#timing.intervalMs);
   }
 
   stop(): void {
@@ -177,7 +125,7 @@ export class SessionRecoveryWatchdog<TClient extends RecoveryClientState> {
     // A run longer than one change's burst: the screen keeps changing, so a
     // stall is measured from the base threshold again. Occasional small
     // changes on an idle screen (a clock tick) keep the backoff.
-    if (this.#runFrames > this.#resetBurstFrames) this.#idleStallResets = 0;
+    if (this.#runFrames > this.#timing.resetBurstFrames) this.#idleStallResets = 0;
   }
 
   markAwaiting(client: TClient): void {
@@ -204,7 +152,7 @@ export class SessionRecoveryWatchdog<TClient extends RecoveryClientState> {
   canRequestReset(nowMs = this.#clock.now()): boolean {
     if (
       this.#lastSessionResetAttemptMs !== null &&
-      nowMs - this.#lastSessionResetAttemptMs < this.#sessionResetCooldownMs
+      nowMs - this.#lastSessionResetAttemptMs < this.#timing.sessionResetCooldownMs
     ) {
       return false;
     }
@@ -248,17 +196,17 @@ export class SessionRecoveryWatchdog<TClient extends RecoveryClientState> {
   #stallResetAfterMs(): number {
     const doublings = Math.min(this.#idleStallResets, 16);
     return Math.max(
-      this.#sourceStallResetMs,
+      this.#timing.sourceStallResetMs,
       Math.min(
-        this.#sourceStallResetMs * 2 ** doublings,
-        this.#maxSourceStallResetMs,
+        this.#timing.sourceStallResetMs * 2 ** doublings,
+        this.#timing.maxSourceStallResetMs,
       ),
     );
   }
 
   #sourceState(nowMs: number): SourceState {
     if (this.#lastFrameMs === null) {
-      return nowMs - this.startedMs >= this.#firstFrameResetMs
+      return nowMs - this.startedMs >= this.#timing.firstFrameResetMs
         ? "stalled"
         : "starting";
     }
@@ -266,18 +214,18 @@ export class SessionRecoveryWatchdog<TClient extends RecoveryClientState> {
     // not make a dead source look idle again.
     if (
       this.#unansweredResetSinceMs !== null &&
-      nowMs - this.#unansweredResetSinceMs >= this.#resetSettleMs
+      nowMs - this.#unansweredResetSinceMs >= this.#timing.resetSettleMs
     ) {
       return "stalled";
     }
-    return nowMs - this.#lastFrameMs < this.#sourceStallResetMs
+    return nowMs - this.#lastFrameMs < this.#timing.sourceStallResetMs
       ? "streaming"
       : "idle";
   }
 
   #resetSettleWindowMs(): number {
     const doublings = Math.min(Math.max(this.#resetsWithoutFrame, 1) - 1, 16);
-    return Math.min(this.#resetSettleMs * 2 ** doublings, this.#maxResetSettleMs);
+    return Math.min(this.#timing.resetSettleMs * 2 ** doublings, this.#timing.maxResetSettleMs);
   }
 
   tick(): void {
@@ -295,7 +243,7 @@ export class SessionRecoveryWatchdog<TClient extends RecoveryClientState> {
 
     if (
       this.#frameCount === 0 &&
-      now - this.startedMs >= this.#firstFrameResetMs
+      now - this.startedMs >= this.#timing.firstFrameResetMs
     ) {
       this.requestVideoReset("first video frame not received");
     } else if (this.#lastFrameMs !== null) {
@@ -329,14 +277,14 @@ export class SessionRecoveryWatchdog<TClient extends RecoveryClientState> {
       }
       const retryFrom =
         client.lastKeyFrameRequestMs ?? client.awaitingKeyFrameSinceMs;
-      return now - retryFrom >= this.#awaitingKeyFrameResetMs;
+      return now - retryFrom >= this.#timing.awaitingKeyFrameResetMs;
     });
     if (awaitingRetry) {
       this.requestVideoReset("client awaiting keyframe");
     }
   }
 
-  snapshot(nowMs = this.#clock.now()): SessionRecoverySnapshot {
+  snapshot(nowMs = this.#clock.now()) {
     let awaitingClients = 0;
     let oldestAwaitingAgeMs: number | null = null;
     for (const client of this.#clients()) {
@@ -353,6 +301,7 @@ export class SessionRecoveryWatchdog<TClient extends RecoveryClientState> {
 
     return {
       sourceState: this.#sourceState(nowMs),
+      // Quiet time before the next stall reset.
       stallResetAfterMs: this.#stallResetAfterMs(),
       sourceFps: this.#sourceFps,
       lastFrameMs: this.#lastFrameMs,

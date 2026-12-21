@@ -1,156 +1,40 @@
+import { deleteCurrent, postJson, objectPayload, snapshot, type Route } from "./helpers.ts";
 import { parseGeoFix } from "../../location.ts";
 import { startRoutePlaybackResponse } from "../../route-playback-api.ts";
 import { parseRoutePlaybackRequest } from "../../route-playback.ts";
 import { shouldRecordPayload } from "../../session-api.ts";
-import type { ApiDependencies } from "../dependencies.ts";
-import type { ApiRoute } from "../router.ts";
 
-export function locationRoutes(): ApiRoute<ApiDependencies>[] {
+export function locationRoutes(): Route[] {
   return [
-    {
-      method: "GET",
-      path: "/api/location",
-      handler: async ({ deps }) => {
-        const { requestContext } = deps;
-        return Response.json({
-          generation: requestContext.generation,
-          serial: requestContext.serial,
-          emulator: /^emulator-\d+$/.test(requestContext.serial),
-          location: requestContext.lastLocation,
-        });
-      },
-    },
-    {
-      method: "POST",
-      path: "/api/location",
-      handler: async ({ request: req, deps }) => {
-        const {
-          requestContext,
-          readJsonBody,
-          MAX_JSON_BODY_BYTES,
-          applyLocation,
-          errorResponse,
-        } = deps;
-        try {
-          const payload = await readJsonBody(
-            req,
-            MAX_JSON_BODY_BYTES,
-            requestContext,
-          );
-          const location = await applyLocation(
-            requestContext,
-            parseGeoFix(payload),
-            {
-              source: "rest:location",
-              record: shouldRecordPayload(payload),
-            },
-          );
-          return Response.json({ ok: true, location });
-        } catch (err) {
-          return errorResponse(err);
-        }
-      },
-    },
-    {
-      method: "GET",
-      path: "/api/route",
-      handler: async ({ deps }) => {
-        const { requestContext } = deps;
-        return Response.json(requestContext.route.snapshot());
-      },
-    },
-    {
-      method: "POST",
-      path: "/api/route",
-      handler: async ({ request: req, deps }) => {
-        const {
-          requestContext,
-          readJsonBody,
-          MAX_ROUTE_BODY_BYTES,
-          errorResponse,
-          sessions,
-        } = deps;
-        let route: ReturnType<typeof parseRoutePlaybackRequest>;
-        try {
-          route = parseRoutePlaybackRequest(
-            await readJsonBody(req, MAX_ROUTE_BODY_BYTES, requestContext),
-          );
-        } catch (err) {
-          return errorResponse(err);
-        }
-        try {
-          return await startRoutePlaybackResponse(requestContext.route, route, {
-            assertCurrent: () => sessions.assertCurrent(requestContext),
-            track: (start) => requestContext.trackDrain(start),
-            req,
-          });
-        } catch (err) {
-          // Only a session change escapes the helper: 409 session_changed.
-          return errorResponse(err);
-        }
-      },
-    },
-    {
-      method: "DELETE",
-      path: "/api/route",
-      handler: async ({ deps }) => {
-        const { requestContext, sessions, errorResponse } = deps;
-        try {
-          // A stale session is a 409 like the other route mutations, not a 500.
-          sessions.assertCurrent(requestContext);
-          return Response.json({
-            ok: true,
-            route: requestContext.route.stop(),
-          });
-        } catch (err) {
-          return errorResponse(err);
-        }
-      },
-    },
-    {
-      method: "POST",
-      path: "/api/route/control",
-      handler: async ({ request: req, deps }) => {
-        const {
-          readJsonBody,
-          MAX_JSON_BODY_BYTES,
-          requestContext,
-          errorResponse,
-        } = deps;
-        try {
-          const payload = await readJsonBody(
-            req,
-            MAX_JSON_BODY_BYTES,
-            requestContext,
-          );
-          if (
-            typeof payload !== "object" ||
-            payload === null ||
-            Array.isArray(payload)
-          ) {
-            throw new Error("control payload must be an object");
-          }
-          const action = (payload as Record<string, unknown>).action;
-          if (action === "pause")
-            return Response.json({
-              ok: true,
-              route: requestContext.route.pause(),
-            });
-          if (action === "resume")
-            return Response.json({
-              ok: true,
-              route: requestContext.route.resume(),
-            });
-          if (action === "stop")
-            return Response.json({
-              ok: true,
-              route: requestContext.route.stop(),
-            });
-          throw new Error("action must be pause, resume, or stop");
-        } catch (err) {
-          return errorResponse(err);
-        }
-      },
-    },
+    snapshot("/api/location", ({ generation, serial, lastLocation }) => ({
+      generation,
+      serial,
+      emulator: /^emulator-\d+$/.test(serial),
+      location: lastLocation,
+    })),
+    postJson("/api/location", async (payload, { applyLocation, requestContext }) => {
+      const location = await applyLocation(requestContext, parseGeoFix(payload), {
+        source: "rest:location",
+        record: shouldRecordPayload(payload),
+      });
+      return Response.json({ ok: true, location });
+    }),
+    snapshot("/api/route", ({ route }) => route.snapshot()),
+    postJson("/api/route", (payload, { requestContext, sessions }, req) => {
+      const route = parseRoutePlaybackRequest(payload);
+      return startRoutePlaybackResponse(requestContext.route, route, {
+        assertCurrent: () => sessions.assertCurrent(requestContext),
+        track: (start) => requestContext.trackDrain(start),
+        req,
+      });
+    }, { limit: "MAX_ROUTE_BODY_BYTES" }),
+    deleteCurrent("/api/route", ({ route }) => Response.json({ ok: true, route: route.stop() })),
+    postJson("/api/route/control", (payload, { requestContext }) => {
+      const { action } = objectPayload(payload, "control");
+      if (action !== "pause" && action !== "resume" && action !== "stop") {
+        throw new Error("action must be pause, resume, or stop");
+      }
+      return Response.json({ ok: true, route: requestContext.route[action]() });
+    }),
   ];
 }

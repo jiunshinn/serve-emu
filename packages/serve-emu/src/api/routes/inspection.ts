@@ -1,15 +1,15 @@
+import { getJson, postJson, objectPayload, type Route } from "./helpers.ts";
 import {
   findAccessibilityNode,
   parseAccessibilitySelector,
 } from "../../accessibility.ts";
 import { shouldRecordPayload } from "../../session-api.ts";
 import type { ApiDependencies } from "../dependencies.ts";
-import type { ApiRoute, ApiRouteHandler } from "../router.ts";
 
 const MAX_LOGCAT_QUERY_BYTES = 200;
 
 /** GET and POST /api/screenshot: PNG bytes, or base64 JSON with ?format=base64. */
-const screenshot: ApiRouteHandler<ApiDependencies> = async ({
+const screenshot: Route["handler"] = async ({
   request: req,
   url,
   deps,
@@ -37,82 +37,35 @@ const screenshot: ApiRouteHandler<ApiDependencies> = async ({
 };
 
 /** POST /api/accessibility/tap: taps the center of the node a selector matches. */
-const accessibilityTap: ApiRouteHandler<ApiDependencies> = async ({
-  request: req,
-  deps,
-}) => {
-  const {
-    readJsonBody,
-    MAX_JSON_BODY_BYTES,
-    requestContext: context,
-    readAccessibilitySnapshot,
-    enqueueGesture,
-    errorResponse,
-  } = deps;
-  try {
-    const payload = await readJsonBody(req, MAX_JSON_BODY_BYTES, context);
-    if (
-      typeof payload !== "object" ||
-      payload === null ||
-      Array.isArray(payload)
-    ) {
-      throw new Error("accessibility tap payload must be an object");
-    }
-    const body = payload as Record<string, unknown>;
-    const selector = parseAccessibilitySelector(body.selector ?? body);
-    const snapshot = await readAccessibilitySnapshot(context, 1_000);
-    const node = findAccessibilityNode(snapshot.nodes, selector);
-    const centerX = (node.bounds.left + node.bounds.right) / 2;
-    const centerY = (node.bounds.top + node.bounds.bottom) / 2;
-    const accessibilityWidth = Math.max(
-      ...snapshot.nodes.map((n) => n.bounds.right),
-      context.screen.width,
-    );
-    const accessibilityHeight = Math.max(
-      ...snapshot.nodes.map((n) => n.bounds.bottom),
-      context.screen.height,
-    );
-    const x = centerX / accessibilityWidth;
-    const y = centerY / accessibilityHeight;
-    if (
-      !Number.isFinite(x) ||
-      !Number.isFinite(y) ||
-      x < 0 ||
-      x > 1 ||
-      y < 0 ||
-      y > 1
-    ) {
-      throw new Error(
-        "matched accessibility node is outside the current stream bounds",
-      );
-    }
-    const accepted = enqueueGesture(
-      context,
-      {
-        type: "tap",
-        x,
-        y,
-      },
-      "accessibility:tap",
-      shouldRecordPayload(payload),
-    );
-    try {
-      const result = await accepted.completion;
-      return Response.json({
-        ok: true,
-        status: result.status,
-        node,
-        capturedAt: snapshot.capturedAt,
-      });
-    } catch (err) {
-      return errorResponse(err);
-    }
-  } catch (err) {
-    return errorResponse(err);
+async function accessibilityTap(payload: unknown, deps: ApiDependencies) {
+  const { requestContext: context, readAccessibilitySnapshot, enqueueGesture } = deps;
+  const body = objectPayload(payload, "accessibility tap");
+  const selector = parseAccessibilitySelector(body.selector ?? body);
+  const snapshot = await readAccessibilitySnapshot(context, 1_000);
+  const node = findAccessibilityNode(snapshot.nodes, selector);
+  const centerX = (node.bounds.left + node.bounds.right) / 2;
+  const centerY = (node.bounds.top + node.bounds.bottom) / 2;
+  let { width, height } = context.screen;
+  for (const { bounds } of snapshot.nodes) {
+    width = Math.max(width, bounds.right);
+    height = Math.max(height, bounds.bottom);
   }
-};
+  const x = centerX / width;
+  const y = centerY / height;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 1 || y < 0 || y > 1) {
+    throw new Error("matched accessibility node is outside the current stream bounds");
+  }
+  const accepted = enqueueGesture(
+    context,
+    { type: "tap", x, y },
+    "accessibility:tap",
+    shouldRecordPayload(payload),
+  );
+  const { status } = await accepted.completion;
+  return Response.json({ ok: true, status, node, capturedAt: snapshot.capturedAt });
+}
 
-export function inspectionRoutes(): ApiRoute<ApiDependencies>[] {
+export function inspectionRoutes(): Route[] {
   return [
     {
       method: "GET",
@@ -140,42 +93,17 @@ export function inspectionRoutes(): ApiRoute<ApiDependencies>[] {
     },
     { method: "GET", path: "/api/screenshot", handler: screenshot },
     { method: "POST", path: "/api/screenshot", handler: screenshot },
-    {
-      method: "GET",
-      path: "/api/foreground",
-      handler: async ({ request: req, deps }) => {
-        const { runForContext, requestContext, errorResponse, device } = deps;
-        try {
-          return Response.json({
-            ok: true,
-            app: await runForContext(
-              requestContext,
-              (context, signal) => device.foregroundApp(context.serial, signal),
-              req.signal,
-            ),
-          });
-        } catch (err) {
-          return errorResponse(err);
-        }
-      },
-    },
-    {
-      method: "GET",
-      path: "/api/accessibility",
-      handler: async ({ deps }) => {
-        const { readAccessibilitySnapshot, requestContext, errorResponse } =
-          deps;
-        try {
-          return Response.json(await readAccessibilitySnapshot(requestContext));
-        } catch (err) {
-          return errorResponse(err);
-        }
-      },
-    },
-    {
-      method: "POST",
-      path: "/api/accessibility/tap",
-      handler: accessibilityTap,
-    },
+    getJson("/api/foreground", async ({ runForContext, requestContext, device }, request) => ({
+      ok: true,
+      app: await runForContext(
+        requestContext,
+        (context, signal) => device.foregroundApp(context.serial, signal),
+        request.signal,
+      ),
+    })),
+    getJson("/api/accessibility", ({ readAccessibilitySnapshot, requestContext }) =>
+      readAccessibilitySnapshot(requestContext),
+    ),
+    postJson("/api/accessibility/tap", accessibilityTap),
   ];
 }

@@ -1,14 +1,14 @@
-import { useCallback, useMemo, useState } from "react";
+import { memo, useCallback, useMemo, useState } from "react";
 import type {
-  DeviceGridResponse,
   GridDevice,
   SessionStatus,
 } from "../../shared/api-contracts";
 import { apiErrorMessage, apiRequest } from "../lib/api-client";
-import { DEVICE_SETTINGS, useDeviceSetting } from "../lib/device-setting";
-import { deviceSessionStore, useDeviceSessionSnapshot } from "../lib/device-session-store";
-import { usePoll } from "../lib/use-poll";
+import { DEVICE_SETTINGS, useDeviceSetting, type DeviceSettingSpec } from "../lib/device-setting";
+import { deviceSessionStore } from "../lib/device-session-store";
+import { useDevicePoll } from "../lib/use-poll";
 import { AddEmulator } from "./add-emulator";
+import { PanelHeading } from "./panel-fields";
 
 type BusyAction = "select" | "start" | "stop";
 const FONT_SCALE_PRESETS = [0.85, 1, 1.15, 1.3, 1.5] as const;
@@ -19,33 +19,22 @@ export function DevicePanel() {
   const [sessionStatus, setSessionStatus] = useState<SessionStatus>("streaming");
   const [query, setQuery] = useState("");
   const [busy, setBusy] = useState<Record<string, BusyAction | undefined>>({});
-  const deviceSession = useDeviceSessionSnapshot();
 
-  const loadDevices = useCallback(
-    (signal?: AbortSignal) =>
-      apiRequest("/api/device-grid", { method: "GET", cache: "no-store", signal }),
-    [],
-  );
-
-  const applyDevices = useCallback((grid: DeviceGridResponse) => {
-    setDevices(grid.devices);
-    setSessionStatus(grid.sessionStatus);
-    const running = grid.devices.filter((device) => device.serial && device.state === "device").length;
-    setStatus(`${running}/${grid.devices.length} ready`);
-  }, []);
-
-  const applyDevicesError = useCallback((error: unknown) => {
-    setDevices([]);
-    setStatus(apiErrorMessage(error));
-  }, []);
-
-  const { refresh: refreshDevices } = usePoll({
-    poll: ({ signal }) => loadDevices(signal),
-    onResult: applyDevices,
-    onError: applyDevicesError,
-    intervalMs: null,
-    pollKey: deviceSession.revision,
-    enabled: !deviceSession.transitioning,
+  const { refresh: refreshDevices } = useDevicePoll({
+    task: ({ signal }) => apiRequest("/api/device-grid", { method: "GET", cache: "no-store", signal }),
+    onResult: ({ devices, sessionStatus }) => {
+      setDevices(devices);
+      setSessionStatus(sessionStatus);
+      let running = 0;
+      for (const device of devices) {
+        if (device.serial && device.state === "device") running++;
+      }
+      setStatus(`${running}/${devices.length} ready`);
+    },
+    onError: (error) => {
+      setDevices([]);
+      setStatus(apiErrorMessage(error));
+    },
   });
 
   const runDeviceAction = useCallback(
@@ -105,10 +94,7 @@ export function DevicePanel() {
 
   return (
     <section className="device-panel">
-      <div className="panel-heading">
-        <h2>Devices</h2>
-        <div className="location-status">{status}</div>
-      </div>
+      <PanelHeading title="Devices">{status}</PanelHeading>
 
       <div className="device-search">
         <input
@@ -129,9 +115,7 @@ export function DevicePanel() {
               device={device}
               sessionStatus={sessionStatus}
               busy={busy[device.id]}
-              onSelect={() => void runDeviceAction(device, "select")}
-              onStart={() => void runDeviceAction(device, "start")}
-              onStop={() => void runDeviceAction(device, "stop")}
+              onAction={runDeviceAction}
             />
           ))
         )}
@@ -146,7 +130,7 @@ export function DevicePanel() {
 type SettingOption<Next> = { value: Next; label: string };
 
 /** A device setting's heading, status line, and one button per option. */
-function SettingPanel<Value, Next extends Value>({
+function createSettingPanel<Value, Next extends Value>({
   title,
   className,
   rowClassName = "segmented-row",
@@ -157,106 +141,83 @@ function SettingPanel<Value, Next extends Value>({
   title: string;
   className: string;
   rowClassName?: string;
-  setting: ReturnType<typeof useDeviceSetting<Value, Next>>;
+  setting: DeviceSettingSpec<Value, Next>;
   options: readonly SettingOption<Next>[];
   isSelected?: (value: Value, option: Next) => boolean;
 }) {
-  return (
-    <section className={`tool-panel ${className}`}>
-      <div className="panel-heading">
-        <h2>{title}</h2>
-        <div className="location-status">{setting.status}</div>
-      </div>
-      <div className={rowClassName}>
-        {options.map((option) => (
-          <button
-            key={String(option.value)}
-            className={isSelected(setting.value, option.value) ? "selected" : ""}
-            onClick={() => void setting.apply(option.value)}
-          >
-            {option.label}
-          </button>
-        ))}
-      </div>
-    </section>
-  );
+  return function SettingPanel() {
+    const { status, value, apply } = useDeviceSetting(setting);
+    return (
+      <section className={`tool-panel ${className}`}>
+        <PanelHeading title={title}>{status}</PanelHeading>
+        <div className={rowClassName}>
+          {options.map((option) => (
+            <button
+              key={String(option.value)}
+              className={isSelected(value, option.value) ? "selected" : ""}
+              onClick={() => void apply(option.value)}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+      </section>
+    );
+  };
 }
 
-export function OrientationPanel() {
-  return (
-    <SettingPanel
-      title="Orientation"
-      className="orientation-panel"
-      setting={useDeviceSetting(DEVICE_SETTINGS.orientation)}
-      options={[
-        { value: "portrait", label: "Portrait" },
-        { value: "landscape", label: "Landscape" },
-        { value: "auto", label: "Auto" },
-      ]}
-    />
-  );
-}
+export const OrientationPanel = createSettingPanel({
+  title: "Orientation",
+  className: "orientation-panel",
+  setting: DEVICE_SETTINGS.orientation,
+  options: [
+    { value: "portrait", label: "Portrait" },
+    { value: "landscape", label: "Landscape" },
+    { value: "auto", label: "Auto" },
+  ],
+});
 
-export function NightModePanel() {
-  return (
-    <SettingPanel
-      title="Theme"
-      className="night-mode-panel"
-      setting={useDeviceSetting(DEVICE_SETTINGS.nightMode)}
-      options={[
-        { value: "dark", label: "Dark" },
-        { value: "light", label: "Light" },
-        { value: "auto", label: "Auto" },
-      ]}
-    />
-  );
-}
+export const NightModePanel = createSettingPanel({
+  title: "Theme",
+  className: "night-mode-panel",
+  setting: DEVICE_SETTINGS.nightMode,
+  options: [
+    { value: "dark", label: "Dark" },
+    { value: "light", label: "Light" },
+    { value: "auto", label: "Auto" },
+  ],
+});
 
-export function FontScalePanel() {
-  return (
-    <SettingPanel
-      title="Font Size"
-      className="font-scale-panel"
-      rowClassName="font-scale-row"
-      setting={useDeviceSetting(DEVICE_SETTINGS.fontScale)}
-      options={FONT_SCALE_PRESETS.map((scale) => ({
-        value: scale,
-        label: `${Math.round(scale * 100)}%`,
-      }))}
-      isSelected={(value, option) => value !== null && Math.abs(value - option) < 0.01}
-    />
-  );
-}
+export const FontScalePanel = createSettingPanel({
+  title: "Font Size",
+  className: "font-scale-panel",
+  rowClassName: "font-scale-row",
+  setting: DEVICE_SETTINGS.fontScale,
+  options: FONT_SCALE_PRESETS.map((value) => ({ value, label: `${Math.round(value * 100)}%` })),
+  isSelected: (value, option) => value !== null && Math.abs(value - option) < 0.01,
+});
 
-export function NetworkPanel() {
-  return (
-    <SettingPanel
-      title="Network"
-      className="network-panel"
-      rowClassName="segmented-row network-row"
-      setting={useDeviceSetting(DEVICE_SETTINGS.network)}
-      options={[
-        { value: true, label: "On" },
-        { value: false, label: "Off" },
-      ]}
-    />
-  );
-}
+export const NetworkPanel = createSettingPanel({
+  title: "Network",
+  className: "network-panel",
+  rowClassName: "segmented-row network-row",
+  setting: DEVICE_SETTINGS.network,
+  options: [
+    { value: true, label: "On" },
+    { value: false, label: "Off" },
+  ],
+});
 
-function DeviceRow({
+const DeviceRow = memo(function DeviceRow({
   device,
   sessionStatus,
   busy,
-  onSelect,
-  onStart,
-  onStop,
+  onAction,
 }: {
   device: GridDevice;
   sessionStatus: SessionStatus;
   busy: BusyAction | undefined;
-  onSelect: () => void;
-  onStart: () => void;
-  onStop: () => void;
+  onAction: (device: GridDevice, action: BusyAction) => void;
 }) {
   const isLiveCurrent = device.current && sessionStatus === "streaming";
   const status = device.current ? sessionStatus : device.state;
@@ -268,7 +229,7 @@ function DeviceRow({
         type="button"
         className="device-row-main"
         disabled={!device.canSelect || Boolean(busy) || isLiveCurrent}
-        onClick={onSelect}
+        onClick={() => onAction(device, "select")}
       >
         <span className="device-kind" title={device.kind}>{title}</span>
         <span className="device-name">{device.name}</span>
@@ -277,16 +238,16 @@ function DeviceRow({
       <div className="device-row-actions">
         <code>{busy ?? status}</code>
         {device.canStart ? (
-          <button disabled={Boolean(busy)} onClick={onStart}>
+          <button disabled={Boolean(busy)} onClick={() => onAction(device, "start")}>
             Start
           </button>
         ) : null}
         {device.canStop ? (
-          <button disabled={Boolean(busy)} onClick={onStop}>
+          <button disabled={Boolean(busy)} onClick={() => onAction(device, "stop")}>
             Stop
           </button>
         ) : null}
       </div>
     </div>
   );
-}
+});

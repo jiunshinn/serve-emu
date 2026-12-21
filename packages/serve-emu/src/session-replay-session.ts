@@ -1,33 +1,15 @@
-import type { Gesture } from "./input.ts";
-import type { GeoFix } from "./location.ts";
-import type { FoldPosture } from "./shared/foldable-contracts.ts";
-import {
-  SessionReplayConflictError,
-  type ReplayHandlers,
-} from "./session-recorder.ts";
+import { replayAbortReason, SessionReplayConflictError, type ReplayHandlers } from "./session-recorder.ts";
 
-type SessionReplayHandlersOpts = {
+type SessionReplayHandlersOpts = ReplayHandlers & {
   generation: number;
   getGeneration: () => number;
-  dispatchGesture: (
-    gesture: Gesture,
-    signal: AbortSignal,
-  ) => Promise<void> | void;
-  setLocation: (fix: GeoFix, signal: AbortSignal) => Promise<void> | void;
-  setPosture?: (posture: FoldPosture, signal: AbortSignal) => Promise<void> | void;
 };
-
-function abortReason(signal: AbortSignal): Error {
-  return signal.reason instanceof Error
-    ? signal.reason
-    : new DOMException("session replay cancelled", "AbortError");
-}
 
 export function createSessionReplayHandlers(
   opts: SessionReplayHandlersOpts,
 ): ReplayHandlers {
   const assertCurrent = (signal: AbortSignal) => {
-    if (signal.aborted) throw abortReason(signal);
+    if (signal.aborted) throw replayAbortReason(signal);
     if (opts.generation !== opts.getGeneration()) {
       throw new SessionReplayConflictError(
         "device session changed during session replay",
@@ -35,24 +17,16 @@ export function createSessionReplayHandlers(
     }
   };
 
-  const setPosture = opts.setPosture;
+  const guard = <T>(apply: (value: T, signal: AbortSignal) => void | Promise<void>) =>
+    async (value: T, signal: AbortSignal) => {
+      assertCurrent(signal);
+      await apply(value, signal);
+      assertCurrent(signal);
+    };
+
   return {
-    dispatchGesture: async (gesture, signal) => {
-      assertCurrent(signal);
-      await opts.dispatchGesture(gesture, signal);
-      assertCurrent(signal);
-    },
-    setLocation: async (fix, signal) => {
-      assertCurrent(signal);
-      await opts.setLocation(fix, signal);
-      assertCurrent(signal);
-    },
-    ...(setPosture && {
-      setPosture: async (posture: FoldPosture, signal: AbortSignal) => {
-        assertCurrent(signal);
-        await setPosture(posture, signal);
-        assertCurrent(signal);
-      },
-    }),
+    dispatchGesture: guard((gesture, signal) => opts.dispatchGesture(gesture, signal)),
+    setLocation: guard((fix, signal) => opts.setLocation(fix, signal)),
+    ...(opts.setPosture && { setPosture: guard(opts.setPosture) }),
   };
 }

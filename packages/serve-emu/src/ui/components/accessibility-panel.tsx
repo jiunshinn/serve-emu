@@ -1,12 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
-import type {
-  AccessibilityNode,
-  AccessibilitySelector,
-} from "../../shared/api-contracts";
+import type { AccessibilityNode } from "../../shared/api-contracts";
+import { selectorForNode } from "../../shared/accessibility-selector";
 import { apiErrorMessage, apiRequest } from "../lib/api-client";
-import { useDeviceSessionSnapshot } from "../lib/device-session-store";
-import { usePoll } from "../lib/use-poll";
+import { useDevicePoll } from "../lib/use-poll";
 import { AccessibilityNodeList } from "./accessibility-node-list";
+import { PanelHeading } from "./panel-fields";
 
 type Props = {
   enabled: boolean;
@@ -17,40 +15,6 @@ type Props = {
   onHighlight: (id: string | null) => void;
 };
 
-function preferredSelectorForNode(node: AccessibilityNode): AccessibilitySelector {
-  if (node.resourceId) return { resourceId: node.resourceId };
-  if (node.contentDescription) return { contentDescription: node.contentDescription };
-  if (node.text) return { text: node.text };
-  if (node.className || node.packageName) {
-    return {
-      className: node.className || undefined,
-      packageName: node.packageName || undefined,
-      clickable: node.clickable,
-      enabled: node.enabled,
-    };
-  }
-  return { id: node.id };
-}
-
-function nodesMatchingSelector(
-  nodes: AccessibilityNode[],
-  selector: AccessibilitySelector,
-): AccessibilityNode[] {
-  return nodes.filter((candidate) =>
-    Object.entries(selector).every(([key, value]) => {
-      if (key === "index" || value === undefined) return true;
-      return candidate[key as keyof AccessibilityNode] === value;
-    })
-  );
-}
-
-function selectorForNode(node: AccessibilityNode, nodes: AccessibilityNode[]): AccessibilitySelector {
-  const selector = preferredSelectorForNode(node);
-  const matches = nodesMatchingSelector(nodes, selector);
-  if (matches.length > 1) selector.index = matches.indexOf(node);
-  return selector;
-}
-
 export function AccessibilityPanel({
   enabled,
   nodes,
@@ -60,11 +24,10 @@ export function AccessibilityPanel({
   onHighlight,
 }: Props) {
   const [status, setStatus] = useState("AX off");
-  const deviceSession = useDeviceSessionSnapshot();
 
-  const { refresh } = usePoll({
-    enabled: enabled && !deviceSession.transitioning,
-    poll: ({ signal }) => {
+  const { refresh, session: deviceSession } = useDevicePoll({
+    enabled,
+    task: ({ signal }) => {
       setStatus("Reading...");
       return apiRequest("/api/accessibility", { method: "GET", cache: "no-store", signal });
     },
@@ -74,7 +37,6 @@ export function AccessibilityPanel({
     },
     onError: (error) => setStatus(apiErrorMessage(error)),
     intervalMs: 3000,
-    pollKey: deviceSession.revision,
   });
 
   useEffect(() => {
@@ -100,10 +62,7 @@ export function AccessibilityPanel({
 
   return (
     <section className="tool-panel accessibility-panel">
-      <div className="panel-heading">
-        <h2>Accessibility</h2>
-        <div className="location-status">{status}</div>
-      </div>
+      <PanelHeading title="Accessibility">{status}</PanelHeading>
       <div className="panel-actions ax-actions">
         <button onClick={() => onEnabledChange(!enabled)}>{enabled ? "Hide" : "Show"}</button>
         <button onClick={() => void refresh()} disabled={!enabled}>

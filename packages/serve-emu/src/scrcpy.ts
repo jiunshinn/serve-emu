@@ -5,6 +5,8 @@ import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { SCRCPY_VERSION, ensureScrcpyServer } from "../scripts/fetch-scrcpy.ts";
 import {
+  abortError,
+  watchAbort,
   adbCommandFailure,
   adbOperation,
   isConnectionClosed,
@@ -184,10 +186,6 @@ function randomScid(): string {
     .padStart(8, "0");
 }
 
-function abortError(signal: AbortSignal, fallback: string): Error {
-  return signal.reason instanceof Error ? signal.reason : new Error(fallback);
-}
-
 function throwIfAborted(signal: AbortSignal, fallback: string): void {
   if (signal.aborted) throw abortError(signal, fallback);
 }
@@ -217,7 +215,7 @@ function runtimeFor(deps: ScrcpyDependencies): ScrcpyRuntime {
 
 async function withDeadline<T>(
   runtime: ScrcpyRuntime,
-  parentSignal: AbortSignal | undefined,
+  parentSignal: AbortSignal,
   timeoutMs: number,
   label: string,
   operation: (signal: AbortSignal) => Promise<T>,
@@ -226,107 +224,34 @@ async function withDeadline<T>(
     new Error(`${label} timed out after ${timeoutMs}ms`),
 ): Promise<T> {
   const controller = new AbortController();
-  const abortFromParent = () =>
-    controller.abort(abortError(parentSignal!, `${label} aborted`));
-  parentSignal?.addEventListener("abort", abortFromParent, { once: true });
-  if (parentSignal?.aborted) abortFromParent();
-  const timer = runtime.setTimer(
-    () => controller.abort(timeoutError()),
-    timeoutMs,
-  );
-
+  const { signal } = controller;
+  const fallback = `${label} aborted`;
+  const abortFromParent = () => controller.abort(abortError(parentSignal, fallback));
+  parentSignal.addEventListener("abort", abortFromParent, { once: true });
+  if (parentSignal.aborted) abortFromParent();
+  const timer = runtime.setTimer(() => controller.abort(timeoutError()), timeoutMs);
   try {
-    throwIfAborted(controller.signal, `${label} aborted`);
-    const operationPromise = Promise.resolve().then(() =>
-      operation(controller.signal),
-    );
-    const aborted = new Promise<never>((_resolve, reject) => {
-      const onAbort = () =>
-        reject(abortError(controller.signal, `${label} aborted`));
-      controller.signal.addEventListener("abort", onAbort, { once: true });
-      operationPromise.then(
-        () => controller.signal.removeEventListener("abort", onAbort),
-        () => controller.signal.removeEventListener("abort", onAbort),
-      );
-      if (controller.signal.aborted) onAbort();
-    });
-
+    throwIfAborted(signal, fallback);
+    const pending = Promise.resolve().then(() => operation(signal));
+    const abort = watchAbort(signal, fallback);
+    pending.then(abort.dispose, abort.dispose);
     try {
-      return await Promise.race([operationPromise, aborted]);
-    } catch (err) {
-      if (controller.signal.aborted && settleAfterAbortMs > 0) {
-        let settleTimer: ReturnType<typeof setTimeout> | null = null;
-        await Promise.race([
-          operationPromise.then(
-            () => undefined,
-            () => undefined,
-          ),
-          new Promise<void>((resolve) => {
-            settleTimer = runtime.setTimer(resolve, settleAfterAbortMs);
-          }),
-        ]);
-        if (settleTimer) runtime.clearTimer(settleTimer);
-        throw abortError(controller.signal, `${label} aborted`);
-      }
-      throw err;
+      return await Promise.race([pending, abort.promise]);
+    } catch (error) {
+      if (!signal.aborted || settleAfterAbortMs <= 0) throw error;
+      // Allow a cancelled adb mutation to settle before rollback, but never
+      // let an unresponsive child block cleanup indefinitely.
+      const settled = pending.then(() => {}, () => {});
+      const grace = Promise.withResolvers<void>();
+      const settleTimer = runtime.setTimer(grace.resolve, settleAfterAbortMs);
+      await Promise.race([settled, grace.promise]);
+      if (settleTimer) runtime.clearTimer(settleTimer);
+      throw abortError(signal, fallback);
     }
   } finally {
     runtime.clearTimer(timer);
-    parentSignal?.removeEventListener("abort", abortFromParent);
+    parentSignal.removeEventListener("abort", abortFromParent);
   }
-}
-
-/**
- * A scrcpy startup step's adb failure. Its arguments (the host jar path for
- * `push`) and output stay in `message` for the server log; API responses only
- * name the subcommand.
- */
-function commandFailure(
-  serial: string,
-  args: string[],
-  result: AdbCommandResult,
-): CommandFailureError {
-  return adbCommandFailure(
-    adbOperation(args),
-    result,
-    `adb -s ${serial} ${args.join(" ")}`,
-  );
-}
-
-async function runAdbRaw(
-  runtime: ScrcpyRuntime,
-  serial: string,
-  args: string[],
-  timeoutMs: number,
-  signal?: AbortSignal,
-): Promise<AdbCommandResult> {
-  return withDeadline(
-    runtime,
-    signal,
-    timeoutMs,
-    `adb ${args.join(" ")}`,
-    (commandSignal) =>
-      runtime.runAdb(serial, args, { timeoutMs, signal: commandSignal }),
-    ADB_CANCELLATION_SETTLE_MS,
-    () =>
-      new CommandFailureError(
-        "adb-timeout",
-        `${adbOperation(args)} timed out`,
-        `adb -s ${serial} ${args.join(" ")} timed out after ${timeoutMs}ms`,
-      ),
-  );
-}
-
-async function runAdbChecked(
-  runtime: ScrcpyRuntime,
-  serial: string,
-  args: string[],
-  timeoutMs: number,
-  signal?: AbortSignal,
-): Promise<string> {
-  const result = await runAdbRaw(runtime, serial, args, timeoutMs, signal);
-  if (result.status !== 0) throw commandFailure(serial, args, result);
-  return result.stdout;
 }
 
 function forwardedPorts(
@@ -344,139 +269,7 @@ function forwardedPorts(
   return ports;
 }
 
-async function forwardAbstractSocket(
-  runtime: ScrcpyRuntime,
-  timeouts: ScrcpyTimeouts,
-  serial: string,
-  target: string,
-  signal: AbortSignal,
-): Promise<number> {
-  const dynamicArgs = ["forward", "tcp:0", target];
-  const dynamic = await runAdbRaw(
-    runtime,
-    serial,
-    dynamicArgs,
-    timeouts.forwardMs,
-    signal,
-  );
-  if (dynamic.status === 0) {
-    const direct = Number(dynamic.stdout.trim());
-    if (Number.isInteger(direct) && direct > 0) return direct;
-    const listed = await runAdbRaw(
-      runtime,
-      serial,
-      ["forward", "--list"],
-      timeouts.forwardMs,
-      signal,
-    );
-    if (listed.status === 0) {
-      const [port] = forwardedPorts(listed.stdout, serial, target);
-      if (port) return port;
-    }
-  }
-
-  // A lost device fails every fixed port the same way: report it at once.
-  if (isDeviceUnavailable(dynamic)) {
-    throw commandFailure(serial, dynamicArgs, dynamic);
-  }
-  let lastError =
-    dynamic.stderr?.trim() ||
-    dynamic.error?.message ||
-    "adb did not return a forwarded port";
-  for (let attempt = 0; attempt < 5; attempt++) {
-    throwIfAborted(signal, "adb forward aborted");
-    const port = runtime.pickPort();
-    const fixedArgs = [
-      "forward",
-      "--no-rebind",
-      `tcp:${port}`,
-      target,
-    ];
-    const fixed = await runAdbRaw(
-      runtime,
-      serial,
-      fixedArgs,
-      timeouts.forwardMs,
-      signal,
-    );
-    if (fixed.status === 0) return port;
-    if (isDeviceUnavailable(fixed)) {
-      throw commandFailure(serial, fixedArgs, fixed);
-    }
-    lastError = fixed.stderr?.trim() || fixed.error?.message || lastError;
-  }
-  throw new CommandFailureError(
-    "adb-failed",
-    "adb forward failed",
-    `${target}: ${lastError}`,
-  );
-}
-
-async function removeForwards(
-  runtime: ScrcpyRuntime,
-  timeouts: ScrcpyTimeouts,
-  serial: string,
-  target: string,
-  knownPort: number | null,
-): Promise<void> {
-  const cleanupController = new AbortController();
-  const ports = new Set<number>(knownPort === null ? [] : [knownPort]);
-  const errors: unknown[] = [];
-  try {
-    const listed = await runAdbRaw(
-      runtime,
-      serial,
-      ["forward", "--list"],
-      timeouts.cleanupMs,
-      cleanupController.signal,
-    );
-    if (listed.status === 0) {
-      for (const port of forwardedPorts(listed.stdout, serial, target)) {
-        ports.add(port);
-      }
-    } else if (!isDeviceUnavailable(listed)) {
-      errors.push(
-        commandFailure(serial, ["forward", "--list"], listed),
-      );
-    }
-  } catch (err) {
-    errors.push(err);
-  }
-
-  const removals = await Promise.allSettled(
-    Array.from(ports, async (port) => {
-      const args = ["forward", "--remove", `tcp:${port}`];
-      const result = await runAdbRaw(
-        runtime,
-        serial,
-        args,
-        timeouts.cleanupMs,
-        cleanupController.signal,
-      );
-      if (
-        result.status !== 0 &&
-        !isDeviceUnavailable(result) &&
-        !/(?:cannot remove listener|listener .* not found)/i.test(
-          result.stderr ?? "",
-        )
-      ) {
-        throw commandFailure(serial, args, result);
-      }
-    }),
-  );
-  for (const removal of removals) {
-    if (removal.status === "rejected") errors.push(removal.reason);
-  }
-  if (errors.length > 0) {
-    throw new AggregateError(
-      errors,
-      `Failed to remove adb forwards for ${target}`,
-    );
-  }
-}
-
 type DeviceJarPaths = {
-  cache: string;
   temporary: string;
   working: string;
 };
@@ -488,128 +281,175 @@ function cacheMatches(probe: AdbCommandResult, fingerprint: string): boolean {
   return digest.toLowerCase() === fingerprint.toLowerCase();
 }
 
-async function prepareDeviceServerJar(
+/**
+ * One scrcpy launch owns a working jar and a forward. Remember each resource
+ * before the first adb mutation, since even a timed-out command may succeed.
+ * Cleanup uses fresh signals so a cancelled startup can still roll back.
+ */
+function scrcpyDevice(
   runtime: ScrcpyRuntime,
   timeouts: ScrcpyTimeouts,
   serial: string,
-  localJar: string,
-  fingerprint: string,
-  paths: DeviceJarPaths,
-  signal: AbortSignal,
-): Promise<void> {
-  // Reuse the cache only if its bytes are exactly the local jar. A file under
-  // the cache name can still be empty or truncated: a hard emulator stop
-  // after the rename can lose data that was never flushed (#121). A device
-  // without sha256sum simply re-pushes.
-  const probe = await runAdbRaw(
-    runtime,
-    serial,
-    ["shell", "sha256sum", paths.cache],
-    timeouts.copyMs,
-    signal,
-  );
-  if (!cacheMatches(probe, fingerprint)) {
-    await runAdbChecked(
+  scid: string,
+  startup: AbortSignal,
+) {
+  const name = `scrcpy_${scid}`;
+  const target = `localabstract:${name}`;
+  let paths: DeviceJarPaths | null = null;
+  let forwardAttempted = false;
+
+  // Full arguments and output stay in the server log. Only name the adb
+  // subcommand in errors that can reach a client.
+  const failure = (args: string[], result: AdbCommandResult) =>
+    adbCommandFailure(adbOperation(args), result, `adb -s ${serial} ${args.join(" ")}`);
+
+  const adb = async (args: string[], timeoutMs: number, signal = startup) => {
+    const command = args.join(" ");
+    return withDeadline(
       runtime,
-      serial,
-      ["push", localJar, paths.temporary],
-      timeouts.pushMs,
       signal,
+      timeoutMs,
+      `adb ${command}`,
+      (signal) => runtime.runAdb(serial, args, { timeoutMs, signal }),
+      ADB_CANCELLATION_SETTLE_MS,
+      () => new CommandFailureError(
+        "adb-timeout",
+        `${adbOperation(args)} timed out`,
+        `adb -s ${serial} ${command} timed out after ${timeoutMs}ms`,
+      ),
     );
-    // Flush the pushed bytes before the rename publishes them under the
-    // cache name. Best effort: a slow or failed sync must not fail a start
-    // whose push succeeded, and the sha256 check repairs a bad cache entry on
-    // the next start. An abort still stops startup.
+  };
+
+  const checked = async (args: string[], timeout = timeouts.copyMs) => {
+    const result = await adb(args, timeout);
+    if (result.status !== 0) throw failure(args, result);
+  };
+
+  async function prepareJar(localJar: string, fingerprint: string) {
+    const cache = `${DEVICE_JAR_CACHE_PATH}-${fingerprint.slice(0, 24)}`;
+    const temporary = `${cache}.${scid}.tmp`;
+    const working = `/data/local/tmp/serve-emu-scrcpy-${scid}.jar`;
+    paths = { temporary, working };
+
+    // A hard emulator stop can leave the cache truncated (#121). Check its
+    // bytes before reuse. Devices without sha256sum simply re-push.
+    const probe = await adb(["shell", "sha256sum", cache], timeouts.copyMs);
+    if (!cacheMatches(probe, fingerprint)) {
+      await checked(["push", localJar, temporary], timeouts.pushMs);
+      // Flush before publishing. A failed sync is harmless because the next
+      // launch verifies the digest, but an abort must still stop startup.
+      try {
+        await checked(["shell", "sync"]);
+      } catch (error) {
+        if (startup.aborted) throw error;
+      }
+      await checked(["shell", "mv", "-f", temporary, cache]);
+    }
+    await checked(["shell", "cp", cache, working]);
+    return working;
+  }
+
+  async function forward() {
+    forwardAttempted = true;
+    const args = ["forward", "tcp:0", target];
+    const dynamic = await adb(args, timeouts.forwardMs);
+    if (dynamic.status === 0) {
+      const direct = Number(dynamic.stdout.trim());
+      if (Number.isInteger(direct) && direct > 0) return direct;
+      const listed = await adb(["forward", "--list"], timeouts.forwardMs);
+      if (listed.status === 0) {
+        const [found] = forwardedPorts(listed.stdout, serial, target);
+        if (found) return found;
+      }
+    }
+
+    // A lost device fails every fixed port the same way. Report it at once.
+    if (isDeviceUnavailable(dynamic)) throw failure(args, dynamic);
+    let lastError = dynamic.stderr?.trim() || dynamic.error?.message ||
+      "adb did not return a forwarded port";
+    for (let attempt = 0; attempt < 5; attempt++) {
+      throwIfAborted(startup, "adb forward aborted");
+      const candidate = runtime.pickPort();
+      const fixedArgs = ["forward", "--no-rebind", `tcp:${candidate}`, target];
+      const fixed = await adb(fixedArgs, timeouts.forwardMs);
+      if (fixed.status === 0) return candidate;
+      if (isDeviceUnavailable(fixed)) throw failure(fixedArgs, fixed);
+      lastError = fixed.stderr?.trim() || fixed.error?.message || lastError;
+    }
+    throw new CommandFailureError("adb-failed", "adb forward failed", `${target}: ${lastError}`);
+  }
+
+  async function removeForwards(knownPort: number | null) {
+    const { signal } = new AbortController();
+    const ports = new Set<number>(knownPort === null ? [] : [knownPort]);
+    const errors: unknown[] = [];
+    const list = ["forward", "--list"];
     try {
-      await runAdbChecked(
-        runtime,
-        serial,
-        ["shell", "sync"],
-        timeouts.copyMs,
-        signal,
-      );
-    } catch (error) {
-      if (signal?.aborted) throw error;
+      const listed = await adb(list, timeouts.cleanupMs, signal);
+      if (listed.status === 0) {
+        for (const port of forwardedPorts(listed.stdout, serial, target)) ports.add(port);
+      } else if (!isDeviceUnavailable(listed)) {
+        errors.push(failure(list, listed));
+      }
+    } catch (err) {
+      errors.push(err);
     }
-    await runAdbChecked(
-      runtime,
-      serial,
-      ["shell", "mv", "-f", paths.temporary, paths.cache],
-      timeouts.copyMs,
-      signal,
-    );
-  }
-  await runAdbChecked(
-    runtime,
-    serial,
-    ["shell", "cp", paths.cache, paths.working],
-    timeouts.copyMs,
-    signal,
-  );
-}
 
-async function removeWorkingJars(
-  runtime: ScrcpyRuntime,
-  timeouts: ScrcpyTimeouts,
-  serial: string,
-  paths: DeviceJarPaths,
-): Promise<void> {
-  const cleanupController = new AbortController();
-  const args = ["shell", "rm", "-f", paths.temporary, paths.working];
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const result = await runAdbRaw(
-      runtime,
-      serial,
-      args,
-      timeouts.cleanupMs,
-      cleanupController.signal,
-    );
-    if (result.status === 0) return;
-    // ADB occasionally closes the first shell channel immediately after the
-    // long-running app_process channel exits. `rm -f` is idempotent, so retry
-    // once to distinguish that transport race from a real cleanup failure.
-    if (attempt === 0 && isConnectionClosed(result)) {
-      await runtime.sleep(100, cleanupController.signal);
-      continue;
+    const removals = await Promise.allSettled(Array.from(ports, async (port) => {
+      const args = ["forward", "--remove", `tcp:${port}`];
+      const result = await adb(args, timeouts.cleanupMs, signal);
+      if (result.status === 0 || isDeviceUnavailable(result)) return;
+      if (!/(?:cannot remove listener|listener .* not found)/i.test(result.stderr ?? "")) {
+        throw failure(args, result);
+      }
+    }));
+    for (const removal of removals) {
+      if (removal.status === "rejected") errors.push(removal.reason);
     }
-    if (isDeviceUnavailable(result)) return;
-    throw commandFailure(serial, args, result);
+    if (errors.length) throw new AggregateError(errors, `Failed to remove adb forwards for ${target}`);
   }
-}
 
-async function waitForAbstractSocketAsync(
-  runtime: ScrcpyRuntime,
-  timeouts: ScrcpyTimeouts,
-  serial: string,
-  name: string,
-  signal: AbortSignal,
-): Promise<void> {
-  let closedBefore = false;
-  while (true) {
-    throwIfAborted(signal, `waiting for @${name} aborted`);
-    const result = await runAdbRaw(
-      runtime,
-      serial,
-      ["shell", "cat", "/proc/net/unix"],
-      timeouts.socketPollMs,
-      signal,
-    );
-    if (result.status === 0 && result.stdout.includes(`@${name}`)) return;
-    // Only a failed poll can say the device is gone: a successful one's
-    // stdout is the socket table. A single `closed` is the transport race
-    // removeWorkingJars also retries, so only a repeated one fails startup.
-    const failed = result.status !== 0;
-    const closed = failed && isConnectionClosed(result);
-    if (failed && isDeviceUnavailable(result) && (!closed || closedBefore)) {
-      throw commandFailure(
-        serial,
-        ["shell", "cat", "/proc/net/unix"],
-        result,
-      );
+  async function removeWorkingJars({ temporary, working }: DeviceJarPaths) {
+    const { signal } = new AbortController();
+    const args = ["shell", "rm", "-f", temporary, working];
+    let result = await adb(args, timeouts.cleanupMs, signal);
+    // The first shell channel can close just after app_process exits.
+    // Retry this idempotent removal once on that transport race.
+    if (result.status !== 0 && isConnectionClosed(result)) {
+      await runtime.sleep(100, signal);
+      result = await adb(args, timeouts.cleanupMs, signal);
     }
-    closedBefore = closed;
-    await runtime.sleep(100, signal);
+    if (result.status !== 0 && !isDeviceUnavailable(result)) throw failure(args, result);
   }
+
+  async function waitForSocket(signal: AbortSignal) {
+    let closedBefore = false;
+    while (true) {
+      throwIfAborted(signal, `waiting for @${name} aborted`);
+      const args = ["shell", "cat", "/proc/net/unix"];
+      const result = await adb(args, timeouts.socketPollMs, signal);
+      if (result.status === 0 && result.stdout.includes(`@${name}`)) return;
+      // One "closed" can be a transport race. Only a failed poll can
+      // report a lost device, since successful stdout is the socket table.
+      const failed = result.status !== 0;
+      const closed = failed && isConnectionClosed(result);
+      if (failed && isDeviceUnavailable(result) && (!closed || closedBefore)) {
+        throw failure(args, result);
+      }
+      closedBefore = closed;
+      await runtime.sleep(100, signal);
+    }
+  }
+
+  return {
+    prepareJar,
+    forward,
+    waitForSocket,
+    cleanup: (knownPort: number | null) => Promise.allSettled([
+      forwardAttempted ? removeForwards(knownPort) : Promise.resolve(),
+      paths ? removeWorkingJars(paths) : Promise.resolve(),
+    ]),
+  };
 }
 
 const MAX_READER_BUFFER_BYTES = 32 * 1024 * 1024;
@@ -692,42 +532,28 @@ export class FramedReader {
     this.ended = true;
     while (this.waiters.length) {
       const w = this.waiters.shift()!;
-      const clean = w.kind === "header" && this.total === 0;
-      w.reject(
-        clean
-          ? new ScrcpyStreamError(
-              "clean-eof",
-              "scrcpy video stream ended cleanly",
-            )
-          : new ScrcpyStreamError(
-              w.kind === "header" ? "truncated-header" : "truncated-payload",
-              `scrcpy stream ended mid-${w.kind} (needed ${w.n}, had ${this.total})`,
-              { needed: w.n, had: this.total },
-            ),
-      );
+      w.reject(this.endError(w.n, w.kind));
     }
+  }
+
+  private endError(needed: number, kind: ReadKind) {
+    const had = this.total;
+    if (kind === "header" && had === 0) {
+      return new ScrcpyStreamError("clean-eof", "scrcpy video stream ended cleanly");
+    }
+    return new ScrcpyStreamError(
+      kind === "header" ? "truncated-header" : "truncated-payload",
+      `scrcpy stream ended mid-${kind} (needed ${needed}, had ${had})`,
+      { needed, had },
+    );
   }
 
   read(n: number, kind: ReadKind): Promise<Buffer> {
     if (this.err) return Promise.reject(this.err);
-    if (this.ended && this.total < n) {
-      const clean = kind === "header" && this.total === 0;
-      return Promise.reject(
-        clean
-          ? new ScrcpyStreamError(
-              "clean-eof",
-              "scrcpy video stream ended cleanly",
-            )
-          : new ScrcpyStreamError(
-              kind === "header" ? "truncated-header" : "truncated-payload",
-              `scrcpy stream ended mid-${kind} (needed ${n}, had ${this.total})`,
-              { needed: n, had: this.total },
-            ),
-      );
-    }
+    if (this.ended && this.total < n) return Promise.reject(this.endError(n, kind));
     return new Promise((resolve, reject) => {
-      this.waiters.push({ n, kind, resolve, reject });
-      this.flush();
+      if (!this.waiters.length && this.total >= n) resolve(this.consume(n));
+      else this.waiters.push({ n, kind, resolve, reject });
     });
   }
 
@@ -890,56 +716,26 @@ export function parseVideoPreamble(buf: Buffer): {
   for (const offset of [0, 1]) {
     const streamMetaOffset = offset + 64;
 
-    if (streamMetaOffset + 16 <= buf.length) {
-      const codecId = buf.readUInt32BE(streamMetaOffset);
-      const sessionFlags = buf.readUInt32BE(streamMetaOffset + 4);
-      const width = buf.readUInt32BE(streamMetaOffset + 8);
-      const height = buf.readUInt32BE(streamMetaOffset + 12);
-      const codecName = CODEC_NAMES[codecId];
-      if (
-        codecName &&
-        (sessionFlags & 0x80000000) !== 0 &&
-        width >= 1 &&
-        height >= 1 &&
-        width <= 16_384 &&
-        height <= 16_384
-      ) {
-        const nameBuf = buf.subarray(offset, offset + 64);
-        const deviceName = nameBuf.toString("utf8").replace(/\0+$/, "");
-        return {
-          deviceName,
-          codecName,
-          width,
-          height,
-          protocol: 4,
-          extra: buf.subarray(streamMetaOffset + 16),
-        };
-      }
-    }
-
     if (streamMetaOffset + 12 > buf.length) continue;
-    const codecId = buf.readUInt32BE(streamMetaOffset);
-    const width = buf.readUInt32BE(streamMetaOffset + 4);
-    const height = buf.readUInt32BE(streamMetaOffset + 8);
-    const codecName = CODEC_NAMES[codecId];
-    if (
-      !codecName ||
-      width < 1 ||
-      height < 1 ||
-      width > 16_384 ||
-      height > 16_384
-    )
-      continue;
+    const codecName = CODEC_NAMES[buf.readUInt32BE(streamMetaOffset)];
+    if (!codecName) continue;
 
-    const nameBuf = buf.subarray(offset, offset + 64);
-    const deviceName = nameBuf.toString("utf8").replace(/\0+$/, "");
+    // A v4 session flag has its high bit set. A valid v3 width never does.
+    const firstWord = buf.readUInt32BE(streamMetaOffset + 4);
+    const protocol = firstWord & 0x80000000 ? 4 : 3;
+    const sizeOffset = streamMetaOffset + (protocol === 4 ? 8 : 4);
+    if (sizeOffset + 8 > buf.length) continue;
+    const width = protocol === 4 ? buf.readUInt32BE(sizeOffset) : firstWord;
+    const height = buf.readUInt32BE(sizeOffset + 4);
+    if (width < 1 || height < 1 || width > 16_384 || height > 16_384) continue;
+
     return {
-      deviceName,
+      deviceName: buf.toString("utf8", offset, streamMetaOffset).replace(/\0+$/, ""),
       codecName,
       width,
       height,
-      protocol: 3,
-      extra: buf.subarray(streamMetaOffset + 12),
+      protocol,
+      extra: buf.subarray(sizeOffset + 8),
     };
   }
 
@@ -970,20 +766,20 @@ export async function startScrcpy(
       : []),
   ];
   const scid = runtime.randomScid();
-  const forwardTarget = `localabstract:scrcpy_${scid}`;
   const startupController = new AbortController();
+  const { signal } = startupController;
+  const device = scrcpyDevice(runtime, timeouts, serial, scid, signal);
+  const checkStartup = () => throwIfAborted(signal, "scrcpy startup aborted");
+  const step = <T>(timeout: number, label: string, operation: (signal: AbortSignal) => Promise<T>) =>
+    withDeadline(runtime, signal, timeout, label, operation);
   let startupComplete = false;
-  let jarPreparationStarted = false;
-  let forwardAttempted = false;
-  let jarPaths: DeviceJarPaths | null = null;
   let localPort: number | null = null;
   let proc: ChildProcess | null = null;
   let childSettled = true;
-  let childDone: Promise<void> = Promise.resolve();
+  const childDone = Promise.withResolvers<void>();
   let videoSock: Socket | null = null;
   let controlSock: Socket | null = null;
   let closeTask: Promise<void> | null = null;
-  let closeWithReason!: (reason: Error) => Promise<void>;
 
   const externalAbort = () => {
     const reason = abortError(opts.signal!, "scrcpy startup aborted");
@@ -995,29 +791,27 @@ export async function startScrcpy(
     }
   };
 
-  closeWithReason = (reason: Error): Promise<void> => {
+  function closeWithReason(reason: Error): Promise<void> {
     if (closeTask) return closeTask;
     opts.signal?.removeEventListener("abort", externalAbort);
     startupController.abort(reason);
-    try {
-      videoSock?.destroy();
-    } catch {}
-    try {
-      controlSock?.destroy();
-    } catch {}
+    for (const socket of [videoSock, controlSock]) {
+      try {
+        socket?.destroy();
+      } catch {}
+    }
     // SIGTERM goes out now; the cleanup below waits for the exit (escalating
     // to SIGKILL) before removing forwards and jars.
     const stopping =
       proc && !childSettled
         ? terminateChild(proc, {
-            exited: childDone,
+            exited: childDone.promise,
             graceMs: timeouts.processExitMs,
             label: "scrcpy process",
             setTimer: runtime.setTimer,
             clearTimer: runtime.clearTimer,
           })
         : null;
-    const paths = jarPaths;
     closeTask = (async () => {
       const cleanupErrors: unknown[] = [];
       if (stopping) {
@@ -1027,81 +821,33 @@ export async function startScrcpy(
           cleanupErrors.push(error);
         }
       }
-      const cleanupResults = await Promise.allSettled([
-        forwardAttempted
-          ? removeForwards(
-              runtime,
-              timeouts,
-              serial,
-              forwardTarget,
-              localPort,
-            )
-          : Promise.resolve(),
-        jarPreparationStarted && paths
-          ? removeWorkingJars(runtime, timeouts, serial, paths)
-          : Promise.resolve(),
-      ]);
-      cleanupErrors.push(
-        ...cleanupResults.flatMap((result) =>
-          result.status === "rejected" ? [result.reason] : [],
-        ),
-      );
+      for (const result of await device.cleanup(localPort)) {
+        if (result.status === "rejected") cleanupErrors.push(result.reason);
+      }
       if (cleanupErrors.length > 0) {
         throw new AggregateError(cleanupErrors, "scrcpy cleanup failed");
       }
     })();
     return closeTask;
-  };
+  }
 
   opts.signal?.addEventListener("abort", externalAbort, { once: true });
   if (opts.signal?.aborted) externalAbort();
 
   try {
-    throwIfAborted(startupController.signal, "scrcpy startup aborted");
-    const jar = await withDeadline(
-      runtime,
-      startupController.signal,
-      timeouts.pushMs,
-      "locating scrcpy server",
-      () => runtime.ensureServer(),
+    checkStartup();
+    const jar = await step(timeouts.pushMs, "locating scrcpy server", () => runtime.ensureServer());
+    const fingerprint = await step(timeouts.pushMs, "hashing scrcpy server", () =>
+      runtime.serverFingerprint(jar),
     );
-    const fingerprint = await withDeadline(
-      runtime,
-      startupController.signal,
-      timeouts.pushMs,
-      "hashing scrcpy server",
-      () => runtime.serverFingerprint(jar),
-    );
-    const cacheKey = fingerprint.slice(0, 24);
-    jarPaths = {
-      cache: `${DEVICE_JAR_CACHE_PATH}-${cacheKey}`,
-      temporary: `${DEVICE_JAR_CACHE_PATH}-${cacheKey}.${scid}.tmp`,
-      working: `/data/local/tmp/serve-emu-scrcpy-${scid}.jar`,
-    };
-    jarPreparationStarted = true;
-    await prepareDeviceServerJar(
-      runtime,
-      timeouts,
-      serial,
-      jar,
-      fingerprint,
-      jarPaths,
-      startupController.signal,
-    );
-    throwIfAborted(startupController.signal, "scrcpy startup aborted");
-    forwardAttempted = true;
-    localPort = await forwardAbstractSocket(
-      runtime,
-      timeouts,
-      serial,
-      forwardTarget,
-      startupController.signal,
-    );
-    throwIfAborted(startupController.signal, "scrcpy startup aborted");
+    const workingJar = await device.prepareJar(jar, fingerprint);
+    checkStartup();
+    localPort = await device.forward();
+    checkStartup();
 
     proc = runtime.spawnAdb(serial, [
       "shell",
-      `CLASSPATH=${jarPaths.working}`,
+      `CLASSPATH=${workingJar}`,
       "app_process",
       "/",
       "com.genymobile.scrcpy.Server",
@@ -1125,27 +871,22 @@ export async function startScrcpy(
     ]);
     childSettled = false;
     let stderrTail = "";
-    childDone = new Promise<void>((resolve) => {
-      const settle = (startupError: Error) => {
-        if (childSettled) return;
-        childSettled = true;
-        resolve();
-        if (!startupComplete) startupController.abort(startupError);
-      };
-      proc!.once("error", (err) =>
-        settle(new Error(`scrcpy process failed during startup: ${err.message}`)),
-      );
-      proc!.once("exit", (code, signal) => {
-        // The server's stderr (often a Java stack trace) is echoed to our
-        // stderr and kept in the message, but stays out of the public message.
-        settle(
-          new CommandFailureError(
-            "adb-failed",
-            `scrcpy process exited during startup (code=${code ?? "null"}, signal=${signal ?? "none"})`,
-            stderrTail.trim() || undefined,
-          ),
-        );
-      });
+    const settle = (startupError: Error) => {
+      if (childSettled) return;
+      childSettled = true;
+      childDone.resolve();
+      if (!startupComplete) startupController.abort(startupError);
+    };
+    proc.once("error", (err) =>
+      settle(new Error(`scrcpy process failed during startup: ${err.message}`)),
+    );
+    proc.once("exit", (code, signal) => {
+      // A server stack trace belongs in the log, never the public message.
+      settle(new CommandFailureError(
+        "adb-failed",
+        `scrcpy process exited during startup (code=${code ?? "null"}, signal=${signal ?? "none"})`,
+        stderrTail.trim() || undefined,
+      ));
     });
     proc.stdout?.on("data", (b: Buffer) =>
       process.stdout.write(`[scrcpy] ${b}`),
@@ -1155,52 +896,31 @@ export async function startScrcpy(
       process.stderr.write(`[scrcpy] ${b}`);
     });
 
-    await withDeadline(
-      runtime,
-      startupController.signal,
+    await step(
       timeouts.socketReadyMs,
       `waiting for scrcpy abstract socket @scrcpy_${scid}`,
-      (signal) =>
-        waitForAbstractSocketAsync(
-          runtime,
-          timeouts,
-          serial,
-          `scrcpy_${scid}`,
-          signal,
-        ),
+      device.waitForSocket,
     );
 
-    videoSock = await withDeadline(
-      runtime,
-      startupController.signal,
-      timeouts.connectMs,
-      "connecting scrcpy video socket",
-      (signal) => runtime.connect(localPort!, timeouts.connectMs, signal),
-    );
+    const connect = (channel: "video" | "control") =>
+      step(timeouts.connectMs, `connecting scrcpy ${channel} socket`, (signal) =>
+        runtime.connect(localPort!, timeouts.connectMs, signal),
+      );
+    videoSock = await connect("video");
     // Listen before the next await. Bun drops socket data that arrives while
     // no `data` listener is attached (#162), and scrcpy writes to the video
     // socket early: the dummy byte on accept, and the device name as soon as
     // it accepts the control socket, which can be before this side resumes.
     const reader = new FramedReader(videoSock);
-    throwIfAborted(startupController.signal, "scrcpy startup aborted");
-    controlSock = await withDeadline(
-      runtime,
-      startupController.signal,
-      timeouts.connectMs,
-      "connecting scrcpy control socket",
-      (signal) => runtime.connect(localPort!, timeouts.connectMs, signal),
-    );
-    throwIfAborted(startupController.signal, "scrcpy startup aborted");
+    checkStartup();
+    controlSock = await connect("control");
+    checkStartup();
     controlSock.on("data", () => {});
 
-    const preambleBytes = await withDeadline(
-      runtime,
-      startupController.signal,
-      timeouts.preambleMs,
-      "reading scrcpy video preamble",
-      () => reader.read(81, "header"),
+    const preambleBytes = await step(timeouts.preambleMs, "reading scrcpy video preamble", () =>
+      reader.read(81, "header"),
     );
-    throwIfAborted(startupController.signal, "scrcpy startup aborted");
+    checkStartup();
     const preamble = parseVideoPreamble(preambleBytes);
     if (preamble.codecName !== "h264") {
       throw new ScrcpyStreamError(

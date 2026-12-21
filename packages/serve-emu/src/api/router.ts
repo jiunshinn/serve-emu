@@ -1,14 +1,8 @@
 import { ApiError, apiErrorResponse } from "./api-error.ts";
 import { toApiError } from "./error-mapping.ts";
 
-export type ApiMethod =
-  | "GET"
-  | "HEAD"
-  | "POST"
-  | "PUT"
-  | "PATCH"
-  | "DELETE"
-  | "OPTIONS";
+const METHOD_ORDER = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] as const;
+export type ApiMethod = (typeof METHOD_ORDER)[number];
 
 export type ApiRouteContext<Deps> = {
   readonly request: Request;
@@ -45,22 +39,8 @@ export type ApiRouterOptions = {
 
 export type ApiRouter<Deps> = {
   readonly routes: readonly ApiRoute<Deps>[];
-  handle(request: Request, deps: Deps): Promise<Response | null>;
+  handle(request: Request, deps: Deps, url?: URL): Promise<Response | null>;
 };
-
-const METHOD_ORDER: readonly ApiMethod[] = [
-  "GET",
-  "HEAD",
-  "POST",
-  "PUT",
-  "PATCH",
-  "DELETE",
-  "OPTIONS",
-];
-
-const METHOD_RANK = new Map<string, number>(
-  METHOD_ORDER.map((method, index) => [method, index]),
-);
 
 const defaultApiPath = (pathname: string): boolean =>
   pathname === "/api" || pathname.startsWith("/api/");
@@ -75,7 +55,7 @@ function validateRoute<Deps>(route: ApiRoute<Deps>): void {
       `API route path must be an absolute pathname: ${route.path}`,
     );
   }
-  if (!METHOD_RANK.has(route.method)) {
+  if (!METHOD_ORDER.includes(route.method)) {
     throw new TypeError(`Unsupported API method: ${route.method}`);
   }
   if (typeof route.handler !== "function") {
@@ -83,12 +63,6 @@ function validateRoute<Deps>(route: ApiRoute<Deps>): void {
       `API route handler must be a function: ${route.method} ${route.path}`,
     );
   }
-}
-
-function sortedMethods<Deps>(routes: readonly ApiRoute<Deps>[]): ApiMethod[] {
-  return routes
-    .map((route) => route.method)
-    .sort((a, b) => (METHOD_RANK.get(a) ?? 99) - (METHOD_RANK.get(b) ?? 99));
 }
 
 function logServerError(
@@ -117,19 +91,18 @@ export function createApiRouter<Deps>(
   const routes = Object.freeze(
     definitions.map((route) => Object.freeze({ ...route })),
   );
-  const routesByPath = new Map<string, ApiRoute<Deps>[]>();
-  const registered = new Set<string>();
+  const routesByPath = new Map<string, Map<string, ApiRoute<Deps>>>();
 
   for (const route of routes) {
     validateRoute(route);
-    const key = `${route.method} ${route.path}`;
-    if (registered.has(key)) {
-      throw new TypeError(`Duplicate API route: ${key}`);
+    let methods = routesByPath.get(route.path);
+    if (!methods) {
+      methods = new Map();
+      routesByPath.set(route.path, methods);
+    } else if (methods.has(route.method)) {
+      throw new TypeError(`Duplicate API route: ${route.method} ${route.path}`);
     }
-    registered.add(key);
-    const pathRoutes = routesByPath.get(route.path) ?? [];
-    pathRoutes.push(route);
-    routesByPath.set(route.path, pathRoutes);
+    methods.set(route.method, route);
   }
 
   const logger = options.logger ?? console;
@@ -137,8 +110,7 @@ export function createApiRouter<Deps>(
 
   return {
     routes,
-    async handle(request, deps) {
-      const url = new URL(request.url);
+    async handle(request, deps, url = new URL(request.url)) {
       if (!isApiPath(url.pathname)) return null;
 
       const pathRoutes = routesByPath.get(url.pathname);
@@ -148,9 +120,9 @@ export function createApiRouter<Deps>(
         );
       }
 
-      const route = pathRoutes.find((item) => item.method === request.method);
+      const route = pathRoutes.get(request.method);
       if (!route) {
-        const allow = sortedMethods(pathRoutes);
+        const allow = METHOD_ORDER.filter((method) => pathRoutes.has(method));
         return apiErrorResponse(
           new ApiError(
             405,

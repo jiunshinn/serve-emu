@@ -1,143 +1,59 @@
+import { cancelUnlockedBody } from "../../request-body.ts";
 import type { ApiDependencies } from "../dependencies.ts";
-import type { ApiRoute } from "../router.ts";
+import { objectPayload, postJson, type Route, type RoutePath } from "./helpers.ts";
 
-/**
- * Answers a multipart upload: its result as JSON, or the mapped error after
- * releasing whatever of the request body was not read.
- */
-async function uploadResponse(
-  deps: ApiDependencies,
-  req: Request,
-  upload: () => Promise<unknown>,
-): Promise<Response> {
-  try {
-    return Response.json(await upload());
-  } catch (error) {
-    if (req.body && !req.body.locked) {
-      await req.body.cancel(error).catch(() => {});
-    }
-    return deps.errorResponse(error);
-  }
+function uploadRoute(path: RoutePath<"POST">, action: "install" | "importFile"): Route {
+  return {
+    method: "POST",
+    path,
+    handler: async ({ request, deps }) => {
+      try {
+        return Response.json(await deps.uploads[action](deps.requestContext, request));
+      } catch (err) {
+        await cancelUnlockedBody(request.body, err);
+        return deps.errorResponse(err);
+      }
+    },
+  };
 }
 
-/** Runs an app action on the current session with the JSON object payload. */
-async function appAction(
-  deps: ApiDependencies,
-  req: Request,
+function appAction(
+  path: RoutePath<"POST">,
   action: (
-    payload: Record<string, unknown>,
+    device: ApiDependencies["device"],
+    serial: string,
+    packageName: string,
     signal: AbortSignal,
-  ) => unknown | Promise<unknown>,
-): Promise<Response> {
-  const {
-    readJsonBody,
-    MAX_JSON_BODY_BYTES,
-    requestContext: context,
-    runForContext,
-    errorResponse,
-  } = deps;
-  try {
-    const payload = await readJsonBody(req, MAX_JSON_BODY_BYTES, context);
-    if (
-      typeof payload !== "object" ||
-      payload === null ||
-      Array.isArray(payload)
-    ) {
-      throw new Error("payload must be an object");
-    }
+    body: Record<string, unknown>,
+  ) => Promise<unknown>,
+): Route {
+  return postJson(path, async (payload, { requestContext, device, runForContext }, request) => {
+    const body = objectPayload(payload);
     const result = await runForContext(
-      context,
-      (_captured, signal) =>
-        Promise.resolve(action(payload as Record<string, unknown>, signal)),
-      req.signal,
+      requestContext,
+      (_context, signal) =>
+        Promise.resolve(action(device, requestContext.serial, String(body.packageName ?? ""), signal, body)),
+      request.signal,
     );
     return Response.json(result);
-  } catch (err) {
-    return errorResponse(err);
-  }
+  });
 }
 
-export function applicationRoutes(): ApiRoute<ApiDependencies>[] {
+export function applicationRoutes(): Route[] {
   return [
-    {
-      method: "POST",
-      path: "/api/apps/install",
-      handler: async ({ request: req, deps }) => {
-        const { uploads, requestContext } = deps;
-        return uploadResponse(deps, req, () =>
-          uploads.install(requestContext, req),
-        );
-      },
-    },
-    {
-      method: "POST",
-      path: "/api/files/import",
-      handler: async ({ request: req, deps }) => {
-        const { uploads, requestContext } = deps;
-        return uploadResponse(deps, req, () =>
-          uploads.importFile(requestContext, req),
-        );
-      },
-    },
-    {
-      method: "POST",
-      path: "/api/apps/launch",
-      handler: async ({ request: req, deps }) => {
-        const { requestContext, device } = deps;
-        return appAction(deps, req, (payload, signal) =>
-          device.launchApp(
-            requestContext.serial,
-            String(payload.packageName ?? ""),
-            typeof payload.activity === "string" && payload.activity.trim()
-              ? payload.activity
-              : undefined,
-            signal,
-          ),
-        );
-      },
-    },
-    {
-      method: "POST",
-      path: "/api/apps/clear",
-      handler: async ({ request: req, deps }) => {
-        const { requestContext, device } = deps;
-        return appAction(deps, req, (payload, signal) =>
-          device.clearAppData(
-            requestContext.serial,
-            String(payload.packageName ?? ""),
-            signal,
-          ),
-        );
-      },
-    },
-    {
-      method: "POST",
-      path: "/api/apps/force-stop",
-      handler: async ({ request: req, deps }) => {
-        const { requestContext, device } = deps;
-        return appAction(deps, req, (payload, signal) =>
-          device.forceStopApp(
-            requestContext.serial,
-            String(payload.packageName ?? ""),
-            signal,
-          ),
-        );
-      },
-    },
-    {
-      method: "POST",
-      path: "/api/apps/grant",
-      handler: async ({ request: req, deps }) => {
-        const { requestContext, device } = deps;
-        return appAction(deps, req, (payload, signal) =>
-          device.grantPermission(
-            requestContext.serial,
-            String(payload.packageName ?? ""),
-            String(payload.permission ?? ""),
-            signal,
-          ),
-        );
-      },
-    },
+    uploadRoute("/api/apps/install", "install"),
+    uploadRoute("/api/files/import", "importFile"),
+    appAction("/api/apps/launch", (device, serial, pkg, signal, { activity }) =>
+      device.launchApp(serial, pkg, typeof activity === "string" && activity.trim() ? activity : undefined, signal),
+    ),
+    appAction("/api/apps/clear", (device, serial, pkg, signal) =>
+      device.clearAppData(serial, pkg, signal),
+    ),
+    appAction("/api/apps/force-stop", (device, serial, pkg, signal) =>
+      device.forceStopApp(serial, pkg, signal),
+    ),
+    appAction("/api/apps/grant", (device, serial, pkg, signal, body) =>
+      device.grantPermission(serial, pkg, String(body.permission ?? ""), signal),
+    ),
   ];
 }

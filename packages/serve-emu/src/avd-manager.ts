@@ -108,14 +108,13 @@ export function parseAvdImages(output: string, arch: string): AvdSystemImage[] {
   const images = new Map<string, AvdSystemImage>();
   for (const line of output.split(/\r?\n/)) {
     // New SDK tools delegate to Android CLI, which uses slash-separated IDs.
-    const modern = line.match(/^\s*(system-images\/\S+)\s+\S+(?:\s+->\s+\S+)?\s+(.+?)\s*$/);
-    const columns = line.includes("|") ? line.split("|") : [modern?.[1], "", modern?.[2]].map((value) => value ?? "");
-    const [rawId, , description] = columns.map((part) => part.trim());
-    const id = rawId?.replaceAll("/", ";");
-    if (!id || !/^system-images;android-[\w.-]+;[\w.-]+;[\w-]+$/.test(id)) continue;
-    const imageAbi = id.split(";")[3]!;
-    if (imageAbi !== abi) continue;
-    images.set(id, { id, name: `${description || id} · ${id.split(";")[1]}`, abi: imageAbi });
+    const [rawId, , description] = line.includes("|")
+      ? line.split("|", 3)
+      : line.match(/^\s*(system-images\/\S+)\s+(\S+)(?:\s+->\s+\S+)?\s+(.+?)\s*$/)?.slice(1) ?? [];
+    const id = rawId?.trim().replaceAll("/", ";");
+    const match = id?.match(/^system-images;(android-[\w.-]+);[\w.-]+;([\w-]+)$/);
+    if (!match || match[2] !== abi) continue;
+    images.set(id, { id, name: `${description?.trim() || id} · ${match[1]}`, abi: match[2] });
   }
   return [...images.values()].sort((a, b) => b.id.localeCompare(a.id, undefined, { numeric: true }));
 }

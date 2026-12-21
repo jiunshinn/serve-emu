@@ -59,13 +59,8 @@ export class AppManagementError extends CommandFailureError {
   }
 }
 
-const PACKAGE_RE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
-const PERMISSION_RE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
+const QUALIFIED_NAME_RE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
 const ACTIVITY_RE = /^([A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+|\.?[A-Za-z][A-Za-z0-9_.$]*)(\/[A-Za-z0-9_.$]+)?$/;
-
-function output(stdout: string, stderr: string): string {
-  return `${stdout}${stderr}`.trim();
-}
 
 async function adb(
   serial: string,
@@ -81,7 +76,7 @@ async function adb(
     execText: deps.execText,
   });
   throwIfAdbAborted(deps.signal, "The operation was aborted");
-  const text = output(result.stdout, result.stderr);
+  const text = `${result.stdout}${result.stderr}`.trim();
   if (!adbSucceeded(result)) {
     const failure = adbCommandFailure(adbOperation(args), result);
     const fallback = result.timedOut
@@ -96,6 +91,10 @@ async function adb(
   return { ok: true, output: text };
 }
 
+function shell(serial: string, deps: AdbDeps, ...args: string[]) {
+  return adb(serial, ["shell", ...args], 30_000, deps);
+}
+
 function validate(value: unknown, name: string, pattern: RegExp): string {
   if (typeof value !== "string" || !pattern.test(value.trim())) {
     throw new Error(`${name} is invalid`);
@@ -104,7 +103,7 @@ function validate(value: unknown, name: string, pattern: RegExp): string {
 }
 
 export function packageName(value: unknown): string {
-  return validate(value, "packageName", PACKAGE_RE);
+  return validate(value, "packageName", QUALIFIED_NAME_RE);
 }
 
 export function activityName(value: unknown): string {
@@ -112,7 +111,7 @@ export function activityName(value: unknown): string {
 }
 
 export function permissionName(value: unknown): string {
-  return validate(value, "permission", PERMISSION_RE);
+  return validate(value, "permission", QUALIFIED_NAME_RE);
 }
 
 export async function installApk(
@@ -153,67 +152,41 @@ export async function importMediaFile(
     kind === "image" ? "/sdcard/Pictures" : kind === "video" ? "/sdcard/Movies" : "/sdcard/Download";
   const remotePath = `${remoteDir}/${filename}`;
   const partialPath = `${remoteDir}/.serve-emu-${uploadId}-${filename}.part`;
-  let committed = false;
-  let operationFailure: unknown;
   try {
-    await adb(
-      serial,
-      ["shell", "mkdir", "-p", shellQuote(remoteDir)],
-      30_000,
-      dependencies,
-    );
+    await shell(serial, dependencies, "mkdir", "-p", shellQuote(remoteDir));
     await adb(serial, ["push", file.path, partialPath], 120_000, dependencies);
-    await adb(
-      serial,
-      ["shell", "mv", "-f", shellQuote(partialPath), shellQuote(remotePath)],
-      30_000,
-      dependencies,
-    );
-    committed = true;
-    await adb(serial, [
-      "shell",
-      "am",
-      "broadcast",
-      "-a",
-      "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
-      "-d",
-      shellQuote(`file://${remotePath}`),
-    ], 30_000, dependencies);
-    return {
-      ok: true,
-      output: `Imported ${file.filename} to ${remotePath}`,
-      path: remotePath,
-      kind,
-    };
-  } catch (error) {
-    operationFailure = error;
-    throw error;
-  } finally {
-    if (!committed) {
-      try {
-        // Without the call's signal: an aborted import still removes its
-        // partial file.
-        await adb(
-          serial,
-          ["shell", "rm", "-f", shellQuote(partialPath)],
-          5_000,
-          { ...dependencies, signal: undefined },
-        );
-      } catch (cleanupError) {
-        throw new AppManagementError(
-          "adb-cleanup-failed",
-          `failed to remove partial upload ${partialPath}`,
-          {
-            cause: new AggregateError(
-              [operationFailure, cleanupError].filter(
-                (error) => error !== undefined,
-              ),
-            ),
-          },
-        );
-      }
+    await shell(serial, dependencies, "mv", "-f", shellQuote(partialPath), shellQuote(remotePath));
+  } catch (operationFailure) {
+    // Cleanup must run even when the caller cancelled the transfer.
+    try {
+      await adb(serial, ["shell", "rm", "-f", shellQuote(partialPath)], 5_000, {
+        ...dependencies,
+        signal: undefined,
+      });
+    } catch (cleanupError) {
+      const errors = [operationFailure, cleanupError].filter((error) => error !== undefined);
+      throw new AppManagementError(
+        "adb-cleanup-failed",
+        `failed to remove partial upload ${partialPath}`,
+        { cause: new AggregateError(errors) },
+      );
     }
+    throw operationFailure;
   }
+
+  // The rename committed the file. A failed broadcast must not remove it.
+  await shell(
+    serial,
+    dependencies,
+    "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+    "-d", shellQuote(`file://${remotePath}`),
+  );
+  return {
+    ok: true,
+    output: `Imported ${file.filename} to ${remotePath}`,
+    path: remotePath,
+    kind,
+  };
 }
 
 export function launchApp(
@@ -226,26 +199,12 @@ export function launchApp(
   if (activity) {
     const act = activityName(activity);
     const component = act.includes("/") ? act : `${pkg}/${act}`;
-    return adb(
-      serial,
-      ["shell", "am", "start", "-n", shellQuote(component)],
-      30_000,
-      dependencies,
-    );
+    return shell(serial, dependencies, "am", "start", "-n", shellQuote(component));
   }
-  return adb(
+  return shell(
     serial,
-    [
-      "shell",
-      "monkey",
-      "-p",
-      shellQuote(pkg),
-      "-c",
-      "android.intent.category.LAUNCHER",
-      "1",
-    ],
-    30_000,
     dependencies,
+    "monkey", "-p", shellQuote(pkg), "-c", "android.intent.category.LAUNCHER", "1",
   );
 }
 
@@ -254,12 +213,7 @@ export function clearAppData(
   packageNameValue: string,
   dependencies: AppManagementDependencies = {},
 ): Promise<AppActionResult> {
-  return adb(
-    serial,
-    ["shell", "pm", "clear", shellQuote(packageName(packageNameValue))],
-    30_000,
-    dependencies,
-  );
+  return shell(serial, dependencies, "pm", "clear", shellQuote(packageName(packageNameValue)));
 }
 
 export function forceStopApp(
@@ -267,12 +221,7 @@ export function forceStopApp(
   packageNameValue: string,
   dependencies: AppManagementDependencies = {},
 ): Promise<AppActionResult> {
-  return adb(
-    serial,
-    ["shell", "am", "force-stop", shellQuote(packageName(packageNameValue))],
-    30_000,
-    dependencies,
-  );
+  return shell(serial, dependencies, "am", "force-stop", shellQuote(packageName(packageNameValue)));
 }
 
 export function grantPermission(
@@ -281,16 +230,11 @@ export function grantPermission(
   permissionValue: string,
   dependencies: AppManagementDependencies = {},
 ): Promise<AppActionResult> {
-  return adb(
+  return shell(
     serial,
-    [
-      "shell",
-      "pm",
-      "grant",
-      shellQuote(packageName(packageNameValue)),
-      shellQuote(permissionName(permissionValue)),
-    ],
-    30_000,
     dependencies,
+    "pm", "grant",
+    shellQuote(packageName(packageNameValue)),
+    shellQuote(permissionName(permissionValue)),
   );
 }

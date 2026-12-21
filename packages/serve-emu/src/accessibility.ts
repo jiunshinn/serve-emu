@@ -7,6 +7,8 @@ import {
   type AdbDeps,
 } from "./adb-command.ts";
 import { CommandFailureError } from "./command-failure.ts";
+import { matchesSelector } from "./shared/accessibility-selector.ts";
+import { isRecord } from "./shared/validation.ts";
 import type {
   AccessibilityNode,
   AccessibilitySelector,
@@ -32,10 +34,6 @@ const SELECTOR_STRING_FIELDS = [
 ] as const;
 const MAX_SELECTOR_TEXT_BYTES = 512;
 const DUMP_ATTEMPTS = 3;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function selectorString(value: unknown, name: string): string | undefined {
   if (value === undefined) return undefined;
@@ -65,22 +63,9 @@ function selectorIndex(value: unknown): number | undefined {
 export function parseAccessibilitySelector(value: unknown): AccessibilitySelector {
   if (!isRecord(value)) throw new Error("selector must be an object");
   const selector: AccessibilitySelector = {};
-  const strings = {
-    id: selectorString(value.id, "id"),
-    text: selectorString(value.text, "text"),
-    textContains: selectorString(value.textContains, "textContains"),
-    contentDescription: selectorString(value.contentDescription, "contentDescription"),
-    contentDescriptionContains: selectorString(
-      value.contentDescriptionContains,
-      "contentDescriptionContains",
-    ),
-    resourceId: selectorString(value.resourceId, "resourceId"),
-    resourceIdContains: selectorString(value.resourceIdContains, "resourceIdContains"),
-    className: selectorString(value.className, "className"),
-    packageName: selectorString(value.packageName, "packageName"),
-  };
   for (const field of SELECTOR_STRING_FIELDS) {
-    if (strings[field] !== undefined) selector[field] = strings[field];
+    const text = selectorString(value[field], field);
+    if (text !== undefined) selector[field] = text;
   }
   const clickable = selectorBoolean(value.clickable, "clickable");
   const enabled = selectorBoolean(value.enabled, "enabled");
@@ -96,51 +81,26 @@ export function parseAccessibilitySelector(value: unknown): AccessibilitySelecto
   return selector;
 }
 
-function matchesSelector(node: AccessibilityNode, selector: AccessibilitySelector): boolean {
-  if (selector.id !== undefined && node.id !== selector.id) return false;
-  if (selector.text !== undefined && node.text !== selector.text) return false;
-  if (selector.textContains !== undefined && !node.text.includes(selector.textContains)) return false;
-  if (
-    selector.contentDescription !== undefined &&
-    node.contentDescription !== selector.contentDescription
-  ) {
-    return false;
-  }
-  if (
-    selector.contentDescriptionContains !== undefined &&
-    !node.contentDescription.includes(selector.contentDescriptionContains)
-  ) {
-    return false;
-  }
-  if (selector.resourceId !== undefined && node.resourceId !== selector.resourceId) return false;
-  if (
-    selector.resourceIdContains !== undefined &&
-    !node.resourceId.includes(selector.resourceIdContains)
-  ) {
-    return false;
-  }
-  if (selector.className !== undefined && node.className !== selector.className) return false;
-  if (selector.packageName !== undefined && node.packageName !== selector.packageName) return false;
-  if (selector.clickable !== undefined && node.clickable !== selector.clickable) return false;
-  if (selector.enabled !== undefined && node.enabled !== selector.enabled) return false;
-  return true;
-}
-
 export function findAccessibilityNode(
   nodes: AccessibilityNode[],
   selector: AccessibilitySelector,
 ): AccessibilityNode {
-  const matches = nodes.filter((node) => matchesSelector(node, selector));
-  if (matches.length === 0) throw new Error("no accessibility node matched selector");
+  let count = 0;
+  let first: AccessibilityNode | undefined;
+  for (let i = 0; i < nodes.length; i++) {
+    if (!(i in nodes)) continue;
+    const node = nodes[i]!;
+    if (!matchesSelector(node, selector)) continue;
+    if (count === selector.index) return node;
+    first ??= node;
+    count++;
+  }
+  if (!first) throw new Error("no accessibility node matched selector");
   if (selector.index !== undefined) {
-    const node = matches[selector.index];
-    if (!node) throw new Error(`selector matched ${matches.length} nodes, index is out of range`);
-    return node;
+    throw new Error(`selector matched ${count} nodes, index is out of range`);
   }
-  if (matches.length > 1) {
-    throw new Error(`selector matched ${matches.length} nodes; provide index to disambiguate`);
-  }
-  return matches[0]!;
+  if (count > 1) throw new Error(`selector matched ${count} nodes; provide index to disambiguate`);
+  return first;
 }
 
 function decodeXml(value: string): string {
@@ -195,6 +155,7 @@ async function dumpXml(
     throwIfAdbAborted(signal, "accessibility request aborted");
   throwIfAborted();
   const stamp = Date.now();
+  const options = { timeout: 8_000, signal, lane: "interactive", execText } as const;
   // uiautomator's output can carry device paths and stack traces: it stays in
   // the error's message for the server log, never in the public message.
   let lastError: CommandFailureError | undefined;
@@ -202,33 +163,23 @@ async function dumpXml(
     if (attempt > 1) {
       try {
         await sleep(150 * (attempt - 1), signal);
-      } catch (error) {
+      } finally {
         throwIfAborted();
-        throw error;
       }
-      throwIfAborted();
     }
     // One path per attempt, so this attempt's cleanup cannot race the next
     // attempt's dump.
     const path = `/sdcard/window-${stamp}-${attempt}.xml`;
     try {
-      const dump = await runAdb(serial, ["shell", "uiautomator", "dump", path], {
-        timeout: 8_000,
-        signal,
-        lane: "interactive",
-        execText,
-      });
+      const dump = await runAdb(serial, ["shell", "uiautomator", "dump", path], options);
       throwIfAborted();
       if (!adbSucceeded(dump)) {
         lastError = adbCommandFailure("uiautomator dump", dump);
         continue;
       }
       const result = await runAdb(serial, ["shell", "cat", path], {
+        ...options,
         maxBuffer: 16 * 1024 * 1024,
-        timeout: 8_000,
-        signal,
-        lane: "interactive",
-        execText,
       });
       throwIfAborted();
       if (adbSucceeded(result)) return result.stdout;

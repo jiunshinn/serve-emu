@@ -26,17 +26,35 @@ function unexpectedOutput(operation: string, output: string): CommandFailureErro
 const query = (operation: string) => ({ operation, timeout: ADB_QUERY_TIMEOUT_MS });
 const mutation = (operation: string) => ({ operation, timeout: ADB_MUTATION_TIMEOUT_MS });
 
+// Only the fixed command name goes into public failures. Values passed to
+// a setter stay in separate argv entries.
+function shellSetting(...words: string[]) {
+  const args = ["shell", ...words];
+  const operation = words.join(" ");
+  const read = query(operation);
+  const write = mutation(operation);
+  return (serial: string, deps: AdbDeps, ...values: string[]) =>
+    values.length
+      ? adbText(serial, [...args, ...values], write, deps)
+      : adbText(serial, args, read, deps);
+}
+
+const rotationCommand = shellSetting("cmd", "window", "user-rotation");
+const nightCommand = shellSetting("cmd", "uimode", "night");
+const readFontScale = shellSetting("settings", "get", "system", "font_scale");
+const writeFontScale = shellSetting("settings", "put", "system", "font_scale");
+
 export async function listAllDevices(deps: AdbDeps = {}): Promise<Device[]> {
   const stdout = await adbText(null, ["devices"], query("adb devices"), deps);
-  return stdout
-    .split("\n")
-    .slice(1)
-    .map((l) => l.trim())
-    .filter(Boolean)
-    .map((l) => {
-      const [serial, state] = l.split(/\s+/);
-      return { serial, state };
-    });
+  const devices: Device[] = [];
+  const lines = stdout.split("\n");
+  for (let index = 1; index < lines.length; index++) {
+    const line = lines[index].trim();
+    if (!line) continue;
+    const [serial, state] = line.split(/\s+/, 2);
+    devices.push({ serial, state });
+  }
+  return devices;
 }
 
 export async function listDevices(deps: AdbDeps = {}): Promise<Device[]> {
@@ -81,13 +99,7 @@ export async function getUserRotation(
   serial: string,
   deps: AdbDeps = {},
 ): Promise<OrientationStatus> {
-  const stdout = await adbText(
-    serial,
-    ["shell", "cmd", "window", "user-rotation"],
-    query("cmd window user-rotation"),
-    deps,
-  );
-  const raw = stdout.trim();
+  const raw = (await rotationCommand(serial, deps)).trim();
   const match = raw.match(/^(free|lock)(?:\s+(\d+))?$/);
   if (!match) {
     return { mode: "unknown", rotation: null, orientation: "unknown", raw };
@@ -102,11 +114,8 @@ export async function setUserRotation(
   orientation: OrientationMode,
   deps: AdbDeps = {},
 ): Promise<OrientationStatus> {
-  const args =
-    orientation === "auto"
-      ? ["cmd", "window", "user-rotation", "free"]
-      : ["cmd", "window", "user-rotation", "lock", orientation === "portrait" ? "0" : "1"];
-  await adbText(serial, ["shell", ...args], mutation("cmd window user-rotation"), deps);
+  if (orientation === "auto") await rotationCommand(serial, deps, "free");
+  else await rotationCommand(serial, deps, "lock", orientation === "portrait" ? "0" : "1");
   return getUserRotation(serial, deps);
 }
 
@@ -114,12 +123,7 @@ export async function getFontScale(
   serial: string,
   deps: AdbDeps = {},
 ): Promise<FontScaleStatus> {
-  const stdout = await adbText(
-    serial,
-    ["shell", "settings", "get", "system", "font_scale"],
-    query("settings get system font_scale"),
-    deps,
-  );
+  const stdout = await readFontScale(serial, deps);
   const raw = stdout.trim();
   const scale = Number(raw);
   if (!Number.isFinite(scale) || scale <= 0) {
@@ -137,8 +141,7 @@ export async function setFontScale(
     throw new Error("font scale must be between 0.7 and 2.0");
   }
   const normalized = scale.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
-  const args = ["settings", "put", "system", "font_scale", normalized];
-  await adbText(serial, ["shell", ...args], mutation("settings put system font_scale"), deps);
+  await writeFontScale(serial, deps, normalized);
   return getFontScale(serial, deps);
 }
 
@@ -155,13 +158,7 @@ export async function getNightMode(
   serial: string,
   deps: AdbDeps = {},
 ): Promise<NightModeStatus> {
-  const stdout = await adbText(
-    serial,
-    ["shell", "cmd", "uimode", "night"],
-    query("cmd uimode night"),
-    deps,
-  );
-  const raw = stdout.trim();
+  const raw = (await nightCommand(serial, deps)).trim();
   return { mode: nightModeFromRaw(raw), raw };
 }
 
@@ -171,8 +168,7 @@ export async function setNightMode(
   deps: AdbDeps = {},
 ): Promise<NightModeStatus> {
   const value = mode === "dark" ? "yes" : mode === "light" ? "no" : "auto";
-  const args = ["cmd", "uimode", "night", value];
-  await adbText(serial, ["shell", ...args], mutation("cmd uimode night"), deps);
+  await nightCommand(serial, deps, value);
   return getNightMode(serial, deps);
 }
 
@@ -206,18 +202,10 @@ export async function getNetworkStatus(
   ]);
   const wifi = radioStatusFromSetting(wifiRaw);
   const mobileData = radioStatusFromSetting(mobileDataRaw);
-  const radios = [wifi, mobileData];
-  const knownRadios = radios.filter((radio) => radio !== "unknown");
-  const enabled = knownRadios.length === 0 ? null : knownRadios.some((radio) => radio === "enabled");
-  return {
-    enabled,
-    wifi,
-    mobileData,
-    raw: {
-      wifi: wifiRaw,
-      mobileData: mobileDataRaw,
-    },
-  };
+  const enabled = wifi === "unknown" && mobileData === "unknown"
+    ? null
+    : wifi === "enabled" || mobileData === "enabled";
+  return { enabled, wifi, mobileData, raw: { wifi: wifiRaw, mobileData: mobileDataRaw } };
 }
 
 export async function setNetworkEnabled(

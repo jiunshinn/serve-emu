@@ -324,8 +324,11 @@ curl -X POST "$BASE/api/devices/select" \
 `/health` includes bounded subprocess executor activity, queue depth, lane
 counts, deadlines, overload rejections, and output-limit totals. Device-grid
 refreshes reuse one `adb devices` snapshot while resolving running AVD names.
-Long install/import work uses a background lane; the default executor reserves
-one active slot and eight queue positions for interactive work such as GPS.
+The executor starts queued commands in priority order. It checks interactive
+commands first, then default commands, then background commands such as installs
+and imports. Commands in the same lane start in arrival order.
+By default, background commands can use up to three of four active slots.
+The executor reserves eight queue positions for interactive commands such as GPS updates.
 
 `sourceState` says whether video is `streaming` (a frame in the last 2.5 s),
 `idle` (no recent frame, and no reset is waiting for one), `stalled` (a reset
@@ -499,10 +502,12 @@ curl -N "$BASE/api/logcat?package=com.example.app&search=error"
 ```
 
 Logcat subscriptions share one `adb logcat` child for the active device.
-New children start at the live tail instead of replaying the device's buffered
-history. Matching lines are delivered in short `logs` SSE batches; each
-subscriber has bounded line and byte queues, and batch payloads report
-queue/source drop counts. `/health` exposes the active child, subscriber count,
+New children start at the live tail. The server sends matching lines in short
+`logs` SSE batches. Each batch reports how many lines the source and queue
+dropped. By default, each subscriber can queue up to 256 lines and 256 KiB.
+The server removes the oldest lines first. If one line exceeds the queue
+limit, the server skips it and keeps the earlier lines.
+`/health` exposes the active child, subscriber count,
 queued bytes, limits, and cumulative delivery/drop totals under `logcat`.
 Pausing Logcat in the browser closes its SSE connection, so paused panels do
 not keep receiving and discarding device output.
@@ -578,10 +583,13 @@ be saved. A WebSocket touch pointer is recorded or not as a whole, decided by
 its `down`: its moves, its `up`, and a disconnect release follow that choice, so
 the record flag never splits a gesture. Replay likewise skips a move or `up`
 whose `down` was not replayed (for example after a clear or an eviction) and
-lifts any pointer still pressed when it completes or is cancelled. History uses a
-2,000-event, 1 MiB circular retention budget; `/health` contains only its
-compact count/byte/replay summary. Text is normalized to scrcpy's 300-byte
-UTF-8 control limit before both dispatch and recording.
+lifts any pointer still pressed when it completes or is cancelled.
+
+By default, the recorder keeps up to 2,000 events and 1 MiB of UTF-8 JSON.
+The byte count includes the array brackets and commas. The recorder removes
+the oldest events first. It skips an event that cannot fit on its own.
+`/health` reports only the event count, byte count, and replay status.
+The server applies scrcpy's 300-byte UTF-8 text limit before dispatch and recording.
 
 ```sh
 curl "$BASE/api/session?limit=6"
@@ -594,10 +602,12 @@ curl -X POST "$BASE/api/session/replay/stop"
 curl -X DELETE "$BASE/api/session"
 ```
 
-Session pages are returned in chronological order with an exclusive
-`nextBefore` cursor and `hasMore` flag. The bounded full history is serialized
-only by the explicit export endpoint (and by the UI's Copy action), rather than
-on every poll. The UI requests only its six visible recent events and pauses
+Each session page lists events in chronological order. If `hasMore` is true,
+pass `nextBefore` as `before` to get the previous page. The server excludes
+the event at that ID. Event IDs can have gaps.
+The server copies only the requested events for each page. Use the export
+endpoint or the UI's Copy action to get the full history.
+The UI requests only its six visible recent events and pauses
 polling while the Session panel or browser tab is hidden. `/health` exposes the
 last/max UTF-8 response bytes and JSON serialization time for health, session
 page, and export responses under `responseMetrics`. The health entry describes

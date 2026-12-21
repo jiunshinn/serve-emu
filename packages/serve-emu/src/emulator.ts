@@ -4,6 +4,8 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { listAllDevices } from "./adb.ts";
 import {
+  abortError,
+  watchAbort,
   adbCommandFailure,
   adbSucceeded,
   runAdb,
@@ -349,47 +351,30 @@ async function usedEmulatorPorts(
   return ports;
 }
 
-// Ports picked by launches in this process that have not registered with adb
-// yet. Two concurrent launches would otherwise both pick the first free port.
+// A launch holds the port until adb lists it. Check and reserve without an
+// intervening await, even when the caller requested a specific port.
 const reservedPorts = new Set<number>();
 
-/** Picks and reserves a free port; the caller releases it after boot. */
-async function pickEmulatorPort(
-  readDevices: typeof listAllDevices = listAllDevices,
+async function reserveEmulatorPort(
+  requested: number | undefined,
+  dependencies: EmulatorRuntimeDependencies,
 ): Promise<number> {
-  const used = await usedEmulatorPorts(readDevices);
-  for (let port = 5554; port <= 5682; port += 2) {
-    if (!used.has(port) && !reservedPorts.has(port)) {
-      reservedPorts.add(port);
-      return port;
-    }
-  }
-  throw new Error("No available emulator console ports in the 5554-5682 range.");
-}
-
-async function assertPortFree(
-  port: number,
-  dependencies: Pick<EmulatorRuntimeDependencies, "execText" | "listAllDevices">,
-): Promise<void> {
   const used = await usedEmulatorPorts(dependencies.listAllDevices);
-  if (!used.has(port) && !reservedPorts.has(port)) {
+  for (let port = requested ?? 5554; port <= (requested ?? 5682); port += 2) {
+    if (used.has(port) || reservedPorts.has(port)) continue;
     reservedPorts.add(port);
-    return;
+    return port;
   }
-  const owner = used.has(port)
-    ? await runningAvdName(`emulator-${port}`, dependencies)
-    : null;
+  if (requested === undefined) {
+    throw new Error("No available emulator console ports in the 5554-5682 range.");
+  }
+  const serial = `emulator-${requested}`;
+  const owner = used.has(requested) ? await runningAvdName(serial, dependencies) : null;
   throw new Error(
-    `--emulator-port ${port} is already in use by emulator-${port}` +
+    `--emulator-port ${requested} is already in use by ${serial}` +
       (owner ? ` (AVD "${owner}")` : "") +
       ". Pick another port or omit --emulator-port.",
   );
-}
-
-function validateEmulatorPort(port: number): void {
-  if (!Number.isInteger(port) || port < 5554 || port > 5682 || port % 2 !== 0) {
-    throw new Error("--emulator-port must be an even integer from 5554 through 5682.");
-  }
 }
 
 function adb(
@@ -428,12 +413,7 @@ async function runningAvdName(
     ["shell", "getprop", "ro.boot.qemu.avd_name"],
     deps,
   );
-  if (adbSucceeded(fromProp)) {
-    const name = fromProp.stdout.trim();
-    if (name) return name;
-  }
-
-  return null;
+  return adbSucceeded(fromProp) ? fromProp.stdout.trim() || null : null;
 }
 
 export async function resolveRunningAvds(
@@ -499,11 +479,10 @@ async function waitForEmulatorExit(
   );
 }
 
+const LAUNCH_ABORTED = "emulator launch aborted";
+
 function throwIfAborted(signal: AbortSignal | undefined): void {
-  if (!signal?.aborted) return;
-  throw signal.reason instanceof Error
-    ? signal.reason
-    : new Error("emulator launch aborted");
+  if (signal?.aborted) throw abortError(signal, LAUNCH_ABORTED);
 }
 
 async function waitForBoot(
@@ -602,11 +581,13 @@ export async function startEmulator(
     await waitForEmulatorExit(running.serial, 30_000, dependencies, opts.signal);
   }
 
-  if (opts.port !== undefined) {
-    validateEmulatorPort(opts.port);
-    await assertPortFree(opts.port, dependencies);
+  const requested = opts.port;
+  if (requested !== undefined && (
+    !Number.isInteger(requested) || requested < 5554 || requested > 5682 || requested % 2 !== 0
+  )) {
+    throw new Error("--emulator-port must be an even integer from 5554 through 5682.");
   }
-  const port = opts.port ?? (await pickEmulatorPort(dependencies.listAllDevices));
+  const port = await reserveEmulatorPort(requested, dependencies);
   try {
     return await launchOnPort(port, name, emulator, camera, opts, dependencies);
   } finally {
@@ -669,37 +650,18 @@ async function launchOnPort(
     return stopTask;
   };
 
-  const aborted = new Promise<never>((_, reject) => {
-    if (!opts.signal) return;
-    const onAbort = () =>
-      reject(
-        opts.signal!.reason instanceof Error
-          ? opts.signal!.reason
-          : new Error("emulator launch aborted"),
-      );
-    if (opts.signal.aborted) onAbort();
-    else opts.signal.addEventListener("abort", onAbort, { once: true });
-  });
-  void aborted.catch(() => {});
-
+  const { signal } = opts;
+  const abort = signal && watchAbort(signal, LAUNCH_ABORTED);
   try {
-    await Promise.race([
-      waitForBoot(
-        serial,
-        name,
-        proc,
-        opts.bootTimeoutMs ?? 120_000,
-        dependencies,
-        opts.signal,
-      ),
-      spawnError,
-      aborted,
-    ]);
+    const boot = waitForBoot(serial, name, proc, opts.bootTimeoutMs ?? 120_000, dependencies, signal);
+    await Promise.race(abort ? [boot, spawnError, abort.promise] : [boot, spawnError]);
     confirmed = true;
     return { serial, proc, ownsProcess: true, stop };
   } catch (err) {
     await stop();
     throw err;
+  } finally {
+    abort?.dispose();
   }
 }
 

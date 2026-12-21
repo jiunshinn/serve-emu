@@ -41,6 +41,15 @@ describe("LogcatRingBuffer", () => {
     });
   });
 
+  test("counts UTF-8 bytes across the short-line encoding limit", () => {
+    const at = "월";
+    const lines = [log("한".repeat(1024), at), log("😀".repeat(513), at)];
+    const bytes = Buffer.byteLength(lines.map(({ line, at }) => at + line).join("\n"));
+    const buffer = new LogcatRingBuffer({ maxBytes: bytes });
+    expect(buffer.append(lines)).toEqual({ appended: 2, dropped: 0 });
+    expect(buffer.snapshot().bytes).toBe(bytes);
+  });
+
   test("drops an oversized line without evicting buffered content", () => {
     const buffer = new LogcatRingBuffer({ maxLines: 4, maxBytes: 5 });
     buffer.append([log("ok")]);

@@ -1,5 +1,5 @@
 import { FoldablePanel } from "./foldable-panel";
-import { memo, type ComponentType } from "react";
+import { memo } from "react";
 import type { AccessibilityNode } from "../../shared/api-contracts";
 import { AccessibilityPanel } from "./accessibility-panel";
 import { AppManagementPanel } from "./app-management-panel";
@@ -18,25 +18,27 @@ type Props = {
   onAccessibilityHighlight: (id: string | null) => void;
 };
 
-type StaticToolProps = {
-  id: string;
-  title: string;
-  panel: ComponentType;
-};
+// Reuse these elements when accessibility hover changes. ToolSection
+// mounts each panel only while expanded, and owns its disclosure state.
+const deviceTools = (
+  <>
+    <ToolSection id="foldable-tool" title="Foldable"><FoldablePanel /></ToolSection>
+    <ToolSection id="network-tool" title="Network"><NetworkPanel /></ToolSection>
+    <ToolSection id="theme-tool" title="Theme"><NightModePanel /></ToolSection>
+    <ToolSection id="font-size-tool" title="Font Size"><FontScalePanel /></ToolSection>
+    <ToolSection id="orientation-tool" title="Orientation"><OrientationPanel /></ToolSection>
+  </>
+);
 
-const StaticTool = memo(function StaticTool({ id, title, panel: Panel }: StaticToolProps) {
-  return (
-    <ToolSection id={id} title={title}>
-      <Panel />
-    </ToolSection>
-  );
-});
+const otherTools = (
+  <>
+    <ToolSection id="location-tool" title="Location"><LocationPanel /></ToolSection>
+    <ToolSection id="apps-tool" title="Apps"><AppManagementPanel /></ToolSection>
+    <ToolSection id="logcat-tool" title="Logcat"><LogcatPanel /></ToolSection>
+    <ToolSection id="session-tool" title="Session"><SessionPanel /></ToolSection>
+  </>
+);
 
-/**
- * A memoized boundary around every device tool. Stream statistics and other
- * App-level state can update without re-rendering this subtree. Static tools
- * have an additional boundary so accessibility hover only updates the AX tool.
- */
 export const SideTools = memo(function SideTools({
   accessibilityEnabled,
   accessibilityNodes,
@@ -45,36 +47,26 @@ export const SideTools = memo(function SideTools({
   onAccessibilityNodesChange,
   onAccessibilityHighlight,
 }: Props) {
-  return (
-    <>
-      <StaticTool id="foldable-tool" title="Foldable" panel={FoldablePanel} />
-      <StaticTool id="network-tool" title="Network" panel={NetworkPanel} />
-      <StaticTool id="theme-tool" title="Theme" panel={NightModePanel} />
-      <StaticTool id="font-size-tool" title="Font Size" panel={FontScalePanel} />
-      <StaticTool id="orientation-tool" title="Orientation" panel={OrientationPanel} />
-      <ToolSection
-        id="accessibility-tool"
-        title="Accessibility"
-        onExpandedChange={(expanded) => {
-          if (expanded) return;
-          onAccessibilityEnabledChange(false);
-          onAccessibilityNodesChange([]);
-          onAccessibilityHighlight(null);
-        }}
-      >
-        <AccessibilityPanel
-          enabled={accessibilityEnabled}
-          nodes={accessibilityNodes}
-          highlightedId={highlightedAccessibilityId}
-          onEnabledChange={onAccessibilityEnabledChange}
-          onNodesChange={onAccessibilityNodesChange}
-          onHighlight={onAccessibilityHighlight}
-        />
-      </ToolSection>
-      <StaticTool id="location-tool" title="Location" panel={LocationPanel} />
-      <StaticTool id="apps-tool" title="Apps" panel={AppManagementPanel} />
-      <StaticTool id="logcat-tool" title="Logcat" panel={LogcatPanel} />
-      <StaticTool id="session-tool" title="Session" panel={SessionPanel} />
-    </>
+  const accessibility = (
+    <ToolSection
+      id="accessibility-tool"
+      title="Accessibility"
+      onExpandedChange={(expanded) => {
+        if (expanded) return;
+        onAccessibilityEnabledChange(false);
+        onAccessibilityNodesChange([]);
+        onAccessibilityHighlight(null);
+      }}
+    >
+      <AccessibilityPanel
+        enabled={accessibilityEnabled}
+        nodes={accessibilityNodes}
+        highlightedId={highlightedAccessibilityId}
+        onEnabledChange={onAccessibilityEnabledChange}
+        onNodesChange={onAccessibilityNodesChange}
+        onHighlight={onAccessibilityHighlight}
+      />
+    </ToolSection>
   );
+  return <>{deviceTools}{accessibility}{otherTools}</>;
 });

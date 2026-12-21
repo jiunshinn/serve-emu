@@ -32,6 +32,10 @@ import {
 import { getUpdateNotice } from "./update-check.ts";
 import packageJson from "../package.json";
 
+function numericFlag(value: number) {
+  return { type: "string" as const, default: String(value) };
+}
+
 /** Parses CLI flags; throws a TypeError with an ERR_PARSE_ARGS_* code on bad input. */
 export function parseCliArgs(argv: string[]) {
   const { values } = parseArgs({
@@ -43,16 +47,16 @@ export function parseCliArgs(argv: string[]) {
       "unsafe-no-auth": { type: "boolean" },
       "allowed-host": { type: "string", multiple: true },
       serial: { type: "string", short: "s" },
-      "max-fps": { type: "string", default: String(SCRCPY_DEFAULTS.maxFps) },
-      "bit-rate": { type: "string", default: String(SCRCPY_DEFAULTS.bitRate) },
-      "max-size": { type: "string", default: String(SCRCPY_DEFAULTS.maxSize) },
-      "key-frame-interval": { type: "string", default: String(SCRCPY_DEFAULTS.keyFrameInterval) },
-      "repeat-frame-ms": { type: "string", default: String(SCRCPY_DEFAULTS.repeatFrameMs) },
-      "max-apk-upload-bytes": { type: "string", default: String(DEFAULT_MAX_APK_UPLOAD_BYTES) },
-      "max-media-upload-bytes": { type: "string", default: String(DEFAULT_MAX_MEDIA_UPLOAD_BYTES) },
-      "max-active-uploads": { type: "string", default: String(DEFAULT_MAX_ACTIVE_UPLOADS) },
-      "max-queued-uploads": { type: "string", default: String(DEFAULT_MAX_QUEUED_UPLOADS) },
-      "upload-queue-timeout-ms": { type: "string", default: String(DEFAULT_UPLOAD_QUEUE_TIMEOUT_MS) },
+      "max-fps": numericFlag(SCRCPY_DEFAULTS.maxFps),
+      "bit-rate": numericFlag(SCRCPY_DEFAULTS.bitRate),
+      "max-size": numericFlag(SCRCPY_DEFAULTS.maxSize),
+      "key-frame-interval": numericFlag(SCRCPY_DEFAULTS.keyFrameInterval),
+      "repeat-frame-ms": numericFlag(SCRCPY_DEFAULTS.repeatFrameMs),
+      "max-apk-upload-bytes": numericFlag(DEFAULT_MAX_APK_UPLOAD_BYTES),
+      "max-media-upload-bytes": numericFlag(DEFAULT_MAX_MEDIA_UPLOAD_BYTES),
+      "max-active-uploads": numericFlag(DEFAULT_MAX_ACTIVE_UPLOADS),
+      "max-queued-uploads": numericFlag(DEFAULT_MAX_QUEUED_UPLOADS),
+      "upload-queue-timeout-ms": numericFlag(DEFAULT_UPLOAD_QUEUE_TIMEOUT_MS),
       avd: { type: "string" },
       "avd-list": { type: "boolean" },
       "running-avds": { type: "boolean" },
@@ -149,8 +153,8 @@ export function serverOptions(
   };
 }
 
-function numberOption(values: CliValues, name: string, fallback: number): number {
-  const value = values[name as keyof CliValues];
+function numberOption(values: CliValues, name: keyof CliValues, fallback: number): number {
+  const value = values[name];
   if (typeof value !== "string") return fallback;
   const n = Number(value);
   if (!Number.isFinite(n)) throw new Error(`--${name} must be a number.`);
@@ -267,7 +271,7 @@ async function main(values: CliValues) {
 
   if (values["running-avds"]) {
     const running = await listRunningAvds();
-    console.log(running.length ? running.map((avd) => `${avd.serial}\t${avd.avd}\t${avd.state}`).join("\n") : "");
+    console.log(running.map((avd) => `${avd.serial}\t${avd.avd}\t${avd.state}`).join("\n"));
     return;
   }
 
@@ -317,16 +321,13 @@ async function main(values: CliValues) {
   const lifecycle = new CliLifecycle<ActiveServer>();
   let emulatorLaunch: Awaited<ReturnType<typeof startEmulator>> | null = null;
   const stop = () => lifecycle.stop();
-  process.once("SIGINT", () => {
+  const stopAndExit = (code: number) => {
     void stop()
       .catch((err) => console.error("Shutdown cleanup failed:", err))
-      .finally(() => process.exit(0));
-  });
-  process.once("SIGTERM", () => {
-    void stop()
-      .catch((err) => console.error("Shutdown cleanup failed:", err))
-      .finally(() => process.exit(0));
-  });
+      .finally(() => process.exit(code));
+  };
+  process.once("SIGINT", () => stopAndExit(0));
+  process.once("SIGTERM", () => stopAndExit(0));
 
   let serial: string;
   try {
@@ -380,9 +381,7 @@ async function main(values: CliValues) {
       console.error(
         `error: the emulator serve-emu launched (${exit.serial}, AVD ${avd}) exited with ${how}; stopping serve-emu.`,
       );
-      void stop()
-        .catch((err) => console.error("Shutdown cleanup failed:", err))
-        .finally(() => process.exit(1));
+      stopAndExit(1);
     });
     // It exited while the server was starting: watchEmulator already began
     // the shutdown, so don't print a URL that is about to stop working.

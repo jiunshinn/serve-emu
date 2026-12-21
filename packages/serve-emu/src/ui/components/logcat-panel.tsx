@@ -5,6 +5,7 @@ import {
   LogcatRingBuffer,
   type LogcatEntry,
 } from "../lib/logcat-buffer";
+import { PanelHeading, TextField } from "./panel-fields";
 
 type LogcatBatch = {
   lines?: unknown;
@@ -33,16 +34,9 @@ function parseLine(value: unknown): LogcatEntry | null {
 }
 
 export function LogcatPanel() {
-  const bufferRef = useRef<LogcatRingBuffer | null>(null);
-  if (!bufferRef.current) bufferRef.current = new LogcatRingBuffer();
-  const [view, setView] = useState(() => bufferRef.current!.snapshot());
-  const publisherRef = useRef<LogcatBatchPublisher | null>(null);
-  if (!publisherRef.current) {
-    publisherRef.current = new LogcatBatchPublisher(
-      bufferRef.current,
-      setView,
-    );
-  }
+  const [buffer] = useState(() => new LogcatRingBuffer());
+  const [view, setView] = useState(() => buffer.snapshot());
+  const [publisher] = useState(() => new LogcatBatchPublisher(buffer, setView));
 
   const eventSourceRef = useRef<EventSource | null>(null);
   const [packageName, setPackageName] = useState("");
@@ -77,12 +71,14 @@ export function LogcatPanel() {
       if (!isCurrent()) return;
       try {
         const data = JSON.parse((event as MessageEvent).data) as LogcatBatch;
-        const lines = Array.isArray(data.lines)
-          ? data.lines
-              .map(parseLine)
-              .filter((line): line is LogcatEntry => line !== null)
-          : [];
-        if (lines.length > 0) publisherRef.current?.append(lines);
+        if (Array.isArray(data.lines)) {
+          const lines: LogcatEntry[] = [];
+          for (const value of data.lines) {
+            const line = parseLine(value);
+            if (line) lines.push(line);
+          }
+          if (lines.length) publisher.append(lines);
+        }
         const nextDrops = {
           queue: nonNegativeInteger(data.totalDropped),
           source: nonNegativeInteger(data.sourceDropped),
@@ -100,7 +96,7 @@ export function LogcatPanel() {
       if (!isCurrent()) return;
       try {
         const line = parseLine(JSON.parse((event as MessageEvent).data));
-        if (line) publisherRef.current?.append([line]);
+        if (line) publisher.append([line]);
       } catch {}
     });
     source.addEventListener("close", () => {
@@ -138,9 +134,9 @@ export function LogcatPanel() {
     return () => {
       eventSourceRef.current?.close();
       eventSourceRef.current = null;
-      publisherRef.current?.dispose();
+      publisher.dispose();
     };
-  }, []);
+  }, [publisher]);
 
   // The panel stays mounted across device switches, so drop the previous
   // device's lines and resubscribe once a different session is settled.
@@ -155,9 +151,9 @@ export function LogcatPanel() {
     const previous = lastSessionRef.current;
     lastSessionRef.current = settledSession;
     if (previous === null || previous === settledSession) return;
-    publisherRef.current?.clear();
+    publisher.clear();
     if (eventSourceRef.current) connectRef.current();
-  }, [settledSession]);
+  }, [publisher, settledSession]);
 
   const copyLogs = async () => {
     try {
@@ -177,29 +173,15 @@ export function LogcatPanel() {
 
   return (
     <section className="tool-panel logcat-panel">
-      <div className="panel-heading">
-        <h2>Logcat</h2>
-        <div className="location-status">
-          {status} • {view.count}{dropStatus}
-        </div>
-      </div>
+      <PanelHeading title="Logcat">{status} • {view.count}{dropStatus}</PanelHeading>
       <div className="coordinate-grid">
-        <label>
-          Package
-          <input
-            onChange={(e) => setPackageName(e.currentTarget.value)}
-            placeholder="com.example.app"
-            value={packageName}
-          />
-        </label>
-        <label>
-          Search
-          <input
-            onChange={(e) => setSearch(e.currentTarget.value)}
-            placeholder="error"
-            value={search}
-          />
-        </label>
+        <TextField
+          label="Package"
+          placeholder="com.example.app"
+          value={packageName}
+          onChange={setPackageName}
+        />
+        <TextField label="Search" placeholder="error" value={search} onChange={setSearch} />
       </div>
       <div className="panel-actions">
         <button onClick={connect}>{enabled ? "Apply" : "Start"}</button>
@@ -207,7 +189,7 @@ export function LogcatPanel() {
         <button onClick={togglePause} disabled={!enabled}>
           {paused ? "Resume" : "Pause"}
         </button>
-        <button onClick={() => publisherRef.current?.clear()}>Clear</button>
+        <button onClick={() => publisher.clear()}>Clear</button>
         <button onClick={() => void copyLogs()}>Copy</button>
       </div>
       <pre className="logcat-output">

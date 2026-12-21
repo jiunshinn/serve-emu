@@ -12,10 +12,9 @@ import {
   stopSessionReplayResponse,
 } from "../../session-replay-api.ts";
 import { createSessionReplayHandlers } from "../../session-replay-session.ts";
-import type { ApiDependencies } from "../dependencies.ts";
-import type { ApiRoute } from "../router.ts";
+import { deleteCurrent, type Route } from "./helpers.ts";
 
-export function sessionRoutes(): ApiRoute<ApiDependencies>[] {
+export function sessionRoutes(): Route[] {
   return [
     {
       method: "GET",
@@ -23,30 +22,14 @@ export function sessionRoutes(): ApiRoute<ApiDependencies>[] {
       handler: async ({ url, deps }) => {
         const { responseMetrics, requestContext, errorResponse } = deps;
         try {
-          return responseMetrics.response(
-            "sessionPage",
-            requestContext.recorder.page(
-              parseSessionPageQuery(url.searchParams),
-            ),
-          );
+          const query = parseSessionPageQuery(url.searchParams);
+          return responseMetrics.response("sessionPage", requestContext.recorder.page(query));
         } catch (err) {
           return errorResponse(err);
         }
       },
     },
-    {
-      method: "DELETE",
-      path: "/api/session",
-      handler: async ({ deps }) => {
-        const { requestContext, errorResponse, sessions } = deps;
-        try {
-          sessions.assertCurrent(requestContext);
-          return clearSessionReplayResponse(requestContext.recorder);
-        } catch (err) {
-          return errorResponse(err);
-        }
-      },
-    },
+    deleteCurrent("/api/session", ({ recorder }) => clearSessionReplayResponse(recorder)),
     {
       method: "GET",
       path: "/api/session/export",
@@ -136,8 +119,7 @@ export function sessionRoutes(): ApiRoute<ApiDependencies>[] {
       path: "/api/session/replay/stop",
       handler: async ({ deps }) => {
         const { requestContext, sessions } = deps;
-        const stoppedRecorder = requestContext.recorder;
-        const response = await stopSessionReplayResponse(stoppedRecorder);
+        const response = await stopSessionReplayResponse(requestContext.recorder);
         if (!sessions.isCurrent(requestContext)) {
           return sessionReplayErrorResponse(
             new SessionReplayConflictError(

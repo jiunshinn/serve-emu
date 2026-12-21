@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { selectorForNode } from "../src/shared/accessibility-selector.ts";
 import {
   findAccessibilityNode,
   parseAccessibilitySelector,
@@ -19,6 +20,31 @@ const node: AccessibilityNode = {
 };
 
 describe("accessibility selector boundaries", () => {
+  test("the panel and server agree on indexes for repeated nodes", () => {
+    const other = { ...node, id: "8", resourceId: "other" };
+    const last = { ...node, id: "9", text: "Next" };
+    const nodes = [node, other, last];
+    expect(selectorForNode(node, nodes)).toEqual({ resourceId: node.resourceId, index: 0 });
+    expect(selectorForNode(other, nodes)).toEqual({ resourceId: other.resourceId });
+    expect(selectorForNode(last, nodes)).toEqual({ resourceId: node.resourceId, index: 1 });
+    for (const item of nodes) {
+      expect(findAccessibilityNode(nodes, selectorForNode(item, nodes))).toBe(item);
+    }
+  });
+
+  test("panel selectors fall back to description, text, role, then ID", () => {
+    const described = { ...node, resourceId: "" };
+    const labeled = { ...described, contentDescription: "" };
+    const unlabeled = { ...labeled, text: "" };
+    const anonymous = { ...unlabeled, className: "", packageName: "" };
+    expect(selectorForNode(described, [described])).toEqual({ contentDescription: node.contentDescription });
+    expect(selectorForNode(labeled, [labeled])).toEqual({ text: node.text });
+    expect(selectorForNode(unlabeled, [unlabeled])).toEqual({
+      className: node.className, packageName: node.packageName, clickable: true, enabled: false,
+    });
+    expect(selectorForNode(anonymous, [anonymous])).toEqual({ id: node.id });
+  });
+
   test("trims and retains every supported matcher", () => {
     expect(
       parseAccessibilitySelector({

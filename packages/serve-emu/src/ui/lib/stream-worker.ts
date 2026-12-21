@@ -19,7 +19,6 @@ import {
   createStreamLifecycle,
   deriveStreamDisplayStatus,
   isCurrentStreamGeneration,
-  isStreamFatalStatus,
   reduceStreamLifecycle,
   type StreamGenerationReason,
   type StreamFatalStatus,
@@ -77,11 +76,10 @@ let lifecycle = createStreamLifecycle(epochNowMs(), "stopped");
 let activeClientEpoch = 0;
 let initFailureStatus: StreamFatalStatus | null = null;
 
-// Per-frame receive/server timestamps keyed by chunk timestamp, so decoded
+// Per-frame decode/server timestamps keyed by chunk timestamp, so decoded
 // VideoFrames (which carry the same timestamp) can be matched back for
 // latency measurement.
 type FrameTiming = {
-  recvMs: number;
   serverTsMs: number | null;
   decodedAt: number | null;
 };
@@ -96,10 +94,25 @@ const resources = new StreamSessionResources<VideoFrame, FrameTiming>({
   timingCapacity: PENDING_TIMING_LIMIT,
 });
 let renderedSinceTick = 0;
-let transitSumMs = 0;
-let transitCount = 0;
-let e2eSumMs = 0;
-let e2eCount = 0;
+class LatencyAverage {
+  #sum = 0;
+  #count = 0;
+
+  add(serverMs: number, now: number): void {
+    const elapsed = clockSync.elapsedSinceServer(serverMs, now);
+    if (elapsed === null) return;
+    this.#sum += elapsed;
+    this.#count++;
+  }
+
+  take(): number | null {
+    const average = this.#count ? Math.round((this.#sum / this.#count) * 10) / 10 : null;
+    this.#sum = this.#count = 0;
+    return average;
+  }
+}
+const transit = new LatencyAverage();
+const endToEnd = new LatencyAverage();
 
 const postEvent = (event: StreamWorkerEventPayload) =>
   workerPort.postMessage({ ...event, clientEpoch: activeClientEpoch });
@@ -128,11 +141,8 @@ const postStats = (includeLifecycleSnapshot = true) => {
   const stats: StreamStats = {
     fps: renderedSinceTick,
     decodeQueue: decoder?.decodeQueueSize ?? 0,
-    transitMs:
-      transitCount > 0
-        ? Math.round((transitSumMs / transitCount) * 10) / 10
-        : null,
-    e2eMs: e2eCount > 0 ? Math.round((e2eSumMs / e2eCount) * 10) / 10 : null,
+    transitMs: transit.take(),
+    e2eMs: endToEnd.take(),
     codec: lifecycle.codec,
     rendered: lifecycle.rendered,
     ...streamPerformance.takeStats(),
@@ -142,10 +152,6 @@ const postStats = (includeLifecycleSnapshot = true) => {
     clockUncertaintyMs: clockSync.estimate(epochNowMs())?.uncertaintyMs ?? null,
   };
   renderedSinceTick = 0;
-  transitSumMs = 0;
-  transitCount = 0;
-  e2eSumMs = 0;
-  e2eCount = 0;
   postDerivedStatus();
   if (includeLifecycleSnapshot) postLifecycle();
   postEvent({ type: "stats", generation, stats });
@@ -179,10 +185,8 @@ const resetSessionResources = () => {
   lastKeyframeRequestAt = Number.NEGATIVE_INFINITY;
   droppingUntilKeyframe = false;
   renderedSinceTick = 0;
-  transitSumMs = 0;
-  transitCount = 0;
-  e2eSumMs = 0;
-  e2eCount = 0;
+  transit.take();
+  endToEnd.take();
   controlDropNotifiedGeneration = null;
 };
 
@@ -252,40 +256,21 @@ const requestKeyframe = (generation = lifecycle.generation) => {
   }
 };
 
-// Soft recovery: the pipeline fell behind but the decoder is still healthy.
-// Keep it configured (no close/reconfigure cost, no SPS re-init) and just
-// drop incoming deltas until the next keyframe to shed accumulated latency.
-// Frames already inside the decoder keep draining to the canvas meanwhile,
-// so the stream stays smooth instead of freezing on a teardown.
-const recoverToKeyframe = () => {
+// A backlog can drain while we wait for a keyframe. A decoder failure
+// needs a fresh generation even if we are already dropping deltas.
+const recover = (cause: "backlog" | "decoder") => {
   const now = performance.now();
   if (
-    now - lastDecoderRecoveryAt < DECODER_RECOVERY_COOLDOWN_MS &&
-    droppingUntilKeyframe
-  )
-    return;
-  lastDecoderRecoveryAt = now;
-  if (!droppingUntilKeyframe) recoveryCount++;
-  droppingUntilKeyframe = true;
-  requestKeyframe(lifecycle.generation);
-};
+    droppingUntilKeyframe &&
+    (cause === "backlog" || lifecycle.phase === "recovering") &&
+    now - lastDecoderRecoveryAt < DECODER_RECOVERY_COOLDOWN_MS
+  ) return;
 
-// Hard recovery: the decoder itself errored. Tear it down and rebuild from
-// the next keyframe's SPS/PPS.
-const beginDecoderRecovery = () => {
-  const now = performance.now();
-  if (
-    lifecycle.phase === "recovering" &&
-    now - lastDecoderRecoveryAt < DECODER_RECOVERY_COOLDOWN_MS &&
-    droppingUntilKeyframe
-  ) {
-    return;
-  }
-  const generation = beginWorkerGeneration("recovering", "decoder-recovery");
-  recoveryCount++;
+  if (cause === "decoder") beginWorkerGeneration("recovering", "decoder-recovery");
+  if (!droppingUntilKeyframe) recoveryCount++;
   lastDecoderRecoveryAt = now;
   droppingUntilKeyframe = true;
-  requestKeyframe(generation);
+  requestKeyframe();
 };
 
 const renderFromQueue = (generation: number, vsyncAt?: number) => {
@@ -294,12 +279,7 @@ const renderFromQueue = (generation: number, vsyncAt?: number) => {
     return;
   if (vsyncAt !== undefined) vsync.observe(vsyncAt);
 
-  // Adaptive pacing (presentOldestFrame): while the player keeps up, show
-  // the oldest of two queued frames and the other on the next vsync, so a
-  // pair that decoded within one interval is not cut to one. Otherwise
-  // present the NEWEST frame and discard the staler ones: they were
-  // superseded before they could be shown, and drawing them would only add
-  // display lag. The queue stays as a small burst absorber.
+  // A static screen may have no more decoder output to schedule a kept frame.
   const { frame, reschedule } = nextPresentation(
     resources,
     (queued) => resources.peekTiming(queued.timestamp)?.decodedAt ?? null,
@@ -328,24 +308,13 @@ const renderFromQueue = (generation: number, vsyncAt?: number) => {
     console.error("VideoFrame draw failed", error);
     resources.takeTiming(frame.timestamp);
     frame.close();
-    beginDecoderRecovery();
+    recover("decoder");
     return;
   }
 
   const timing = resources.takeTiming(frame.timestamp);
-  if (timing) {
-    if (timing.serverTsMs !== null) {
-      const elapsed = clockSync.elapsedSinceServer(
-        timing.serverTsMs,
-        epochNowMs(),
-      );
-      if (elapsed !== null) {
-        e2eSumMs += elapsed;
-        e2eCount++;
-      }
-    }
-  }
-  if (timing?.decodedAt !== null && timing?.decodedAt !== undefined)
+  if (timing?.serverTsMs != null) endToEnd.add(timing.serverTsMs, epochNowMs());
+  if (timing?.decodedAt != null)
     streamPerformance.presented(timing.decodedAt, epochNowMs());
   frame.close();
   const firstRenderedFrame = !lifecycle.rendered;
@@ -391,7 +360,7 @@ const ensureDecoder = (spsBytes: Uint8Array, generation: number): boolean => {
         return;
       console.error("VideoDecoder error", e);
       postStatus("decoder error");
-      beginDecoderRecovery();
+      recover("decoder");
     },
   });
   try {
@@ -432,17 +401,11 @@ const feedFrame = (raw: ArrayBuffer, generation: number) => {
     packet = parseFramePacket(raw);
   } catch (error) {
     console.error("invalid frame packet", error);
-    beginDecoderRecovery();
+    recover("decoder");
     return;
   }
   applyLifecycle({ type: "packet-received", generation, at: recvMs });
-  if (packet.serverTsMs !== null) {
-    const elapsed = clockSync.elapsedSinceServer(packet.serverTsMs, recvMs);
-    if (elapsed !== null) {
-      transitSumMs += elapsed;
-      transitCount++;
-    }
-  }
+  if (packet.serverTsMs !== null) transit.add(packet.serverTsMs, recvMs);
   const needsScan =
     packet.isKey === null ||
     (packet.isKey &&
@@ -464,7 +427,7 @@ const feedFrame = (raw: ArrayBuffer, generation: number) => {
     return;
   }
   if (admission.action === "recover") {
-    recoverToKeyframe();
+    recover("backlog");
     return;
   }
   if (admission.endsDrop) droppingUntilKeyframe = false;
@@ -481,7 +444,6 @@ const feedFrame = (raw: ArrayBuffer, generation: number) => {
   try {
     streamPerformance.submitted(timestamp, recvMs);
     resources.rememberTiming(timestamp, {
-      recvMs,
       serverTsMs: packet.serverTsMs,
       decodedAt: null,
     });
@@ -501,7 +463,7 @@ const feedFrame = (raw: ArrayBuffer, generation: number) => {
     }
   } catch (e) {
     console.error("decode failed", e);
-    beginDecoderRecovery();
+    recover("decoder");
   }
 };
 
@@ -677,7 +639,7 @@ workerPort.addEventListener("message", (e: MessageEvent) => {
     case "connect": {
       if (msg.clientEpoch < activeClientEpoch) return;
       activeClientEpoch = msg.clientEpoch;
-      if (initFailureStatus && isStreamFatalStatus(initFailureStatus)) {
+      if (initFailureStatus) {
         publishInitFailure(initFailureStatus);
         return;
       }

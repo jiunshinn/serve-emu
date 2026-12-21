@@ -1,3 +1,5 @@
+import { BoundedHistory } from "./shared/bounded-history.ts";
+import { isRecord } from "./shared/validation.ts";
 import { publicErrorMessage } from "./command-failure.ts";
 import { normalizeTextForControl, type Gesture } from "./input.ts";
 import type { GeoFix } from "./location.ts";
@@ -66,12 +68,12 @@ export class SessionReplayConflictError extends Error {
 }
 
 export function parseSessionReplayMultiplier(value: unknown): number {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!isRecord(value)) {
     throw new SessionReplayValidationError(
       "session replay payload must be an object",
     );
   }
-  const raw = (value as Record<string, unknown>).multiplier;
+  const raw = value.multiplier;
   if (raw !== undefined && typeof raw !== "number") {
     throw new SessionReplayValidationError("multiplier must be a number");
   }
@@ -81,7 +83,6 @@ export function parseSessionReplayMultiplier(value: unknown): number {
 }
 
 type ActiveReplay = {
-  id: number;
   controller: AbortController;
   completion: Promise<SessionSnapshot>;
 };
@@ -96,7 +97,7 @@ function cloneGesture(gesture: Gesture): Gesture {
 
 function cloneEvent(event: RecordedEvent): RecordedEvent {
   if (event.kind === "gesture") {
-    return { ...event, gesture: cloneGesture(event.gesture) };
+    return { ...event, gesture: { ...event.gesture } };
   }
   if (event.kind === "location") {
     return { ...event, location: { ...event.location } };
@@ -104,14 +105,14 @@ function cloneEvent(event: RecordedEvent): RecordedEvent {
   return { ...event };
 }
 
-function abortReason(signal: AbortSignal): Error {
+export function replayAbortReason(signal: AbortSignal): Error {
   return signal.reason instanceof Error
     ? signal.reason
     : new DOMException("session replay cancelled", "AbortError");
 }
 
 function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.reject(abortReason(signal));
+  if (signal.aborted) return Promise.reject(replayAbortReason(signal));
   return new Promise((resolve, reject) => {
     let settled = false;
     const finish = (fn: () => void) => {
@@ -121,7 +122,7 @@ function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
       signal.removeEventListener("abort", onAbort);
       fn();
     };
-    const onAbort = () => finish(() => reject(abortReason(signal)));
+    const onAbort = () => finish(() => reject(replayAbortReason(signal)));
     const timeout = setTimeout(() => finish(resolve), Math.max(0, ms));
     signal.addEventListener("abort", onAbort, { once: true });
   });
@@ -141,21 +142,15 @@ function validateMultiplier(multiplier: number): void {
 }
 
 export class SessionRecorder {
-  #events: RecordedEvent[] = [];
-  #retainedBytes = EMPTY_ARRAY_BYTES;
+  readonly #events: BoundedHistory<RecordedEvent>;
   #droppedEvents = 0;
-  #maxEvents: number;
-  #maxBytes: number;
   #nextId = 1;
   #lastEventMs: number | null = null;
-  #recording = true;
-  #replaying = false;
   #replayStatus: SessionSnapshot["replayStatus"] = "idle";
   #replayStartedAt: string | null = null;
   #replayCompletedAt: string | null = null;
   #replayCancelledAt: string | null = null;
   #lastError: string | null = null;
-  #nextReplayId = 1;
   #activeReplay: ActiveReplay | null = null;
   #closed = false;
   #admissionEpoch = 0;
@@ -175,24 +170,25 @@ export class SessionRecorder {
         ? {
             now: options.now ?? Date.now,
             delay: async (ms, signal) => {
-              if (signal.aborted) throw abortReason(signal);
+              if (signal.aborted) throw replayAbortReason(signal);
               await (options.sleep ?? ((value) => abortableDelay(value, signal)))(ms);
-              if (signal.aborted) throw abortReason(signal);
+              if (signal.aborted) throw replayAbortReason(signal);
             },
           }
         : SYSTEM_REPLAY_CLOCK);
-    this.#maxEvents = options.maxEvents ?? DEFAULT_MAX_SESSION_EVENTS;
-    this.#maxBytes = options.maxBytes ?? DEFAULT_MAX_SESSION_BYTES;
-    if (!Number.isSafeInteger(this.#maxEvents) || this.#maxEvents <= 0) {
+    const maxEvents = options.maxEvents ?? DEFAULT_MAX_SESSION_EVENTS;
+    const maxBytes = options.maxBytes ?? DEFAULT_MAX_SESSION_BYTES;
+    if (!Number.isSafeInteger(maxEvents) || maxEvents <= 0) {
       throw new Error("maxEvents must be a positive safe integer");
     }
-    if (!Number.isSafeInteger(this.#maxBytes) || this.#maxBytes < 2) {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes < 2) {
       throw new Error("maxBytes must be a safe integer of at least 2");
     }
+    this.#events = new BoundedHistory(maxEvents, maxBytes - EMPTY_ARRAY_BYTES, 1);
   }
 
   get isReplaying(): boolean {
-    return this.#replaying;
+    return this.#activeReplay !== null;
   }
 
   get replayAdmissionEpoch(): number {
@@ -221,16 +217,13 @@ export class SessionRecorder {
       );
     }
     this.#admissionEpoch++;
-    this.#events = [];
-    this.#retainedBytes = EMPTY_ARRAY_BYTES;
+    this.#events.clear();
     this.#droppedEvents = 0;
     this.#lastEventMs = null;
-    if (!this.#replaying) {
-      this.#replayStatus = "idle";
-      this.#replayStartedAt = null;
-      this.#replayCompletedAt = null;
-      this.#replayCancelledAt = null;
-    }
+    this.#replayStatus = "idle";
+    this.#replayStartedAt = null;
+    this.#replayCompletedAt = null;
+    this.#replayCancelledAt = null;
     this.#lastError = null;
     return this.summary();
   }
@@ -243,7 +236,6 @@ export class SessionRecorder {
   async dispose(): Promise<SessionSnapshot> {
     this.#admissionEpoch++;
     this.#closed = true;
-    this.#recording = false;
     return this.#cancelActiveReplay();
   }
 
@@ -255,11 +247,17 @@ export class SessionRecorder {
     return this.snapshot();
   }
 
+  #copyEvents(start = 0, end = this.#events.length): RecordedEvent[] {
+    const events = new Array<RecordedEvent>(end - start);
+    for (let i = start; i < end; i++) events[i - start] = cloneEvent(this.#events.at(i)!);
+    return events;
+  }
+
   snapshot(): SessionSnapshot {
     return {
-      events: this.#events.map(cloneEvent),
-      recording: this.#recording,
-      replaying: this.#replaying,
+      events: this.#copyEvents(),
+      recording: !this.#closed,
+      replaying: this.isReplaying,
       replayStatus: this.#replayStatus,
       replayStartedAt: this.#replayStartedAt,
       replayCompletedAt: this.#replayCompletedAt,
@@ -270,19 +268,19 @@ export class SessionRecorder {
 
   summary(): SessionSummary {
     const events = this.#events;
-    const oldest = events[0] ?? null;
-    const newest = events.at(-1) ?? null;
+    const oldest = events.at(0);
+    const newest = events.at(events.length - 1);
     return {
       eventCount: events.length,
-      retainedBytes: this.#retainedBytes,
-      limits: { maxEvents: this.#maxEvents, maxBytes: this.#maxBytes },
+      retainedBytes: events.bytes + EMPTY_ARRAY_BYTES,
+      limits: { maxEvents: events.capacity, maxBytes: events.maxBytes + EMPTY_ARRAY_BYTES },
       droppedEvents: this.#droppedEvents,
       oldestEventId: oldest?.id ?? null,
       newestEventId: newest?.id ?? null,
       oldestEventAt: oldest?.at ?? null,
       newestEventAt: newest?.at ?? null,
-      recording: this.#recording,
-      replaying: this.#replaying,
+      recording: !this.#closed,
+      replaying: this.isReplaying,
       replayStartedAt: this.#replayStartedAt,
       replayCompletedAt: this.#replayCompletedAt,
       lastError: this.#lastError,
@@ -296,11 +294,18 @@ export class SessionRecorder {
     if (before !== undefined && (!Number.isSafeInteger(before) || before <= 0)) {
       throw new Error("before must be a positive safe integer");
     }
-    const eligible = before === undefined
-      ? this.#events
-      : this.#events.filter((event) => event.id < before);
-    const events = eligible.slice(-limit).map(cloneEvent);
-    const hasMore = eligible.length > events.length;
+    // IDs are increasing, but rejected events can leave gaps.
+    let end = this.#events.length;
+    if (before !== undefined) {
+      let low = 0;
+      while (low < end) {
+        const mid = Math.floor((low + end) / 2);
+        if (this.#events.at(mid)!.id < before) low = mid + 1;
+        else end = mid;
+      }
+    }
+    const events = this.#copyEvents(Math.max(0, end - limit), end);
+    const hasMore = end > limit;
     return {
       session: this.summary(),
       events,
@@ -310,7 +315,7 @@ export class SessionRecorder {
   }
 
   export(): SessionExport {
-    return { session: this.summary(), events: this.#events.map(cloneEvent) };
+    return { session: this.summary(), events: this.#copyEvents() };
   }
 
   startReplay(handlers: ReplayHandlers, multiplier = 1): SessionReplayRun {
@@ -328,37 +333,29 @@ export class SessionRecorder {
       );
     }
     validateMultiplier(multiplier);
-    if (
-      !handlers.setPosture &&
-      this.#events.some((event) => event.kind === "posture")
-    ) {
-      throw new SessionReplayValidationError(
-        "posture replay is not supported for this device",
-      );
+    if (!handlers.setPosture) {
+      for (let i = 0; i < this.#events.length; i++) {
+        if (this.#events.at(i)!.kind === "posture") {
+          throw new SessionReplayValidationError("posture replay is not supported for this device");
+        }
+      }
     }
 
-    const events = this.#events.map(cloneEvent);
     const replay: ActiveReplay = {
-      id: this.#nextReplayId++,
       controller: new AbortController(),
-      completion: Promise.resolve(this.snapshot()),
+      completion: Promise.resolve().then(() => this.#executeReplay(replay, handlers, multiplier)),
     };
     this.#activeReplay = replay;
-    this.#replaying = true;
     this.#replayStatus = "running";
     this.#replayStartedAt = new Date(this.#clock.now()).toISOString();
     this.#replayCompletedAt = null;
     this.#replayCancelledAt = null;
     this.#lastError = null;
-    replay.completion = Promise.resolve().then(() =>
-      this.#executeReplay(replay, events, handlers, multiplier),
-    );
     return { snapshot: this.snapshot(), completion: replay.completion };
   }
 
   async #executeReplay(
     replay: ActiveReplay,
-    events: RecordedEvent[],
     handlers: ReplayHandlers,
     multiplier: number,
   ): Promise<SessionSnapshot> {
@@ -369,41 +366,39 @@ export class SessionRecorder {
     // skipped, and anything still pressed is released when replay ends.
     const pressed = new Map<number, TouchGesture>();
     try {
-      for (const event of events) {
+      // Recording and clearing are blocked during replay. Copy only the data
+      // handed to a handler, which can modify its arguments.
+      const { signal } = replay.controller;
+      for (let i = 0; i < this.#events.length; i++) {
+        const event = this.#events.at(i)!;
         this.#assertReplayActive(replay);
         targetMs += event.delayMs / multiplier;
-        await this.#clock.delay(
-          Math.max(0, targetMs - this.#clock.now()),
-          replay.controller.signal,
-        );
+        await this.#clock.delay(Math.max(0, targetMs - this.#clock.now()), signal);
         this.#assertReplayActive(replay);
         if (event.kind === "gesture") {
-          const gesture = event.gesture;
+          const gesture = { ...event.gesture };
           if (gesture.type === "touch") {
             const pointer = gesture.pointerId ?? 0;
             if (gesture.action !== "down" && !pressed.has(pointer)) continue;
             // Marked before dispatch: a down interrupted mid-dispatch may
             // already be on the device.
             if (gesture.action !== "up") pressed.set(pointer, gesture);
-            await handlers.dispatchGesture(gesture, replay.controller.signal);
+            await handlers.dispatchGesture(gesture, signal);
             if (gesture.action === "up") pressed.delete(pointer);
           } else {
-            await handlers.dispatchGesture(gesture, replay.controller.signal);
+            await handlers.dispatchGesture(gesture, signal);
           }
         } else if (event.kind === "location") {
-          await handlers.setLocation(
-            event.location,
-            replay.controller.signal,
-          );
+          await handlers.setLocation({ ...event.location }, signal);
         } else {
-          await handlers.setPosture!(event.posture, replay.controller.signal);
+          await handlers.setPosture!(event.posture, signal);
         }
         this.#assertReplayActive(replay);
       }
     } catch (err) {
       if (
         replay.controller.signal.aborted ||
-        this.#activeReplay?.id !== replay.id
+        this.#activeReplay !== replay
       ) {
         outcome = "cancelled";
       } else {
@@ -415,9 +410,8 @@ export class SessionRecorder {
       }
     } finally {
       await this.#releasePointers(pressed, handlers);
-      if (this.#activeReplay?.id === replay.id) {
+      if (this.#activeReplay === replay) {
         const finishedAt = new Date(this.#clock.now()).toISOString();
-        this.#replaying = false;
         this.#replayStatus = outcome;
         this.#replayCompletedAt =
           outcome === "completed" ? finishedAt : null;
@@ -449,9 +443,9 @@ export class SessionRecorder {
   #assertReplayActive(replay: ActiveReplay): void {
     if (
       replay.controller.signal.aborted ||
-      this.#activeReplay?.id !== replay.id
+      this.#activeReplay !== replay
     ) {
-      throw abortReason(replay.controller.signal);
+      throw replayAbortReason(replay.controller.signal);
     }
   }
 
@@ -461,7 +455,7 @@ export class SessionRecorder {
       | { kind: "location"; location: GeoFix; source: string }
       | { kind: "posture"; posture: FoldPosture; source: string },
   ): void {
-    if (this.#closed || !this.#recording || this.#replaying) return;
+    if (this.#closed || this.isReplaying) return;
     const now = this.#clock.now();
     const delayMs =
       this.#lastEventMs !== null
@@ -481,21 +475,6 @@ export class SessionRecorder {
           ? { ...base, kind: "location", location: { ...event.location } }
           : { ...base, kind: "posture", posture: event.posture };
     const bytes = Buffer.byteLength(JSON.stringify(recorded), "utf8");
-    if (EMPTY_ARRAY_BYTES + bytes > this.#maxBytes) {
-      this.#droppedEvents++;
-      return;
-    }
-    this.#events.push(recorded);
-    this.#retainedBytes += bytes + (this.#events.length > 1 ? 1 : 0);
-    while (
-      this.#events.length > this.#maxEvents ||
-      this.#retainedBytes > this.#maxBytes
-    ) {
-      const removed = this.#events.shift()!;
-      this.#retainedBytes -=
-        Buffer.byteLength(JSON.stringify(removed), "utf8") +
-        (this.#events.length > 0 ? 1 : 0);
-      this.#droppedEvents++;
-    }
+    this.#droppedEvents += this.#events.push(recorded, bytes);
   }
 }

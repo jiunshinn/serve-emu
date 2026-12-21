@@ -262,6 +262,22 @@ describe("SessionRecorder paging", () => {
     expect(recorder.export().events.map((event) => event.id)).toEqual([4, 5, 6, 7, 8]);
   });
 
+  test("a cursor inside a gap still selects older events and preserves the byte count", () => {
+    const recorder = new SessionRecorder({ maxBytes: 1024, maxEvents: 3, now: clock() });
+    recorder.recordGesture({ type: "home" }, "test");
+    recorder.recordLocation({ latitude: 1, longitude: 2 }, "test");
+    recorder.recordGesture({ type: "power" }, "x".repeat(1024));
+    recorder.recordGesture({ type: "back" }, "test");
+    recorder.recordGesture({ type: "text", text: "🌍" }, "test");
+
+    const page = recorder.page({ limit: 1, before: 3 });
+    expect(page.events.map((event) => event.id)).toEqual([2]);
+    expect(page.hasMore).toBe(false);
+    expect(page.nextBefore).toBeNull();
+    expect(page.session.droppedEvents).toBe(2);
+    expect(page.session.retainedBytes).toBe(arrayBytes(recorder.export().events));
+  });
+
   test("validates page arguments", () => {
     const recorder = new SessionRecorder();
     expect(() => recorder.page({ limit: 0 })).toThrow("limit");

@@ -1,3 +1,4 @@
+import { isRecord, finiteNumber } from "./validation";
 /** Runtime-neutral control messages accepted by the REST and WebSocket APIs. */
 export type Gesture =
   | { type: "tap"; x: number; y: number }
@@ -9,17 +10,6 @@ export type Gesture =
   | { type: "home" }
   | { type: "recents" }
   | { type: "power" };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function finiteNumber(value: unknown, name: string): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new Error(`${name} must be a finite number`);
-  }
-  return value;
-}
 
 function unitNumber(value: unknown, name: string): number {
   const n = finiteNumber(value, name);
@@ -57,6 +47,7 @@ function optionalKeyAction(value: unknown): "down" | "up" | undefined {
   return value;
 }
 
+// Android KeyEvent meta state bitmask (AMETA_*), e.g. shift/ctrl/alt combos.
 function optionalMetaState(value: unknown): number | undefined {
   if (value === undefined) return undefined;
   const n = finiteNumber(value, "metaState");

@@ -1,22 +1,24 @@
 import type { AccessibilitySnapshot } from "../accessibility.ts";
-import type { ApplyLocationOptions } from "../api/dependencies.ts";
-import { loadDeviceGrid } from "../device-grid.ts";
+import { loadDeviceGrid, type DeviceGridDependencies } from "../device-grid.ts";
 import type { DeviceSessionManager } from "../device-session-context.ts";
-import type { RunningAvd } from "../emulator.ts";
 import type { Gesture } from "../input.ts";
 import type { GeoFix } from "../location.ts";
 import { readJsonLimited } from "../request-body.ts";
-import type { Device, DeviceGridResponse } from "../shared/api-contracts.ts";
+import type { DeviceGridResponse } from "../shared/api-contracts.ts";
 import type { DeviceContext } from "./types.ts";
 
-/**
- * Work the API routes and the WebSocket do against one device session. Each
- * checks the session around its work, so a request that outlives a device
- * switch fails with a 409 instead of acting on the new device.
- */
-export function createSessionServices(deps: {
-  sessions: DeviceSessionManager<DeviceContext>;
-  maxJsonBodyBytes: number;
+type ApplyLocationOptions = {
+  /** Session-recording source, for example "rest:location". */
+  source: string;
+  /** Defaults to true; replay applies without recording. */
+  record?: boolean;
+  /** Defaults to the device session's signal. */
+  signal?: AbortSignal;
+  /** Throws when the caller may no longer apply; defaults to the session check. */
+  ensureCurrent?: () => void;
+};
+
+export type SessionOperations = {
   loadAccessibility: (
     serial: string,
     signal: AbortSignal,
@@ -26,30 +28,35 @@ export function createSessionServices(deps: {
     fix: GeoFix,
     signal: AbortSignal,
   ) => Promise<void>;
-  listDevices: () => Promise<Device[]>;
-  listAvds: () => Promise<string[]>;
-  listRunningAvds: (devices: readonly Device[]) => Promise<RunningAvd[]>;
+};
+
+/**
+ * Work the API routes and the WebSocket do against one device session. Each
+ * checks the session around its work, so a request that outlives a device
+ * switch fails with a 409 instead of acting on the new device.
+ */
+export function createSessionServices({
+  sessions, maxJsonBodyBytes, loadAccessibility, setLocation,
+  listDevices, listAvds, listRunningAvds,
+}: SessionOperations & {
+  sessions: DeviceSessionManager<DeviceContext>;
+  maxJsonBodyBytes: number;
+  listDevices: DeviceGridDependencies["listAllDevices"];
+  listAvds: DeviceGridDependencies["listAvds"];
+  listRunningAvds: DeviceGridDependencies["resolveRunningAvds"];
 }) {
-  const {
-    sessions,
-    maxJsonBodyBytes,
-    loadAccessibility,
-    setLocation,
-    listDevices,
-    listAvds,
-    listRunningAvds,
-  } = deps;
+  const gridSources = {
+    listAllDevices: () => listDevices(),
+    listAvds: () => listAvds(),
+    resolveRunningAvds: (devices) => listRunningAvds(devices),
+  } satisfies DeviceGridDependencies;
 
   const deviceGrid = async (
     context: DeviceContext,
   ): Promise<DeviceGridResponse> => {
     // One `adb devices` snapshot per request: running-AVD names resolve from
     // that same list, so the rows cannot disagree with each other.
-    const grid = await loadDeviceGrid(context.serial, context.status, {
-      listAllDevices: () => listDevices(),
-      listAvds: () => listAvds(),
-      resolveRunningAvds: (devices) => listRunningAvds(devices),
-    });
+    const grid = await loadDeviceGrid(context.serial, context.status, gridSources);
     sessions.assertPublished(context);
     return grid;
   };

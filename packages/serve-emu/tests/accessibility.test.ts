@@ -55,6 +55,12 @@ describe("parseAccessibilitySelector", () => {
 });
 
 describe("findAccessibilityNode", () => {
+  test("skips empty slots when counting matches", () => {
+    const sparse = nodes.slice();
+    delete sparse[1];
+    expect(findAccessibilityNode(sparse, { text: "Continue", index: 0 })).toBe(nodes[2]!);
+  });
+
   test("finds a unique node by resource id", () => {
     expect(findAccessibilityNode(nodes, { resourceId: "com.example:id/email" }).id).toBe("0");
   });

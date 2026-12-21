@@ -261,12 +261,10 @@ export class ActiveDeviceSession<
     if (opts.byClient) this.stoppedByClient = true;
     if (this.#disposeTask) return this.#disposeTask;
 
-    let finishDispose!: () => void;
     // Publish the shared promise before aborting or closing resources: either
     // action may synchronously invoke a listener that calls dispose() again.
-    this.#disposeTask = new Promise<void>((resolve) => {
-      finishDispose = resolve;
-    });
+    const { promise, resolve: finishDispose } = Promise.withResolvers<void>();
+    this.#disposeTask = promise;
 
     const nextStatus = opts.status ?? "stopped";
     this.status = nextStatus;
@@ -299,7 +297,7 @@ export class ActiveDeviceSession<
       // create a timer after the first close(). Close again after draining it.
       this.route.stop();
       this.route.close();
-    })().then(finishDispose, finishDispose);
+    })().then(finishDispose, () => finishDispose());
     return this.#disposeTask;
   }
 

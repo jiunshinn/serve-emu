@@ -1,3 +1,4 @@
+import { finiteNumber, optionalNumber, isRecord } from "./shared/validation.ts";
 import {
   adbCommandFailure,
   adbSucceeded,
@@ -9,18 +10,6 @@ import { CommandFailureError } from "./command-failure.ts";
 
 export type { GeoFix } from "./shared/api-contracts.ts";
 import type { GeoFix } from "./shared/api-contracts.ts";
-
-function finiteNumber(value: unknown, name: string): number {
-  if (typeof value !== "number" || !Number.isFinite(value)) {
-    throw new Error(`${name} must be a finite number`);
-  }
-  return value;
-}
-
-function optionalNumber(value: unknown, name: string): number | undefined {
-  if (value === undefined || value === null) return undefined;
-  return finiteNumber(value, name);
-}
 
 function optionalInteger(value: unknown, name: string): number | undefined {
   const n = optionalNumber(value, name);
@@ -62,15 +51,14 @@ function assertGeoFixOutput(status: number | null, output: string): void {
 }
 
 export function parseGeoFix(value: unknown): GeoFix {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+  if (!isRecord(value)) {
     throw new Error("location payload must be an object");
   }
-  const record = value as Record<string, unknown>;
-  const latitude = finiteNumber(record.latitude, "latitude");
-  const longitude = finiteNumber(record.longitude, "longitude");
-  const altitude = optionalNumber(record.altitude, "altitude");
-  const satellites = optionalInteger(record.satellites, "satellites");
-  const velocity = optionalNumber(record.velocity, "velocity");
+  const latitude = finiteNumber(value.latitude, "latitude");
+  const longitude = finiteNumber(value.longitude, "longitude");
+  const altitude = optionalNumber(value.altitude, "altitude");
+  const satellites = optionalInteger(value.satellites, "satellites");
+  const velocity = optionalNumber(value.velocity, "velocity");
 
   if (latitude < -90 || latitude > 90) throw new Error("latitude must be between -90 and 90");
   if (longitude < -180 || longitude > 180) throw new Error("longitude must be between -180 and 180");

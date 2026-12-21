@@ -1,3 +1,4 @@
+import { isRecord } from "../../shared/validation";
 import {
   isApiFailure,
   parseApiResponse,
@@ -71,10 +72,6 @@ export class ApiClientError extends Error {
     this.code = options.code;
     this.payload = options.payload;
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function isAbortError(value: unknown): boolean {

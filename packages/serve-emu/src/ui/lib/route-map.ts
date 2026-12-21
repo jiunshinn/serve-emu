@@ -355,7 +355,7 @@ export function simplifyRouteForDisplay(
     normalized.pixelTolerance,
     normalized.maxDisplayPoints,
   );
-  const displayPoints = simplified.points.map((point) => ({ ...point }));
+  const displayPoints = simplified.points;
 
   return {
     zoom,

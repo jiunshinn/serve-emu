@@ -8,7 +8,7 @@ const HTTP_BODY_ERROR_STATUS = {
 } as const;
 
 export const MAX_REQUEST_BODY_CHUNKS = 262_144;
-export const REQUEST_BODY_YIELD_INTERVAL = 256;
+const REQUEST_BODY_YIELD_INTERVAL = 256;
 
 export type HttpBodyErrorCode = keyof typeof HTTP_BODY_ERROR_STATUS;
 export type HttpBodyErrorStatus =
@@ -71,13 +71,13 @@ function tooManyBodyChunksError(received: number): HttpBodyError {
   );
 }
 
-export function yieldToMacrotask(): Promise<void> {
+function yieldToMacrotask(): Promise<void> {
   return new Promise((resolve) => setImmediate(resolve));
 }
 
-function parseContentLength(request: Request, maxBytes: number): number | null {
+export function checkContentLength(request: Request, maxBytes: number): void {
   const header = request.headers.get("content-length");
-  if (header === null) return null;
+  if (header === null) return;
 
   const value = header.trim();
   if (!/^\d+$/.test(value)) {
@@ -96,10 +96,9 @@ function parseContentLength(request: Request, maxBytes: number): number | null {
         : undefined,
     );
   }
-  return Number(declared);
 }
 
-async function cancelUnlockedBody(
+export async function cancelUnlockedBody(
   body: ReadableStream<Uint8Array> | null,
   reason: unknown,
 ): Promise<void> {
@@ -107,6 +106,44 @@ async function cancelUnlockedBody(
   try {
     await body.cancel(reason);
   } catch {}
+}
+
+export function bodySignals(request: Request, external?: AbortSignal): AbortSignal[] {
+  const signal = request.signal;
+  return external && external !== signal ? [signal, external] : [signal];
+}
+
+/** Both JSON and multipart bodies count actual bytes, including empty chunks in the chunk limit. */
+export async function readBodyChunks(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  maxBytes: number,
+  checkAbort: () => void,
+  consume: (chunk: Uint8Array, offset: number) => void | Promise<void>,
+  cancelOnLimit?: (error: HttpBodyError) => Promise<void>,
+): Promise<number> {
+  let received = 0;
+  for (let count = 1; ; count++) {
+    const { done, value } = await reader.read();
+    checkAbort();
+    if (done) return received;
+    const next = received + value.byteLength;
+    if (count > MAX_REQUEST_BODY_CHUNKS || next > maxBytes) {
+      const error = count > MAX_REQUEST_BODY_CHUNKS
+        ? tooManyBodyChunksError(count)
+        : bodyTooLargeError(maxBytes, next);
+      // Cancel before the stream can pull another chunk. Multipart owns its own cleanup.
+      if (cancelOnLimit) await cancelOnLimit(error);
+      throw error;
+    }
+
+    const pending = consume(value, received);
+    if (pending) await pending;
+    received = next;
+    if (count % REQUEST_BODY_YIELD_INTERVAL === 0) {
+      await yieldToMacrotask();
+      checkAbort();
+    }
+  }
 }
 
 /**
@@ -122,19 +159,13 @@ export async function readBodyLimited(
   assertMaxBytes(maxBytes);
 
   try {
-    parseContentLength(request, maxBytes);
+    checkContentLength(request, maxBytes);
   } catch (error) {
     await cancelUnlockedBody(request.body, error);
     throw error;
   }
 
-  const signals = Array.from(
-    new Set(
-      [request.signal, externalSignal].filter(
-        (signal): signal is AbortSignal => signal !== undefined,
-      ),
-    ),
-  );
+  const signals = bodySignals(request, externalSignal);
   const alreadyAborted = signals.find((signal) => signal.aborted);
   if (alreadyAborted) {
     const error = abortedError(alreadyAborted);
@@ -149,13 +180,7 @@ export async function readBodyLimited(
   let cancelPromise: Promise<void> | null = null;
 
   const cancel = (reason: unknown): Promise<void> => {
-    if (!cancelPromise) {
-      cancelPromise = reader.cancel(reason).then(
-        () => {},
-        () => {},
-      );
-    }
-    return cancelPromise;
+    return cancelPromise ??= reader.cancel(reason).catch(() => {});
   };
 
   const listeners = signals.map((signal) => {
@@ -173,47 +198,22 @@ export async function readBodyLimited(
   }
 
   let body = new Uint8Array(Math.min(maxBytes, 16 * 1024));
-  let received = 0;
-  let chunksRead = 0;
-
+  const checkAbort = () => {
+    if (abortFailure) throw abortFailure;
+  };
   try {
-    while (true) {
-      const next = await reader.read();
-      if (abortFailure) throw abortFailure;
-      if (next.done) break;
-
-      chunksRead += 1;
-      if (chunksRead > MAX_REQUEST_BODY_CHUNKS) {
-        const error = tooManyBodyChunksError(chunksRead);
-        await cancel(error);
-        throw error;
-      }
-
-      const nextReceived = received + next.value.byteLength;
-      if (nextReceived > maxBytes) {
-        const error = bodyTooLargeError(maxBytes, nextReceived);
-        await cancel(error);
-        throw error;
-      }
-      if (nextReceived > body.byteLength) {
-        const capacity = Math.min(
-          maxBytes,
-          Math.max(nextReceived, Math.max(1024, body.byteLength * 2)),
-        );
+    const append = (chunk: Uint8Array, offset: number) => {
+      const required = offset + chunk.byteLength;
+      if (required > body.byteLength) {
+        const capacity = Math.min(maxBytes, Math.max(required, 1024, body.byteLength * 2));
         const grown = new Uint8Array(capacity);
-        grown.set(body.subarray(0, received));
+        grown.set(body.subarray(0, offset));
         body = grown;
       }
-      body.set(next.value, received);
-      received = nextReceived;
-
-      if (chunksRead % REQUEST_BODY_YIELD_INTERVAL === 0) {
-        await yieldToMacrotask();
-        if (abortFailure) throw abortFailure;
-      }
-    }
-
-    if (abortFailure) throw abortFailure;
+      body.set(chunk, offset);
+    };
+    const received = await readBodyChunks(reader, maxBytes, checkAbort, append, cancel);
+    checkAbort();
     return received === body.byteLength ? body : body.slice(0, received);
   } catch (cause) {
     const error =

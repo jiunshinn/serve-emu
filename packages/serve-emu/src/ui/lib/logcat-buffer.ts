@@ -1,18 +1,27 @@
+import { BoundedHistory } from "../../shared/bounded-history";
+import type { LogcatLine } from "../../shared/api-contracts";
+
 const DEFAULT_LOGCAT_MAX_LINES = 500;
 const DEFAULT_LOGCAT_MAX_BYTES = 512 * 1024;
 
-const NEWLINE_BYTES = 1;
 const textEncoder = new TextEncoder();
+const utf8Scratch = new Uint8Array(3 * 1024);
+const nonAscii = /[^\x00-\x7f]/;
+
+// Each UTF-16 code unit needs at most three UTF-8 bytes. Reuse storage for short lines.
+function utf8Bytes(text: string): number {
+  if (!nonAscii.test(text)) return text.length;
+  return text.length <= 1024
+    ? textEncoder.encodeInto(text, utf8Scratch).written
+    : textEncoder.encode(text).byteLength;
+}
 
 export type LogcatBufferOptions = {
   maxLines?: number;
   maxBytes?: number;
 };
 
-export type LogcatEntry = Readonly<{
-  line: string;
-  at: string;
-}>;
+export type LogcatEntry = Readonly<LogcatLine>;
 
 export type LogcatAppendResult = {
   appended: number;
@@ -26,11 +35,6 @@ export type LogcatBufferSnapshot = Readonly<{
   bytes: number;
   dropped: number;
 }>;
-
-type BufferedLogcatEntry = {
-  value: LogcatEntry;
-  bytes: number;
-};
 
 function positiveInteger(value: number, name: string): number {
   if (!Number.isSafeInteger(value) || value <= 0) {
@@ -47,10 +51,7 @@ export class LogcatRingBuffer {
   readonly maxLines: number;
   readonly maxBytes: number;
 
-  #entries: Array<BufferedLogcatEntry | undefined>;
-  #start = 0;
-  #count = 0;
-  #bytes = 0;
+  readonly #entries: BoundedHistory<LogcatEntry>;
   #dropped = 0;
   #cachedSnapshot: LogcatBufferSnapshot | null = null;
 
@@ -73,95 +74,58 @@ export class LogcatRingBuffer {
       options.maxBytes ?? DEFAULT_LOGCAT_MAX_BYTES,
       "maxBytes",
     );
-    this.#entries = new Array(this.maxLines);
+    if (this.maxLines > 0xffffffff) throw new RangeError("Invalid array length");
+    this.#entries = new BoundedHistory(this.maxLines, this.maxBytes, 1);
   }
 
   append(entries: Iterable<LogcatEntry>): LogcatAppendResult {
     let appended = 0;
     let dropped = 0;
-
+    let lastTimestamp = "";
+    let timestampBytes = 0;
     for (const entry of entries) {
-      const entryBytes =
-        textEncoder.encode(entry.line).byteLength +
-        textEncoder.encode(entry.at).byteLength;
-
-      // A line that cannot fit by itself must not evict useful existing lines.
-      if (entryBytes > this.maxBytes) {
-        dropped++;
-        this.#recordDrop();
-        continue;
+      if (entry.at !== lastTimestamp) {
+        lastTimestamp = entry.at;
+        timestampBytes = utf8Bytes(lastTimestamp);
       }
-
-      while (
-        this.#count > 0 &&
-        (this.#count >= this.maxLines ||
-          this.#bytes + NEWLINE_BYTES + entryBytes > this.maxBytes)
-      ) {
-        this.#dropOldest();
-        dropped++;
+      const size = utf8Bytes(entry.line) + timestampBytes;
+      let lost = 1;
+      if (size <= this.maxBytes) {
+        const value = Object.freeze({ line: entry.line, at: entry.at });
+        lost = this.#entries.push(value, size);
+        appended++;
       }
-
-      const index = (this.#start + this.#count) % this.maxLines;
-      const value = Object.freeze({ line: entry.line, at: entry.at });
-      this.#entries[index] = { value, bytes: entryBytes };
-      if (this.#count > 0) this.#bytes += NEWLINE_BYTES;
-      this.#bytes += entryBytes;
-      this.#count++;
-      appended++;
+      dropped += lost;
+      if (lost) this.#dropped = Math.min(Number.MAX_SAFE_INTEGER, this.#dropped + lost);
       this.#cachedSnapshot = null;
     }
-
     return { appended, dropped };
   }
 
   clear(): void {
-    if (this.#count === 0) return;
-
-    for (let offset = 0; offset < this.#count; offset++) {
-      this.#entries[(this.#start + offset) % this.maxLines] = undefined;
-    }
-    this.#start = 0;
-    this.#count = 0;
-    this.#bytes = 0;
+    if (!this.#entries.length) return;
+    this.#entries.clear();
     this.#cachedSnapshot = null;
   }
 
   snapshot(): LogcatBufferSnapshot {
     if (this.#cachedSnapshot) return this.#cachedSnapshot;
 
-    const lines = new Array<LogcatEntry>(this.#count);
-    for (let offset = 0; offset < this.#count; offset++) {
-      const entry = this.#entries[(this.#start + offset) % this.maxLines];
-      if (entry) lines[offset] = entry.value;
+    const count = this.#entries.length;
+    const lines = new Array<LogcatEntry>(count);
+    const messages = new Array<string>(count);
+    for (let i = 0; i < count; i++) {
+      lines[i] = this.#entries.at(i)!;
+      messages[i] = lines[i].line;
     }
 
-    Object.freeze(lines);
-    this.#cachedSnapshot = Object.freeze({
-      lines,
-      text: lines.map((entry) => entry.line).join("\n"),
-      count: this.#count,
-      bytes: this.#bytes,
+    return this.#cachedSnapshot = Object.freeze({
+      lines: Object.freeze(lines),
+      text: messages.join("\n"),
+      count,
+      bytes: this.#entries.bytes,
       dropped: this.#dropped,
     });
-    return this.#cachedSnapshot;
-  }
-
-  #dropOldest(): void {
-    const entry = this.#entries[this.#start];
-    if (!entry || this.#count === 0) return;
-
-    this.#entries[this.#start] = undefined;
-    this.#start = (this.#start + 1) % this.maxLines;
-    this.#count--;
-    this.#bytes -= entry.bytes;
-    if (this.#count > 0) this.#bytes -= NEWLINE_BYTES;
-    if (this.#count === 0) this.#start = 0;
-    this.#recordDrop();
-  }
-
-  #recordDrop(): void {
-    if (this.#dropped < Number.MAX_SAFE_INTEGER) this.#dropped++;
-    this.#cachedSnapshot = null;
   }
 }
 
@@ -210,16 +174,17 @@ export class LogcatBatchPublisher<Handle = number> {
 
   flush(): void {
     if (this.#disposed) return;
-    if (this.#scheduled !== null) {
-      this.#cancel(this.#scheduled);
-      this.#scheduled = null;
-    }
+    this.#cancelPublish();
     this.#publish(this.buffer.snapshot());
   }
 
   dispose(): void {
     if (this.#disposed) return;
     this.#disposed = true;
+    this.#cancelPublish();
+  }
+
+  #cancelPublish(): void {
     if (this.#scheduled !== null) {
       this.#cancel(this.#scheduled);
       this.#scheduled = null;

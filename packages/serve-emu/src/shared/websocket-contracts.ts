@@ -1,3 +1,4 @@
+import { record } from "./validation";
 import { parseGesture, type Gesture } from "./control-contracts";
 import type { DeviceSize } from "./api-contracts";
 
@@ -40,13 +41,6 @@ export type WsServerMessage =
   | WsFailureMessage
   | WsVideoSessionMessage
   | WsClockResponse;
-
-function record(value: unknown, name: string): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError(`${name} must be an object`);
-  }
-  return value as Record<string, unknown>;
-}
 
 function optionalBoolean(value: unknown, name: string): boolean | undefined {
   if (value === undefined) return undefined;

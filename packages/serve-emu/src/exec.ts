@@ -1,21 +1,14 @@
-import {
-  spawn,
-  type ChildProcessByStdio,
-} from "node:child_process";
+import { spawn, type ChildProcessByStdio } from "node:child_process";
 import type { Readable } from "node:stream";
+import { SYSTEM_CLOCK, type TimeoutClock } from "./clock.ts";
 
 // Bun serves HTTP and pumps video on one JS thread. All short-lived adb and
 // emulator commands go through this bounded executor so request bursts cannot
 // create an unbounded promise queue or subprocess fan-out.
 
-const DEFAULT_EXEC_MAX_ACTIVE = 4;
-const DEFAULT_EXEC_MAX_QUEUED = 64;
-const DEFAULT_EXEC_MAX_OUTPUT_BYTES = 8 * 1024 * 1024;
-const DEFAULT_EXEC_INTERACTIVE_ACTIVE_RESERVE = 1;
-const DEFAULT_EXEC_INTERACTIVE_QUEUE_RESERVE = 8;
 export const MAX_EXEC_TIMEOUT_MS = 2_147_483_647;
 
-export type ExecLane = "interactive" | "default" | "background";
+export type ExecLane = (typeof LANES)[number];
 
 export type ExecErrorCode =
   | "queue-full"
@@ -52,36 +45,9 @@ export type ExecResult<T extends string | Buffer> = {
   error: Error | null;
 };
 
-export type ExecSnapshot = {
-  active: number;
-  queued: number;
-  oldestQueuedAgeMs: number | null;
-  limits: {
-    active: number;
-    queued: number;
-    outputBytes: number;
-    interactiveActiveReserve: number;
-    interactiveQueueReserve: number;
-  };
-  lanes: Record<ExecLane, { active: number; queued: number }>;
-  totals: {
-    submitted: number;
-    started: number;
-    settled: number;
-    succeeded: number;
-    failed: number;
-    rejected: number;
-    timedOut: number;
-    aborted: number;
-    outputLimited: number;
-  };
-};
+export type ExecSnapshot = ReturnType<ProcessExecutor["snapshot"]>;
 
-export type ExecClock = {
-  now(): number;
-  setTimeout(callback: () => void, delayMs: number): unknown;
-  clearTimeout(timer: unknown): void;
-};
+export type ExecClock = TimeoutClock;
 
 export type ExecSpawner = (
   cmd: string,
@@ -98,50 +64,36 @@ export type ProcessExecutorOptions = {
   clock?: ExecClock;
 };
 
-const SYSTEM_CLOCK: ExecClock = {
-  now: Date.now,
-  setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
-  clearTimeout: (timer) =>
-    clearTimeout(timer as ReturnType<typeof setTimeout>),
-};
-
-const LANE_PRIORITY: Record<ExecLane, number> = {
-  interactive: 0,
-  default: 1,
-  background: 2,
-};
+const LANES = ["interactive", "default", "background"] as const;
 
 type ExecEncoding = "utf8" | "buffer";
 type ExecOutput = string | Buffer;
 type JobState = "queued" | "active" | "settled";
 type ExecChild = ChildProcessByStdio<null, Readable, Readable>;
 
-type NormalizedExecOpts = {
-  timeout: number;
-  maxBuffer: number;
-  signal?: AbortSignal;
-  lane: ExecLane;
-};
+type NormalizedExecOpts = Required<Omit<ExecOpts, "signal">> & Pick<ExecOpts, "signal">;
 
-type ExecJob = {
-  id: number;
-  cmd: string;
-  args: string[];
-  opts: NormalizedExecOpts;
-  encoding: ExecEncoding;
-  state: JobState;
-  submittedAt: number;
-  resolve: (result: ExecResult<ExecOutput>) => void;
-  deadlineTimer: unknown | null;
-  abortListener: (() => void) | null;
-  child: ExecChild | null;
-  stdoutChunks: Buffer[];
-  stderrChunks: Buffer[];
-  outputBytes: number;
-  terminalError: Error | null;
-  timedOut: boolean;
-  killRequested: boolean;
-};
+class ExecJob {
+  state: JobState = "queued";
+  deadlineTimer: unknown = null;
+  abortListener: (() => void) | null = null;
+  child: ExecChild | null = null;
+  readonly stdoutChunks: Buffer[] = [];
+  readonly stderrChunks: Buffer[] = [];
+  outputBytes = 0;
+  terminalError: Error | null = null;
+  timedOut = false;
+  killRequested = false;
+
+  constructor(
+    readonly cmd: string,
+    readonly args: string[],
+    readonly opts: NormalizedExecOpts,
+    readonly encoding: ExecEncoding,
+    readonly submittedAt: number,
+    readonly resolve: (result: ExecResult<ExecOutput>) => void,
+  ) {}
+}
 
 function integer(
   value: number,
@@ -149,11 +101,7 @@ function integer(
   minimum: number,
   maximum = Number.MAX_SAFE_INTEGER,
 ): number {
-  if (
-    !Number.isSafeInteger(value) ||
-    value < minimum ||
-    value > maximum
-  ) {
+  if (!Number.isSafeInteger(value) || value < minimum || value > maximum) {
     throw new TypeError(
       `${name} must be an integer from ${minimum} through ${maximum}`,
     );
@@ -165,23 +113,10 @@ function normalizedOptions(
   options: ExecOpts,
   defaultMaxBuffer: number,
 ): NormalizedExecOpts {
-  const timeout = integer(
-    options.timeout ?? 0,
-    "timeout",
-    0,
-    MAX_EXEC_TIMEOUT_MS,
-  );
-  const maxBuffer = integer(
-    options.maxBuffer ?? defaultMaxBuffer,
-    "maxBuffer",
-    0,
-  );
+  const timeout = integer(options.timeout ?? 0, "timeout", 0, MAX_EXEC_TIMEOUT_MS);
+  const maxBuffer = integer(options.maxBuffer ?? defaultMaxBuffer, "maxBuffer", 0);
   const lane = options.lane ?? "default";
-  if (
-    lane !== "interactive" &&
-    lane !== "default" &&
-    lane !== "background"
-  ) {
+  if (!LANES.includes(lane)) {
     throw new TypeError("lane must be interactive, default, or background");
   }
   return { timeout, maxBuffer, signal: options.signal, lane };
@@ -193,27 +128,25 @@ function abortError(signal: AbortSignal): ExecError {
   });
 }
 
-function emptyOutput(encoding: ExecEncoding): ExecOutput {
-  return encoding === "buffer" ? Buffer.alloc(0) : "";
+function decodeText(chunks: Buffer[]): string {
+  if (!chunks.length) return "";
+  return (chunks.length === 1 ? chunks[0] : Buffer.concat(chunks)).toString("utf8");
 }
 
-function emptyResult(
-  encoding: ExecEncoding,
-  error: Error,
-  timedOut = false,
-): ExecResult<ExecOutput> {
+function executorLimits(options: ProcessExecutorOptions) {
+  const active = integer(options.maxActive ?? 4, "maxActive", 1);
+  const queued = integer(options.maxQueued ?? 64, "maxQueued", 0);
+  const outputBytes = integer(options.defaultMaxBuffer ?? 8 * 1024 * 1024, "defaultMaxBuffer", 0);
+  // Keep room for interactive work even with custom concurrency limits.
   return {
-    status: null,
-    signal: null,
-    stdout: emptyOutput(encoding),
-    stderr: "",
-    timedOut,
-    error,
+    active, queued, outputBytes,
+    interactiveActiveReserve: integer(
+      options.interactiveActiveReserve ?? Math.min(1, active - 1), "interactiveActiveReserve", 0, active - 1,
+    ),
+    interactiveQueueReserve: integer(
+      options.interactiveQueueReserve ?? Math.min(8, Math.floor(queued / 4)), "interactiveQueueReserve", 0, queued,
+    ),
   };
-}
-
-function isSettled(job: ExecJob): boolean {
-  return job.state === "settled";
 }
 
 /**
@@ -224,15 +157,16 @@ function isSettled(job: ExecJob): boolean {
  * output overflow.
  */
 export class ProcessExecutor {
-  readonly #maxActive: number;
-  readonly #maxQueued: number;
-  readonly #defaultMaxBuffer: number;
-  readonly #interactiveActiveReserve: number;
-  readonly #interactiveQueueReserve: number;
+  readonly #limits: ReturnType<typeof executorLimits>;
   readonly #spawn: ExecSpawner;
   readonly #clock: ExecClock;
-  readonly #queue: ExecJob[] = [];
-  readonly #active = new Map<number, ExecJob>();
+  // Sets keep FIFO order within each lane and allow direct removal on cancellation.
+  readonly #queues = {
+    interactive: new Set<ExecJob>(),
+    default: new Set<ExecJob>(),
+    background: new Set<ExecJob>(),
+  };
+  readonly #active = { interactive: 0, default: 0, background: 0 };
   readonly #totals = {
     submitted: 0,
     started: 0,
@@ -244,50 +178,10 @@ export class ProcessExecutor {
     aborted: 0,
     outputLimited: 0,
   };
-  #nextId = 1;
 
   constructor(options: ProcessExecutorOptions = {}) {
-    this.#maxActive = integer(
-      options.maxActive ?? DEFAULT_EXEC_MAX_ACTIVE,
-      "maxActive",
-      1,
-    );
-    this.#maxQueued = integer(
-      options.maxQueued ?? DEFAULT_EXEC_MAX_QUEUED,
-      "maxQueued",
-      0,
-    );
-    this.#defaultMaxBuffer = integer(
-      options.defaultMaxBuffer ?? DEFAULT_EXEC_MAX_OUTPUT_BYTES,
-      "defaultMaxBuffer",
-      0,
-    );
-    this.#interactiveActiveReserve = integer(
-      options.interactiveActiveReserve ??
-        Math.min(
-          DEFAULT_EXEC_INTERACTIVE_ACTIVE_RESERVE,
-          this.#maxActive - 1,
-        ),
-      "interactiveActiveReserve",
-      0,
-      this.#maxActive - 1,
-    );
-    this.#interactiveQueueReserve = integer(
-      options.interactiveQueueReserve ??
-        Math.min(
-          DEFAULT_EXEC_INTERACTIVE_QUEUE_RESERVE,
-          Math.floor(this.#maxQueued / 4),
-        ),
-      "interactiveQueueReserve",
-      0,
-      this.#maxQueued,
-    );
-    this.#spawn =
-      options.spawn ??
-      ((cmd, args) =>
-        spawn(cmd, args, {
-          stdio: ["ignore", "pipe", "pipe"],
-        }));
+    this.#limits = executorLimits(options);
+    this.#spawn = options.spawn ?? ((cmd, args) => spawn(cmd, args, { stdio: ["ignore", "pipe", "pipe"] }));
     this.#clock = options.clock ?? SYSTEM_CLOCK;
   }
 
@@ -311,33 +205,22 @@ export class ProcessExecutor {
     >;
   }
 
-  snapshot(): ExecSnapshot {
-    const lanes: ExecSnapshot["lanes"] = {
-      interactive: { active: 0, queued: 0 },
-      default: { active: 0, queued: 0 },
-      background: { active: 0, queued: 0 },
+  snapshot() {
+    const lanes = {
+      interactive: { active: this.#active.interactive, queued: this.#queues.interactive.size },
+      default: { active: this.#active.default, queued: this.#queues.default.size },
+      background: { active: this.#active.background, queued: this.#queues.background.size },
     };
-    for (const job of this.#active.values()) lanes[job.opts.lane].active++;
-    for (const job of this.#queue) lanes[job.opts.lane].queued++;
+    let oldest = Infinity;
+    for (const lane of LANES) {
+      for (const job of this.#queues[lane]) oldest = Math.min(oldest, job.submittedAt);
+    }
     const now = this.#clock.now();
     return {
-      active: this.#active.size,
-      queued: this.#queue.length,
-      oldestQueuedAgeMs:
-        this.#queue.length === 0
-          ? null
-          : Math.max(
-              0,
-              now -
-                Math.min(...this.#queue.map((job) => job.submittedAt)),
-            ),
-      limits: {
-        active: this.#maxActive,
-        queued: this.#maxQueued,
-        outputBytes: this.#defaultMaxBuffer,
-        interactiveActiveReserve: this.#interactiveActiveReserve,
-        interactiveQueueReserve: this.#interactiveQueueReserve,
-      },
+      active: this.#activeCount,
+      queued: this.#queuedCount,
+      oldestQueuedAgeMs: this.#queuedCount ? Math.max(0, now - oldest) : null,
+      limits: { ...this.#limits },
       lanes,
       totals: { ...this.#totals },
     };
@@ -350,80 +233,61 @@ export class ProcessExecutor {
     encoding: ExecEncoding,
   ): Promise<ExecResult<ExecOutput>> {
     if (!cmd) throw new TypeError("cmd must not be empty");
-    const opts = normalizedOptions(options, this.#defaultMaxBuffer);
+    const opts = normalizedOptions(options, this.#limits.outputBytes);
     this.#totals.submitted++;
 
-    if (opts.signal?.aborted) {
-      this.#totals.settled++;
-      this.#totals.failed++;
-      this.#totals.aborted++;
-      return Promise.resolve(emptyResult(encoding, abortError(opts.signal)));
-    }
-    if (
-      !this.#canStartLane(opts.lane) &&
-      !this.#queueHasCapacity(opts.lane)
-    ) {
-      const error = new ExecError(
+    if (opts.signal?.aborted) return this.#reject(encoding, abortError(opts.signal));
+    if (!this.#canStartLane(opts.lane) && !this.#queueHasCapacity(opts.lane)) {
+      return this.#reject(encoding, new ExecError(
         "queue-full",
         `command queue has no capacity for ${opts.lane} work`,
-      );
-      this.#totals.settled++;
-      this.#totals.failed++;
-      this.#totals.rejected++;
-      return Promise.resolve(emptyResult(encoding, error));
+      ));
     }
 
-    let resolve!: (result: ExecResult<ExecOutput>) => void;
-    const promise = new Promise<ExecResult<ExecOutput>>((done) => {
-      resolve = done;
-    });
-    const job: ExecJob = {
-      id: this.#nextId++,
-      cmd,
-      args: [...args],
-      opts,
-      encoding,
-      state: "queued",
-      submittedAt: this.#clock.now(),
-      resolve,
-      deadlineTimer: null,
-      abortListener: null,
-      child: null,
-      stdoutChunks: [],
-      stderrChunks: [],
-      outputBytes: 0,
-      terminalError: null,
-      timedOut: false,
-      killRequested: false,
-    };
-
+    const { promise, resolve } = Promise.withResolvers<ExecResult<ExecOutput>>();
+    const job = new ExecJob(cmd, [...args], opts, encoding, this.#clock.now(), resolve);
     if (opts.signal) {
-      const onAbort = () => this.#abort(job, abortError(opts.signal!));
+      const onAbort = () => this.#cancel(job, abortError(opts.signal!));
       job.abortListener = onAbort;
       opts.signal.addEventListener("abort", onAbort, { once: true });
       if (opts.signal.aborted) onAbort();
     }
-    if (isSettled(job)) return promise;
+    if (job.state === "settled") return promise;
 
     if (opts.timeout > 0) {
       const timer = this.#clock.setTimeout(
-        () => this.#expire(job),
+        () => this.#cancel(job, new ExecError(
+          "deadline-exceeded",
+          `command deadline exceeded after ${opts.timeout}ms`,
+        )),
         opts.timeout,
       );
-      if (isSettled(job)) this.#clock.clearTimeout(timer);
+      if (job.terminalError) this.#clock.clearTimeout(timer);
       else job.deadlineTimer = timer;
     }
-    if (isSettled(job)) return promise;
+    if (job.terminalError) return promise;
 
     if (this.#canStartLane(job.opts.lane)) this.#start(job);
-    else this.#queue.push(job);
+    else this.#queues[opts.lane].add(job);
     return promise;
+  }
+
+  #reject(encoding: ExecEncoding, error: ExecError): Promise<ExecResult<ExecOutput>> {
+    this.#totals.settled++;
+    this.#totals.failed++;
+    if (error.code === "aborted") this.#totals.aborted++;
+    else this.#totals.rejected++;
+    return Promise.resolve({
+      status: null, signal: null,
+      stdout: encoding === "buffer" ? Buffer.alloc(0) : "",
+      stderr: "", timedOut: false, error,
+    });
   }
 
   #start(job: ExecJob): void {
     if (job.state !== "queued") return;
     job.state = "active";
-    this.#active.set(job.id, job);
+    this.#active[job.opts.lane]++;
     this.#totals.started++;
 
     let child: ExecChild;
@@ -432,23 +296,18 @@ export class ProcessExecutor {
     } catch (error) {
       job.terminalError =
         error instanceof Error ? error : new Error(String(error));
-      this.#finishActive(job, null, null);
+      this.#finish(job, null, null);
       return;
     }
     job.child = child;
-    child.stdout.on("data", (chunk: Buffer | string) => {
-      this.#collect(job, "stdout", chunk);
-    });
-    child.stderr.on("data", (chunk: Buffer | string) => {
-      this.#collect(job, "stderr", chunk);
-    });
-    child.once("error", (error) => {
-      this.#processError(job, error);
-    });
-    child.stdout.once("error", (error) => this.#processError(job, error));
-    child.stderr.once("error", (error) => this.#processError(job, error));
+    const onError = (error: Error) => this.#processError(job, error);
+    child.once("error", onError);
+    for (const target of ["stdout", "stderr"] as const) {
+      child[target].on("data", (chunk: Buffer | string) => this.#collect(job, target, chunk));
+      child[target].once("error", onError);
+    }
     child.once("close", (status, signal) => {
-      this.#finishActive(job, status, signal);
+      this.#finish(job, status, signal);
     });
 
     // Cover an abort/deadline fired synchronously inside an injected spawner.
@@ -481,38 +340,15 @@ export class ProcessExecutor {
     this.#kill(job);
   }
 
-  #abort(job: ExecJob, error: ExecError): void {
-    if (job.state === "settled") return;
-    if (job.state === "queued") {
-      this.#totals.aborted++;
-      this.#finishQueued(job, error, false);
-      return;
-    }
-    if (!job.terminalError) {
-      job.terminalError = error;
-      this.#totals.aborted++;
-    }
-    this.#kill(job);
-  }
+  #cancel(job: ExecJob, error: ExecError): void {
+    if (job.state === "settled" || job.terminalError) return;
+    job.terminalError = error;
+    job.timedOut = error.code === "deadline-exceeded";
+    if (job.timedOut) this.#totals.timedOut++;
+    else this.#totals.aborted++;
 
-  #expire(job: ExecJob): void {
-    if (job.state === "settled") return;
-    const error = new ExecError(
-      "deadline-exceeded",
-      `command deadline exceeded after ${job.opts.timeout}ms`,
-    );
-    if (job.state === "queued") {
-      job.timedOut = true;
-      this.#totals.timedOut++;
-      this.#finishQueued(job, error, true);
-      return;
-    }
-    if (!job.terminalError) {
-      job.timedOut = true;
-      job.terminalError = error;
-      this.#totals.timedOut++;
-    }
-    this.#kill(job);
+    if (job.state === "active") this.#kill(job);
+    else this.#finish(job, null, null);
   }
 
   #kill(job: ExecJob): void {
@@ -526,37 +362,24 @@ export class ProcessExecutor {
     }
   }
 
-  #finishQueued(job: ExecJob, error: Error, timedOut: boolean): void {
-    if (job.state !== "queued") return;
-    job.state = "settled";
-    const index = this.#queue.indexOf(job);
-    if (index >= 0) this.#queue.splice(index, 1);
-    this.#dispose(job);
-    this.#totals.settled++;
-    this.#totals.failed++;
-    job.resolve(emptyResult(job.encoding, error, timedOut));
-    this.#drain();
-  }
-
-  #finishActive(
+  #finish(
     job: ExecJob,
     status: number | null,
     signal: NodeJS.Signals | null,
   ): void {
-    if (job.state !== "active") return;
+    if (job.state === "settled") return;
+    if (job.state === "active") this.#active[job.opts.lane]--;
+    else this.#queues[job.opts.lane].delete(job);
     job.state = "settled";
-    this.#active.delete(job.id);
-    this.#dispose(job);
+    if (job.deadlineTimer !== null) this.#clock.clearTimeout(job.deadlineTimer);
+    if (job.abortListener) job.opts.signal!.removeEventListener("abort", job.abortListener);
+    job.deadlineTimer = job.abortListener = null;
 
-    const stdoutBuffer = Buffer.concat(job.stdoutChunks);
     const result: ExecResult<ExecOutput> = {
       status,
       signal,
-      stdout:
-        job.encoding === "buffer"
-          ? stdoutBuffer
-          : stdoutBuffer.toString("utf8"),
-      stderr: Buffer.concat(job.stderrChunks).toString("utf8"),
+      stdout: job.encoding === "buffer" ? Buffer.concat(job.stdoutChunks) : decodeText(job.stdoutChunks),
+      stderr: decodeText(job.stderrChunks),
       timedOut: job.timedOut,
       error: job.terminalError,
     };
@@ -568,63 +391,35 @@ export class ProcessExecutor {
     this.#drain();
   }
 
-  #dispose(job: ExecJob): void {
-    if (job.deadlineTimer !== null) {
-      this.#clock.clearTimeout(job.deadlineTimer);
-      job.deadlineTimer = null;
-    }
-    if (job.abortListener && job.opts.signal) {
-      job.opts.signal.removeEventListener("abort", job.abortListener);
-      job.abortListener = null;
-    }
+  get #activeCount(): number {
+    return this.#active.interactive + this.#active.default + this.#active.background;
+  }
+
+  get #queuedCount(): number {
+    return this.#queues.interactive.size + this.#queues.default.size + this.#queues.background.size;
   }
 
   #canStartLane(lane: ExecLane): boolean {
-    if (this.#active.size >= this.#maxActive) return false;
-    if (lane === "background") {
-      const activeInteractive = Array.from(this.#active.values()).reduce(
-        (count, job) => count + (job.opts.lane === "interactive" ? 1 : 0),
-        0,
-      );
-      const reserveNeeded = Math.max(
-        0,
-        this.#interactiveActiveReserve - activeInteractive,
-      );
-      if (this.#active.size >= this.#maxActive - reserveNeeded) return false;
-    }
-    return true;
+    if (this.#activeCount >= this.#limits.active) return false;
+    return lane !== "background" ||
+      this.#active.default + this.#active.background < this.#limits.active - this.#limits.interactiveActiveReserve;
   }
 
   #queueHasCapacity(lane: ExecLane): boolean {
-    if (this.#queue.length >= this.#maxQueued) return false;
-    if (lane === "interactive") return true;
-    const nonInteractiveQueued = this.#queue.reduce(
-      (count, job) => count + (job.opts.lane === "interactive" ? 0 : 1),
-      0,
-    );
-    return (
-      nonInteractiveQueued <
-      this.#maxQueued - this.#interactiveQueueReserve
-    );
+    if (this.#queuedCount >= this.#limits.queued) return false;
+    return lane === "interactive" ||
+      this.#queues.default.size + this.#queues.background.size < this.#limits.queued - this.#limits.interactiveQueueReserve;
   }
 
   #drain(): void {
-    while (this.#active.size < this.#maxActive && this.#queue.length > 0) {
-      let nextIndex = -1;
-      for (let index = 0; index < this.#queue.length; index++) {
-        const candidate = this.#queue[index]!;
-        if (!this.#canStartLane(candidate.opts.lane)) continue;
-        if (
-          nextIndex === -1 ||
-          LANE_PRIORITY[candidate.opts.lane] <
-            LANE_PRIORITY[this.#queue[nextIndex]!.opts.lane]
-        ) {
-          nextIndex = index;
-        }
+    if (!this.#queuedCount) return;
+    for (const lane of LANES) {
+      const queue = this.#queues[lane];
+      while (queue.size && this.#canStartLane(lane)) {
+        const job = queue.values().next().value!;
+        queue.delete(job);
+        this.#start(job);
       }
-      if (nextIndex === -1) return;
-      const [next] = this.#queue.splice(nextIndex, 1);
-      if (next?.state === "queued") this.#start(next);
     }
   }
 }

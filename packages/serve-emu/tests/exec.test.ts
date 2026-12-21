@@ -142,6 +142,31 @@ describe("ProcessExecutor", () => {
     });
   });
 
+  test("keeps FIFO order and reports the oldest wait across lanes after cancellation", async () => {
+    const clock = new ManualClock();
+    const { executor, children } = harness({ clock, maxActive: 1 });
+    const cancel = new AbortController();
+    const active = executor.execText("active", []);
+    const dropped = executor.execText("drop", [], { signal: cancel.signal });
+    clock.advance(10);
+    const background = executor.execText("background", [], { lane: "background" });
+    clock.advance(5);
+    const first = executor.execText("first", []);
+    const interactive = executor.execText("interactive", [], { lane: "interactive" });
+    const second = executor.execText("second", []);
+
+    expect(executor.snapshot().oldestQueuedAgeMs).toBe(15);
+    cancel.abort();
+    expect(errorCode((await dropped).error)).toBe("aborted");
+    expect(executor.snapshot().oldestQueuedAgeMs).toBe(5);
+    for (const [index, cmd] of ["active", "interactive", "first", "second", "background"].entries()) {
+      expect(children[index]?.cmd).toBe(cmd);
+      children[index]!.child.close();
+    }
+    await Promise.all([active, interactive, first, second, background]);
+    expect(executor.snapshot().oldestQueuedAgeMs).toBeNull();
+  });
+
   test("reserves active capacity from long-running background work", async () => {
     const { executor, children } = harness({
       maxActive: 4,

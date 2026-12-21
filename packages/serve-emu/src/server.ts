@@ -1,10 +1,7 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertValidToken } from "./access-policy.ts";
-import {
-  getAccessibilitySnapshot,
-  type AccessibilitySnapshot,
-} from "./accessibility.ts";
+import { getAccessibilitySnapshot } from "./accessibility.ts";
 import { listAllDevices } from "./adb.ts";
 import { createApiRouter } from "./api/router.ts";
 import type { ApiDependencies } from "./api/dependencies.ts";
@@ -36,12 +33,13 @@ import {
   closeScrcpySession,
   startScrcpy,
   type ScrcpySession,
+  type StartOpts,
 } from "./scrcpy.ts";
 import { createRequestGate } from "./server/auth.ts";
 import { startContentionProbe } from "./server/contention.ts";
 import { createEmulatorRegistry } from "./server/emulators.ts";
 import { buildHealthSnapshot } from "./server/health.ts";
-import { createSessionServices } from "./server/session-services.ts";
+import { createSessionServices, type SessionOperations } from "./server/session-services.ts";
 import { serveStaticFile } from "./server/static.ts";
 import type { Client, DeviceContext, WsData } from "./server/types.ts";
 import {
@@ -68,10 +66,8 @@ import {
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const UI_DIR = join(__dirname, "..", "dist", "ui");
 
-export type ServerOpts = {
-  serial: string;
+export type ServerOpts = StartOpts & Parameters<typeof resolveUploadLimits>[0] & {
   port: number;
-  signal?: AbortSignal;
   /** Address to bind. Defaults to loopback (127.0.0.1). */
   host?: string;
   /**
@@ -85,16 +81,6 @@ export type ServerOpts = {
    * LAN host names. IP literals, `localhost`, and `host` are always accepted.
    */
   allowedHosts?: readonly string[];
-  maxFps?: number;
-  bitRate?: number;
-  maxSize?: number;
-  keyFrameInterval?: number;
-  repeatFrameMs?: number;
-  maxApkUploadBytes?: number;
-  maxMediaUploadBytes?: number;
-  maxActiveUploads?: number;
-  maxQueuedUploads?: number;
-  uploadQueueTimeoutMs?: number;
   /**
    * Launch settings for emulators started through /api/avds/start, the same
    * ones the CLI uses for --avd: the emulator binary, `-gpu`, and the window.
@@ -118,7 +104,7 @@ export {
 
 const MAX_JSON_BODY_BYTES = 8 * 1024;
 
-export type ServerDependencies = {
+export type ServerDependencies = Partial<SessionOperations> & {
   openScrcpy?: (serial: string, signal?: AbortSignal) => Promise<ScrcpySession>;
   serve?: typeof Bun.serve;
   listDevices?: typeof listAllDevices;
@@ -132,15 +118,6 @@ export type ServerDependencies = {
   avds?: AvdManager;
   /** Startup and session lines ("scrcpy ready: …"); console.log by default. */
   log?: (line: string) => void;
-  loadAccessibility?: (
-    serial: string,
-    signal: AbortSignal,
-  ) => Promise<AccessibilitySnapshot>;
-  setLocation?: (
-    serial: string,
-    fix: GeoFix,
-    signal: AbortSignal,
-  ) => Promise<void>;
   createInputQueue?: (session: ScrcpySession) => ControlInputQueue;
   recoveryClock?: RecoveryWatchdogClock;
   createUploadManager?: (options: UploadManagerOptions) => UploadManager;
@@ -422,7 +399,7 @@ export async function startServer(
           srv,
           errorResponse: (err: unknown, fallback?: ApiErrorFallback) =>
             errorResponse(err, req, fallback),
-        });
+        }, url);
         if (apiResponse) return apiResponse;
       }
 
@@ -441,18 +418,17 @@ export async function startServer(
     websocket: ws.handlers,
   };
 
+  const uploadCloseError = (message: string) => {
+    const { serial, generation } = sessions.current;
+    return new UploadManagerError("closed", message, { serial, generation });
+  };
   let server: ReturnType<typeof Bun.serve<WsData>>;
   try {
     server = serve<WsData>(serverOptions);
   } catch (err) {
     stopRequested = true;
     await sessions.close("server startup failed");
-    await uploads.close(
-      new UploadManagerError("closed", "server startup failed", {
-        serial: sessions.current.serial,
-        generation: sessions.current.generation,
-      }),
-    );
+    await uploads.close(uploadCloseError("server startup failed"));
     throw err;
   }
 
@@ -461,11 +437,7 @@ export async function startServer(
     if (stopTask) return stopTask;
     stopRequested = true;
     server.stop(true);
-    const context = sessions.current;
-    const error = new UploadManagerError("closed", "server is stopping", {
-      serial: context.serial,
-      generation: context.generation,
-    });
+    const error = uploadCloseError("server is stopping");
     stopTask = Promise.all([
       emulators.shutdown(),
       sessions.close("server stopping"),

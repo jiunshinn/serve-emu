@@ -182,29 +182,9 @@ export function createWebSocketEndpoint(deps: {
           reply({ type: "clock-sync", clientTsMs: msg.clientTsMs, serverTsMs: epochNowMs() });
           return;
         }
-        if (msg.type === "reset-video") {
-          const accepted = enqueueVideoReset(
-            context,
-            "client requested keyframe",
-          );
-          void accepted.completion
-            .then((result) => {
-              if (acknowledge) {
-                reply({ ok: true, status: result.status });
-              }
-            })
-            .catch((err) => {
-              if (acknowledge) {
-                reply(inputErrorPayload(err, "failed"));
-              }
-            });
-          return;
-        }
-        const accepted = enqueueClientGesture(
-          ws,
-          msg,
-          shouldRecordPayload(payload),
-        );
+        const accepted = msg.type === "reset-video"
+          ? enqueueVideoReset(context, "client requested keyframe")
+          : enqueueClientGesture(ws, msg, shouldRecordPayload(payload));
         void accepted.completion
           .then((result) => {
             if (acknowledge) {
