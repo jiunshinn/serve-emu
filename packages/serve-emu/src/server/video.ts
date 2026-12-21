@@ -118,7 +118,8 @@ export function createVideoPipeline(deps: {
       status: nextStatus,
       clientCode: nextStatus === "error" ? 1011 : 1000,
     });
-    deps.onTerminated(context, disposed);
+    // A fresh simulator process would lose the running APK state.
+    if (context.scrcpy.transport !== "apksim") deps.onTerminated(context, disposed);
   };
 
   const enqueueVideoReset = (client: Client, reason: string) => {
@@ -143,8 +144,8 @@ export function createVideoPipeline(deps: {
     // boundary is at most ~20 ms away), and it is excluded from the depth
     // limit so a full gesture queue cannot block it.
     const accepted = context.scrcpy.requestKeyFrame ? (() => {
-      context.scrcpy.requestKeyFrame();
-      return { completion: Promise.resolve({ status: "completed" as const }) };
+      const sent = context.scrcpy.requestKeyFrame();
+      return { completion: Promise.resolve(sent).then(() => ({ status: "completed" as const })) };
     })() : context.inputQueue.enqueuePacket(resetVideoPacket(), {
       coalesceKey: "reset-video",
       priority: true,
@@ -168,7 +169,7 @@ export function createVideoPipeline(deps: {
         }
         try {
           if (context.scrcpy.requestKeyFrame) {
-            context.scrcpy.requestKeyFrame();
+            void Promise.resolve(context.scrcpy.requestKeyFrame()).catch(() => {});
             context.noteVideoReset(reason, now);
             return true;
           }
@@ -342,7 +343,7 @@ export function createVideoPipeline(deps: {
 
     const handleEnd = () => {
       if (!isStopping() && sessions.isCurrent(context)) {
-        markTerminal(context, "stopped", "scrcpy video stream ended");
+        markTerminal(context, "stopped", `${context.scrcpy.transport} video stream ended`);
       }
     };
 
@@ -365,11 +366,8 @@ export function createVideoPipeline(deps: {
 
     // Push path for real `FramedReader` sessions: parses packets directly inside
     // `sock.on("data")` with no per-frame Promise or microtask overhead.
-    const reader =
-      context.scrcpy.transport === "host-capture"
-        ? undefined
-        : context.scrcpy.videoReader;
-    if (reader) {
+    if (context.scrcpy.transport === "scrcpy" && context.scrcpy.videoReader) {
+      const reader = context.scrcpy.videoReader;
       let finishPump!: () => void;
       const pump = new Promise<void>((resolve) => {
         finishPump = resolve;
@@ -450,7 +448,7 @@ export function createVideoPipeline(deps: {
         return;
       }
       if (!isAbnormalExit(code, signal) && context.scrcpy.transport !== "host-capture") return;
-      const { reason, ...detail } = procExitDetail(code, signal);
+      const { reason, ...detail } = procExitDetail(code, signal, context.scrcpy.transport);
       markTerminal(context, "error", reason, detail);
     });
     context.scrcpy.controlSocket.once("error", (err) => {
@@ -462,7 +460,7 @@ export function createVideoPipeline(deps: {
         markTerminal(
           context,
           "error",
-          `scrcpy control socket error: ${err.message}`,
+          `${context.scrcpy.transport} control socket error: ${err.message}`,
         );
       }
     });

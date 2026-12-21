@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { join } from "node:path";
 import { InvalidTokenError, TOKEN_CHARACTERS } from "../src/access-policy.ts";
 // Importing must not parse the test runner's argv or start a server.
-import { parseCliArgs, runCli } from "../src/cli.ts";
+import { parseCliArgs, runCli, serverOptions } from "../src/cli.ts";
 import { withConsoleSpy } from "./helpers/console.ts";
 
 const CLI = join(import.meta.dir, "..", "src", "cli.ts");
@@ -16,6 +16,21 @@ describe("cli", () => {
   afterEach(() => {
     if (updateCheck === undefined) delete process.env.SERVE_EMU_UPDATE_CHECK;
     else process.env.SERVE_EMU_UPDATE_CHECK = updateCheck;
+  });
+
+  test("fast accessibility is opt-in for scrcpy only", async () => {
+    const options = (args: string[]) =>
+      serverOptions(parseCliArgs(args), {}, { serial: "emulator-5554" });
+    await expect(runCli(["--fast-inspection", "--agent-bridge", "observer.jar"])).rejects.toThrow("--agent-bridge");
+    await expect(runCli(["--fast-accessibility", "--host-capture"])).rejects.toThrow("--host-capture");
+    expect(options([]).fastAccessibility).toBeUndefined();
+    expect(options([]).fastInspection).toBeUndefined();
+    expect(options(["--fast-accessibility"]).fastAccessibility).toBe(true);
+    expect(options(["--fast-inspection"]).fastInspection).toBe(true);
+    await expect(runCli(["--backend", "apksim", "--apk", "app.apk", "--fast-inspection"]))
+      .rejects.toThrow("--fast-inspection is unavailable with apksim");
+    await expect(runCli(["--backend", "apksim", "--apk", "app.apk", "--fast-accessibility"]))
+      .rejects.toThrow("--fast-accessibility is unavailable with apksim");
   });
 
   test("parses flags with their defaults", () => {

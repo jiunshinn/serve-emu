@@ -55,6 +55,7 @@ export function startContentionProbe(
   },
 ): void {
   const { device, clock } = deps;
+  if (context.scrcpy.transport === "apksim") return;
   const ownSocket = `scrcpy_${context.scrcpy.scid}`;
   let ticks = 0;
   let inFlight = false;

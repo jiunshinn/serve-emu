@@ -7,6 +7,7 @@ import type { ExecResult } from "../src/exec.ts";
 import { LogcatHub } from "../src/logcat.ts";
 import { RoutePlayback } from "../src/route-playback.ts";
 import {
+  parseAccessibilitySnapshot,
   parseApiResponse,
   parseHealthResponse,
   parseLogcatEventJson,
@@ -18,6 +19,7 @@ import {
 import {
   createHarness,
   fakeScrcpy,
+  waitFor,
   response,
 } from "./helpers/server-harness.ts";
 
@@ -141,6 +143,53 @@ describe("shared API contracts against real server responses", () => {
       expect(upload.status).toBe(200);
       expect(parseApiResponse("/api/camera/image", "PUT", await upload.json())).toEqual({ ok: true, camera: "back", width: 2, height: 2, bytes: png.length });
     } finally { await h.started.stop(); await cameras.cleanup(); }
+  });
+
+  test("scrcpy refreshes the tree after selector, coordinate and browser taps", async () => {
+    let dumps = 0;
+    const h = await createHarness({}, {
+      loadAccessibility: async () => ({
+        ok: true,
+        capturedAt: new Date(++dumps * 1000).toISOString(),
+        nodes: [node],
+      }),
+    });
+    const read = async () => {
+      const res = await response(h.request("/api/accessibility"));
+      return parseAccessibilitySnapshot(await res.json());
+    };
+    const post = async (path: string, body: unknown) => response(h.request(path, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }));
+
+    const initial = await read();
+    expect(await read()).toEqual(initial);
+    const selected = await post("/api/accessibility/tap", { selector: { text: "OK" } });
+    expect(await selected.json()).toMatchObject({ status: "completed", capturedAt: new Date(2000).toISOString() });
+    const afterSelector = await read();
+    expect(afterSelector.capturedAt).not.toBe(initial.capturedAt);
+    expect(await read()).toEqual(afterSelector);
+    expect(dumps).toBe(3);
+
+    const tapped = await post("/api/tap", { x: 0.5, y: 0.5 });
+    expect(await tapped.json()).toMatchObject({ status: "completed" });
+    const afterTap = await read();
+    expect(afterTap.capturedAt).not.toBe(afterSelector.capturedAt);
+    expect(dumps).toBe(4);
+
+    const ws = await h.openWebSocket();
+    for (const action of ["down", "up"]) {
+      const count = ws.sent.length;
+      h.handlers.websocket.message(ws, JSON.stringify({
+        type: "touch", action, x: 0.5, y: 0.5, ack: true,
+      }));
+      await waitFor(() => ws.sent.length > count);
+      expect(ws.sent.at(-1)).toMatchObject({ status: "completed" });
+      await read();
+      expect(dumps).toBe(action === "down" ? 5 : 6);
+    }
   });
 
   test("device, input, accessibility, and upload endpoints", async () => {

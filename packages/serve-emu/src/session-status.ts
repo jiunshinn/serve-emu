@@ -29,9 +29,10 @@ export function isAbnormalExit(
 export function procExitDetail(
   code: number | null,
   signal: NodeJS.Signals | null,
+  transport = "scrcpy",
 ): { reason: string; code: string; meta: Record<string, string | number> } {
   return {
-    reason: `scrcpy exited with code ${code ?? "null"} signal ${signal ?? "null"}`,
+    reason: `${transport} exited with code ${code ?? "null"} signal ${signal ?? "null"}`,
     code: "process-exit",
     meta: {
       ...(code !== null ? { exitCode: code } : {}),

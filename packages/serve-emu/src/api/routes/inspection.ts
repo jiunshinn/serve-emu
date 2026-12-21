@@ -8,9 +8,22 @@ const MAX_LOGCAT_QUERY_BYTES = 200;
 
 const screenshot: ApiRouteHandler<ApiDependencies> = jsonHandler(
   async (req, deps) => {
+    const headers = new Headers();
     const png = await deps.runForContext(
       deps.requestContext,
-      (context, signal) => deps.device.screenshot(context.serial, signal),
+      async (context, signal) => {
+        if (context.scrcpy.transport === "apksim") return context.scrcpy.screenshot(signal);
+        if (context.treeReader?.screenshots && context.treeReader.enabled) {
+          // Finish draining the shared pipe even if this HTTP client leaves.
+          const shot = await context.treeReader.screenshot(context.signal, signal);
+          signal.throwIfAborted();
+          if (shot) {
+            headers.set("X-Serve-Emu-Screenshot", "ui-automation");
+            return shot;
+          }
+        }
+        return deps.device.screenshot(context.serial, signal);
+      },
       req.signal,
     );
     if (new URL(req.url).searchParams.get("format") === "base64") {
@@ -18,11 +31,12 @@ const screenshot: ApiRouteHandler<ApiDependencies> = jsonHandler(
         ok: true,
         mimeType: "image/png",
         data: png.toString("base64"),
-      });
+      }, { headers });
     }
+    headers.set("Content-Type", "image/png");
     return new Response(
       new Uint8Array(png.buffer as ArrayBuffer, png.byteOffset, png.byteLength),
-      { headers: { "Content-Type": "image/png" } },
+      { headers },
     );
   },
 );

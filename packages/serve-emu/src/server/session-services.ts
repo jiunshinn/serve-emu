@@ -108,7 +108,7 @@ export function createSessionServices(deps: {
   ) => {
     const snapshot = await context.readAccessibilitySnapshot(
       () => loadAccessibility(context),
-      cacheMs,
+      context.scrcpy.transport === "apksim" || context.treeReader?.enabled ? 0 : cacheMs,
       afterPending,
       waiter,
     );
@@ -129,6 +129,22 @@ export function createSessionServices(deps: {
     const accepted = context.inputQueue.enqueue(gesture, { ...context.screen });
     context.invalidateScreen();
     if (record) context.recorder.recordGesture(accepted.gesture, source);
+    const input = accepted.gesture;
+    if (
+      context.scrcpy.transport !== "apksim" &&
+      (input.type === "tap" || (input.type === "touch" && input.action === "up"))
+    ) {
+      return {
+        gesture: input,
+        completion: accepted.completion.then((result) => {
+          if (result.status === "completed") {
+            context.invalidateAccessibilitySnapshot();
+            context.treeReader?.noteTap();
+          }
+          return result;
+        }),
+      };
+    }
     return accepted;
   };
 

@@ -986,7 +986,8 @@ function parseCounts(value: unknown, name: string): Record<string, number> {
 }
 
 const healthSchema = obj({
-  stream: obj({ capture: enumOf(["host", "scrcpy"]) }),
+  backend: opt(enumOf(["scrcpy", "apksim"])),
+  stream: obj({ capture: enumOf(["host", "scrcpy", "apksim"]) }),
   hostCaptureFallbackReason: opt(string),
   ok: boolean,
   status: sessionStatus,

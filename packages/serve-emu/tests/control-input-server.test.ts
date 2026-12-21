@@ -159,6 +159,34 @@ async function json(
 }
 
 describe("server control input integration", () => {
+  test("a completed tap discards the tree read during the pending write", async () => {
+    const writer = new ControlledWriter();
+    let dumps = 0;
+    const harness = await createHarness({}, {
+      createInputQueue: () => new ControlInputQueue({ writer, clock: IMMEDIATE_CLOCK }),
+      loadAccessibility: async () => ({
+        ok: true,
+        capturedAt: new Date(++dumps * 1000).toISOString(),
+        nodes: [],
+      }),
+    });
+    const read = () => json(harness.request("/api/accessibility"));
+    const initial = await read();
+    writer.blockNextWrite();
+    const pending = post(harness, "/api/tap", { x: 0.2, y: 0.2 });
+    try {
+      await waitFor(() => writer.pending !== null);
+      expect(await read()).not.toEqual(initial);
+      expect(dumps).toBe(2);
+    } finally {
+      writer.release();
+    }
+    expect((await pending).status).toBe(200);
+    const fresh = await read();
+    expect(await read()).toEqual(fresh);
+    expect(dumps).toBe(3);
+  });
+
   test("records normalized gestures in enqueue order before completion", async () => {
     const { harness, writers } = await createInputHarness();
     const writer = writers.get("device-a")!;

@@ -45,6 +45,11 @@ export function parseCliArgs(argv: string[]) {
       "unsafe-no-auth": { type: "boolean" },
       "allow-shared-device": { type: "boolean" },
       "allowed-host": { type: "string", multiple: true },
+      backend: { type: "string" },
+      "fast-accessibility": { type: "boolean" },
+      "fast-inspection": { type: "boolean" },
+      apk: { type: "string" },
+      "apksim-image": { type: "string" },
       serial: { type: "string", short: "s" },
       "max-fps": { type: "string", default: String(SCRCPY_DEFAULTS.maxFps) },
       "bit-rate": { type: "string", default: String(SCRCPY_DEFAULTS.bitRate) },
@@ -137,6 +142,11 @@ export function serverOptions(
 ): ServerOpts {
   return {
     ...startup,
+    ...(values["fast-accessibility"] ? { fastAccessibility: true } : {}),
+    ...(values["fast-inspection"] ? { fastInspection: true } : {}),
+    ...(values.backend === "apksim"
+      ? { apksim: { apk: values.apk!, image: values["apksim-image"] } }
+      : {}),
     hostCapture: values["host-capture"],
     agentBridge: values["agent-bridge"],
     port: Number(values.port),
@@ -182,7 +192,8 @@ function printHelp() {
   console.log(`serve-emu — host an Android device over scrcpy + WebSocket
 
 Usage:
-  serve-emu [-p <port>] [--host <addr>] [--token <secret>] [-s <serial>] [--max-fps N] [--bit-rate N] [--max-size N] [--key-frame-interval sec] [--repeat-frame-ms ms]
+  serve-emu --backend apksim --apk <path> [--apksim-image <local-image>]
+  serve-emu [-p <port>] [--host <addr>] [--token <secret>] [-s <serial>] [--fast-accessibility | --fast-inspection] [--max-fps N] [--bit-rate N] [--max-size N] [--key-frame-interval sec] [--repeat-frame-ms ms]
   serve-emu --avd <name> [--restart-avd] [--camera-back <mode>] [--camera-front <mode>]
   serve-emu --avd-list
   serve-emu --running-avds
@@ -245,6 +256,16 @@ Options:
                          If serve-emu started the emulator, serve-emu exits
                          when it exits while it is still the streamed device
                          (not for an AVD that was already running).
+      --backend <name>   scrcpy (default) or apksim (experimental).
+      --fast-accessibility
+                         Keep a UI automation reader open on Android 14+
+                         for fresh trees (scrcpy only, experimental).
+      --fast-inspection  Use the same reader for fresh screenshots and trees
+                         on Android 14+ (scrcpy only, experimental).
+      --apk <path>       Launch a trusted APK with a separately installed apksim.
+      --apksim-image <image>
+                         Use a local Docker image instead of apksim on PATH.
+                         The simulator uses its own screen size and keyframes.
       --host-capture     Encode emulator video on the macOS host (opt-in).
                          Uses native display size; ignores --max-size. Falls
                          back to scrcpy if unavailable. Requires token gRPC.
@@ -282,6 +303,26 @@ Options:
 async function main(values: CliValues) {
   // The listing commands below never contact the registry; the server path
   // checks in the background once it is listening.
+
+  if (values.backend !== undefined && values.backend !== "scrcpy" && values.backend !== "apksim")
+    throw new Error("--backend must be scrcpy or apksim.");
+  if (values.backend === "apksim") {
+    if (!values.apk) throw new Error("--backend apksim requires --apk.");
+    if (values["apksim-image"] === "") throw new Error("--apksim-image requires an image name.");
+    for (const flag of [
+      "host-capture", "agent-bridge", "fast-accessibility", "fast-inspection",
+      "serial", "avd", "avd-list", "running-avds", "restart-avd", "emulator",
+      "emulator-port", "gpu", "emulator-window", "camera-back", "camera-front", "webcam-list"] as const) {
+      if (values[flag] !== undefined) throw new Error("--" + flag + " is unavailable with apksim.");
+    }
+  } else if (values.apk !== undefined || values["apksim-image"] !== undefined) {
+    throw new Error("--apk and --apksim-image require --backend apksim.");
+  }
+
+  if ((values["fast-inspection"] || values["fast-accessibility"]) &&
+      (values["agent-bridge"] !== undefined || values["host-capture"])) {
+    throw new Error("Fast inspection requires scrcpy without --agent-bridge or --host-capture.");
+  }
 
   if (values["avd-list"]) {
     console.log((await listAvds(values.emulator)).join("\n"));
@@ -358,7 +399,7 @@ async function main(values: CliValues) {
 
   let serial: string;
   try {
-    serial = values.avd
+    serial = values.backend === "apksim" ? "apksim" : values.avd
       ? (emulatorLaunch = await lifecycle.trackEmulator(
           startEmulator(avdLaunchOptions(values.avd, values, emulatorSettings, lifecycle.signal)),
         )).serial
