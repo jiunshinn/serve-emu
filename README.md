@@ -70,6 +70,68 @@ Planned:
 
 `npx serve-emu@latest` also works, but the CLI itself runs on Bun, so Bun must be installed either way.
 
+## apksim preview
+
+The default backend uses scrcpy. The optional [apksim](https://github.com/aglose/apksim) backend runs one trusted APK without ADB or a booted emulator.
+The npm package includes the adapter. Install the simulator executable or Docker image separately.
+See the [upstream license](https://github.com/aglose/apksim/blob/main/LICENSE) and [third-party notices](https://github.com/aglose/apksim/blob/main/THIRD-PARTY-NOTICES.md).
+
+From a source checkout, run `bun install` and `bun run build` first.
+
+On Apple Silicon, install the [apksim CLI](https://github.com/aglose/apksim#quick-start) on PATH. Then run this command.
+
+```sh
+bun packages/serve-emu/src/cli.ts --backend apksim --apk ./app.apk
+```
+
+On Linux, pull the image separately. The CLI only uses local images.
+
+```sh
+docker pull ghcr.io/aglose/apksim:0.101.0
+bun packages/serve-emu/src/cli.ts --backend apksim --apk ./app.apk \
+  --apksim-image ghcr.io/aglose/apksim:0.101.0
+```
+
+Open the printed URL. Press Ctrl+C to stop the session.
+Docker mounts the APK read-only. Each launch creates a fresh container.
+The simulator writes screenshots to a private temporary folder. The server removes each file after the request.
+Use trusted APKs only. The simulator runs app code on the host or in its container.
+
+- The preview supports single-pointer input, taps, swipes, text, Back, and common editing keys.
+- Use `/health`, `/api`, `/ws`, and POST requests to `/api/tap`, `/api/swipe`, `/api/text`, and `/api/key`.
+- Use [inspection](#inspection) to capture screenshots, read the accessibility tree, and tap a matching node.
+- Other API paths return HTTP 404 with reason `unsupported-backend`. Device management, foreground app details, and logcat require scrcpy.
+- The simulator must support H.264. Use `--bit-rate` and `--max-fps` to adjust the stream.
+- The simulator controls the display size and keyframe interval. The scrcpy size, interval, and repeat options have no effect.
+- Check [app compatibility](https://github.com/aglose/apksim#limitations) before use. Test device-specific behavior on Android.
+
+### Inspect an APK with an agent
+
+Use `GET /api/screenshot` for PNG bytes. Add `?format=base64` for JSON. Both formats also accept POST.
+Use `GET /api/accessibility` to read visible nodes in the active window.
+Send a selector to `POST /api/accessibility/tap` to tap the matching node.
+Read the tree again to verify the result. The simulator shares concurrent reads and starts a fresh dump after each completed read.
+
+```sh
+BASE=http://127.0.0.1:3300
+curl -fsS "$BASE/api/screenshot" -o screen.png
+curl -fsS "$BASE/api/accessibility"
+# Replace Continue with a label from the response.
+curl -fsS "$BASE/api/accessibility/tap" -H 'Content-Type: application/json' \
+  -d '{"selector":{"text":"Continue","clickable":true}}'
+```
+
+For a protected server, add `-H "Authorization: Bearer $TOKEN"` to each request.
+In the browser, select **Download screenshot** or **Accessibility → Show**.
+
+The apksim control channel limits shell output to 256 KiB. For larger trees, the server retries with a compressed UI Automator dump.
+This can omit layout nodes. If the second dump also exceeds the limit, the server returns HTTP 502 with reason `apksim-tree-too-large`.
+
+In a local Linux test, an agent captured a PNG, read the tree, tapped a button, verified the change and captured another PNG.
+Across 20 paired trials, the median time was 182.7 ms with scrcpy and `--fast-inspection`, and 203.4 ms with apksim.
+The test used one APK on an Android 15 emulator and in Docker. It excluded helper startup and paused between workflows.
+See `packages/serve-emu/bench/README.md` in the source checkout for test conditions, individual timings and reproduction steps.
+
 ## Package API
 
 As of 0.0.5, `serve-emu` is intentionally a CLI-only package. The only
@@ -135,7 +197,8 @@ curl -s http://127.0.0.1:3300/api/screenshot --output screen.png
 ## CLI
 
 ```text
-serve-emu [-p <port>] [--host <addr>] [--token <secret>] [-s <serial>] [--allow-shared-device] [--max-fps N] [--bit-rate N] [--max-size N] [--key-frame-interval sec] [--repeat-frame-ms ms] [--max-devices N] [--max-apk-upload-bytes N] [--max-media-upload-bytes N]
+serve-emu [-p <port>] [--host <addr>] [--token <secret>] [-s <serial>] [--allow-shared-device] [--fast-accessibility | --fast-inspection] [--max-fps N] [--bit-rate N] [--max-size N] [--key-frame-interval sec] [--repeat-frame-ms ms] [--max-devices N] [--max-apk-upload-bytes N] [--max-media-upload-bytes N]
+serve-emu --backend apksim --apk <path> [--apksim-image <local-image>]
 serve-emu --avd <name> [--gpu <mode>] [--restart-avd] [--no-emulator-window] [--camera-back <mode>] [--camera-front <mode>]
 serve-emu --avd-list
 serve-emu --running-avds
@@ -152,6 +215,8 @@ serve-emu run <flow.json> [-s <serial>] [--url <origin>]
 | `--allowed-host` | none | Without `--token`, also serve requests for this host name (repeatable; no wildcards), e.g. behind a reverse proxy. IP addresses, `localhost`, and `--host` are always served |
 | `-s, --serial` | auto | adb device serial; required when multiple devices are online |
 | `--allow-shared-device` | false | Stream a device even when another scrcpy session (another `serve-emu` or a desktop `scrcpy`) already encodes it. Without it, serve-emu refuses, because every extra session slows every stream |
+| `--fast-accessibility` | off | Read fresh trees through a persistent Android 14+ helper. Experimental, scrcpy only. See [inspection](#inspection). |
+| `--fast-inspection` | off | Use the Android 14+ helper for both screenshots and fresh trees. Experimental, scrcpy only. |
 | `--agent-bridge <jar>` | off | Use a persistent Android screen reader. Build the experimental JAR from the [observer source](packages/serve-emu/docs/agent-workflows.md). |
 | `--max-fps` | `60` | Cap source frame rate |
 | `--bit-rate` | `8000000` | H.264 bit rate in bps |
@@ -664,6 +729,36 @@ curl -N "$BASE/api/logcat?package=com.example.app&search=error"
 
 `POST /api/screenshot` accepts the same query as `GET` and returns the same
 image, for clients that send only `POST`.
+
+By default, the scrcpy backend caches accessibility trees for up to 5 seconds.
+It clears the cache when it accepts input and again when a tap or touch release completes.
+The selector tap response describes the node before the tap.
+Read `GET /api/accessibility` after the tap completes to check the new state.
+If the app updates asynchronously, wait for the expected change.
+
+**Fast inspection for scrcpy** (experimental, Android 14 or later)
+
+```sh
+bun packages/serve-emu/src/cli.ts -s emulator-5554 --fast-inspection
+```
+
+Use `--fast-inspection` for screenshots and trees. Use `--fast-accessibility` to keep standard screenshots and speed up only tree reads.
+Use these options without `--agent-bridge` or `--host-capture`.
+The first request that needs the helper copies a small DEX file to `/data/local/tmp` and starts it through ADB.
+The helper keeps a `UiAutomation` connection open and clears the Android node cache before each read.
+Concurrent tree requests share one capture. Every subsequent read and selector tap gets a fresh tree.
+The helper skips the usual wait for an idle screen. Check the expected state after a tap or animation.
+
+Each screenshot request captures a new full-resolution image. Both PNG and base64 responses support the fast path.
+The helper compresses opaque sRGB pixels on the device. The server adds the PNG headers and checksums.
+Fast responses include `X-Serve-Emu-Screenshot: ui-automation`. Other pixel formats and large frames use the standard `screencap -p` command.
+After a tap or touch release, fast capture waits until 50 ms have elapsed since the input completed.
+The display can still lag behind the tree. Check the pixels and retry if the change has yet to appear.
+
+The helper uses Android platform interfaces that can vary by device.
+Avoid this option when another test tool needs the same automation connection.
+If the helper fails, the server warns once and uses standard commands for the rest of the session.
+The server stops the helper and requests removal of the DEX file when you switch devices or stop the session.
 
 Logcat subscriptions share one `adb logcat` child for the active device.
 New children start at the live tail instead of replaying the device's buffered
