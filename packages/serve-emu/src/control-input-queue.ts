@@ -146,6 +146,8 @@ export type ControlInputQueueSnapshot = {
 };
 
 export type ControlInputQueueOptions = {
+  compile?: typeof compileGesture;
+  singlePointer?: boolean;
   writer?: ControlBinaryWriter;
   socket?: Socket;
   clock?: ControlInputClock;
@@ -158,6 +160,8 @@ const SYSTEM_CLOCK: ControlInputClock = {
 };
 
 export class ControlInputQueue {
+  readonly #compile: typeof compileGesture;
+  readonly #singlePointer: boolean;
   readonly #writer: ControlBinaryWriter;
   readonly #clock: ControlInputClock;
   readonly #maxDepth: number;
@@ -181,6 +185,8 @@ export class ControlInputQueue {
   }
 
   constructor(options: ControlInputQueueOptions) {
+    this.#compile = options.compile ?? compileGesture;
+    this.#singlePointer = options.singlePointer ?? false;
     if (Boolean(options.writer) === Boolean(options.socket)) {
       throw new Error("ControlInputQueue requires exactly one writer or socket");
     }
@@ -199,8 +205,13 @@ export class ControlInputQueue {
 
   enqueue(gesture: Gesture, screen: Screen): ControlInputHandle {
     this.#assertOpen();
-    const compiled = compileGesture(gesture, screen);
+    const compiled = this.#compile(gesture, screen);
     const input = compiled.gesture;
+    if (this.#singlePointer && this.#heldPointers.size &&
+        (input.type === "tap" || input.type === "swipe" ||
+          (input.type === "touch" && !this.#heldPointers.has(input.pointerId ?? 0)))) {
+      throw new Error("This backend supports one active pointer");
+    }
     const moveKey = input.type === "touch" && input.action === "move"
       ? input.pointerId ?? 0
       : null;

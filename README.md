@@ -65,6 +65,7 @@ Current package version: see [`packages/serve-emu/package.json`](packages/serve-
 - **Experimental:**
   - [Agent panel & flow runner](packages/serve-emu/docs/agent-workflows.md) — verify screen state before each action and replay saved JSON flows via `serve-emu run`.
   - Host webcam, still image, or uploaded PNG as the emulator's Android camera (`--camera-back`, `--camera-front`) — see [Camera (Experimental)](#camera-experimental).
+  - Optional [apksim preview](#apksim-preview-experimental) backend (`--backend apksim --apk <path>`) to run one trusted APK without ADB or a booted emulator, plus `--fast-accessibility` / `--fast-inspection` for Android 14+ scrcpy sessions.
 - **Planned:** Embeddable Connect-style middleware (`serve-emu/middleware`) and compiled single binary.
 
 ### Browser UI
@@ -84,6 +85,7 @@ From the sidebar you can:
 
 ```text
 serve-emu [-p <port>] [--host <addr>] [--token <secret>] [-s <serial>] [--avd <name>] [options]
+serve-emu --backend apksim --apk <path> [--apksim-image <local-image>]
 serve-emu --avd-list | --running-avds | --webcam-list
 serve-emu run <flow.json> [-s <serial>] [--url <origin>]
 ```
@@ -110,6 +112,8 @@ serve-emu run <flow.json> [-s <serial>] [--url <origin>]
 | `--unsafe-no-auth` | `false` | Allow a non-loopback bind with **no** authentication (dangerous — trusted isolated networks only) |
 | `--allowed-host <name>` | none | Without `--token`, also allow this `Host` header (repeatable, no wildcards), e.g. behind a reverse proxy |
 | `--allow-shared-device` | `false` | Stream a device even when another scrcpy session already encodes it (stacking encoders slows every stream) |
+| `--fast-accessibility` | off | Read fresh trees through a persistent Android 14+ helper (experimental, scrcpy only) |
+| `--fast-inspection` | off | Use the Android 14+ helper for both screenshots and fresh trees (experimental, scrcpy only) |
 | `--agent-bridge <jar>` | off | Use a persistent Android screen reader; build from the [agent guide](packages/serve-emu/docs/agent-workflows.md) |
 | `--max-fps` | `60` | Cap source frame rate |
 | `--bit-rate` | `8000000` | H.264 bit rate in bps |
@@ -164,6 +168,34 @@ serve-emu --avd Pixel_8 --camera-back webcam0
 - In the browser UI, expand **Cameras** on a stopped AVD row to pick cameras before clicking **Start**.
 - **macOS:** Grant Camera permission to your terminal under **System Settings → Privacy & Security → Camera**. On Apple Silicon, update to **Android Emulator 37.2.12+** (`sdkmanager --install emulator`) to avoid an Emulator 36.6 idle slowdown (or set `hw.cpu.ncore=2` in the AVD's `config.ini`).
 - Camera preview is capped at the webcam rate (~30 fps) and always uses the host machine's camera, not a remote viewer's browser camera. Report issues in [GitHub issues](https://github.com/jiunshinn/serve-emu/issues).
+
+#### apksim Preview (Experimental)
+
+The default backend uses scrcpy. The optional [apksim](https://github.com/aglose/apksim) backend runs one trusted APK without ADB or a booted emulator. The npm package includes the adapter; install the simulator executable or Docker image separately (see the [upstream license](https://github.com/aglose/apksim/blob/main/LICENSE) and [third-party notices](https://github.com/aglose/apksim/blob/main/THIRD-PARTY-NOTICES.md)).
+
+From a source checkout, run `bun install` and `bun run build` first.
+
+On Apple Silicon, install the [apksim CLI](https://github.com/aglose/apksim#quick-start) on `PATH`, then run:
+
+```sh
+bun packages/serve-emu/src/cli.ts --backend apksim --apk ./app.apk
+```
+
+On Linux, pull the image separately (the CLI only uses local images):
+
+```sh
+docker pull ghcr.io/aglose/apksim:0.101.0
+bun packages/serve-emu/src/cli.ts --backend apksim --apk ./app.apk \
+  --apksim-image ghcr.io/aglose/apksim:0.101.0
+```
+
+Open the printed URL and press Ctrl+C to stop the session. Docker mounts the APK read-only and creates a fresh container per launch. The simulator writes screenshots to a private temporary folder that the server removes after each request. Use trusted APKs only: the simulator runs app code on the host or in its container.
+
+- Supports single-pointer input, taps, swipes, text, Back, and common editing keys via `/health`, `/api`, `/ws`, `/api/tap`, `/api/swipe`, `/api/text`, `/api/key`, `/api/screenshot`, `/api/accessibility`, and `/api/accessibility/tap`.
+- Other API paths return HTTP `404` with reason `unsupported-backend` (device management, foreground app details, and logcat require scrcpy).
+- Requires H.264 support; `--bit-rate` and `--max-fps` adjust the stream, while `--max-size`, `--key-frame-interval`, and `--repeat-frame-ms` have no effect.
+- Check [app compatibility](https://github.com/aglose/apksim#limitations) before use and test device-specific behavior on Android.
+- In a local Linux benchmark (20 paired trials, Android 15 emulator vs. Docker apksim), a full screenshot → tree → selector tap → verify tree → screenshot loop took a median of **182.7 ms** with scrcpy `--fast-inspection` and **203.4 ms** with apksim (excluding helper startup; see `packages/serve-emu/bench/README.md` in a source checkout).
 
 ---
 
@@ -264,6 +296,9 @@ curl -N --max-time 5 "$BASE/api/logcat?package=com.example.app&search=error"
 ```
 
 - `POST /api/screenshot` accepts the same query parameters as `GET /api/screenshot` and returns the same image (for POST-only clients).
+- By default, the scrcpy backend caches accessibility trees for up to 5 seconds, clearing the cache when input is accepted and again when a tap or touch release completes. Selector tap responses describe the node before the tap; read `GET /api/accessibility` after completion to check the new state.
+- **Fast inspection for scrcpy (experimental, Android 14+):** Pass `--fast-inspection` for fresh trees and screenshots (or `--fast-accessibility` for trees only; do not combine with `--agent-bridge` or `--host-capture`). The first request pushes a small DEX helper to `/data/local/tmp` and keeps a `UiAutomation` connection open, clearing the Android node cache before each read and sharing concurrent tree captures without waiting for an idle screen. Fast screenshots return full-resolution PNG or base64 with `X-Serve-Emu-Screenshot: ui-automation` (waiting at least 50 ms after a tap/touch release; unsupported pixel formats or large frames fall back to `screencap -p`). If the helper fails, the server warns once and falls back to standard commands for the rest of the session, removing the DEX file on device switch or stop.
+- **Inspecting an APK with `apksim`:** Shares concurrent tree reads and starts a fresh dump after each completed read. Because apksim limits control shell output to 256 KiB, larger trees retry with a compressed UI Automator dump (which may omit layout nodes) and return HTTP `502` (`reason: "apksim-tree-too-large"`) if still over the limit. Unsupported routes return HTTP `404` (`reason: "unsupported-backend"`).
 - Logcat subscribers share one `adb logcat` child starting at the live tail (no buffered replay), delivering bounded `logs` SSE batches with source and queue drop counts. By default, each subscriber queues up to 256 lines and 256 KiB, evicting the oldest lines first and skipping any single line that exceeds the limit without dropping earlier lines. `/health` reports logcat metrics under `logcat`. Pausing Logcat in the browser closes its SSE connection.
 
 </details>

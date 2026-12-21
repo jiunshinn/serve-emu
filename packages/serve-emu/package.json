@@ -65,6 +65,7 @@
     "!src/ui",
     "scripts/fetch-scrcpy.ts",
     "vendor/scrcpy-server-v4.0",
+    "vendor/tree-reader.dex",
     "dist/ui",
     "docs",
     "CHANGELOG.md",

@@ -31,6 +31,7 @@ const REQUIRED_PACKAGE_FILES = [
   "docs/examples/settings-apps.json",
   "native/host-encoder.swift",
   VENDORED_SCRCPY_SERVER,
+  "vendor/tree-reader.dex",
 ] as const;
 
 const UI_SOURCE_PREFIX = "src/ui/";
@@ -206,6 +207,12 @@ async function main(): Promise<void> {
     invariant(
       installedServerDigest === SCRCPY_SERVER_SHA256,
       `Installed ${VENDORED_SCRCPY_SERVER} has SHA-256 ${installedServerDigest}, expected ${SCRCPY_SERVER_SHA256}`,
+    );
+    const reader = await readFile(join(installedRoot, "vendor/tree-reader.dex"));
+    invariant(
+      reader.subarray(0, 4).toString() === "dex\n" &&
+        reader.equals(await readFile(join(packageRoot, "vendor/tree-reader.dex"))),
+      "Installed tree reader must match the bundled Android DEX file",
     );
     // React is bundled into dist/ui; the CLI must not need it installed.
     invariant(

@@ -7,6 +7,7 @@ import {
 } from "./accessibility.ts";
 import { getDisplaySize, listAllDevices } from "./adb.ts";
 import { createApiRouter } from "./api/router.ts";
+import { startApksim, type ApksimOptions, type StreamSession } from "./apksim.ts";
 import type { ApiDependencies } from "./api/dependencies.ts";
 import { avdManager, type AvdManager } from "./avd-manager.ts";
 import { createDeviceService, type DeviceService } from "./device-service.ts";
@@ -84,6 +85,9 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const UI_DIR = join(__dirname, "..", "dist", "ui");
 
 export type ServerOpts = Omit<StartOpts, "video"> & Parameters<typeof resolveUploadLimits>[0] & {
+  apksim?: ApksimOptions;
+  fastAccessibility?: boolean;
+  fastInspection?: boolean;
   port: number;
   /** Address to bind. Defaults to loopback (127.0.0.1). */
   host?: string;
@@ -206,8 +210,13 @@ export async function startServer(
   const listActiveAvds = dependencies.listRunningAvds ?? listRunningAvds;
   const availableAvds = dependencies.listAvds ?? listAvds;
   const observers = new WeakMap<DeviceContext, ReturnType<typeof createObserverBridge>>();
-  const loadAccessibility = (context: DeviceContext) => {
+  const loadAccessibility = async (context: DeviceContext) => {
     const { serial, signal } = context;
+    if (context.scrcpy.transport === "apksim") return context.scrcpy.accessibility(signal);
+    if (context.treeReader?.enabled) {
+      const snapshot = await context.treeReader.read(signal);
+      if (snapshot) return snapshot;
+    }
     if (dependencies.loadAccessibility) return dependencies.loadAccessibility(serial, signal);
     if (!opts.agentBridge) return getAccessibilitySnapshot(serial, { signal });
     let observer = observers.get(context);
@@ -250,7 +259,7 @@ export async function startServer(
   const createContext = (
     serial: string,
     generation: number,
-    scrcpy: ScrcpySession,
+    scrcpy: StreamSession,
     previousRecorder?: DeviceContext["recorder"],
   ): DeviceContext => {
     const context = new ActiveDeviceSession<Client>({
@@ -258,7 +267,9 @@ export async function startServer(
       generation,
       scrcpy,
       applyLocation: setLocation,
-      inputQueue: createInputQueue(scrcpy),
+      inputQueue: scrcpy.transport === "apksim" ? scrcpy.inputQueue : createInputQueue(scrcpy),
+      fastAccessibility: opts.fastAccessibility,
+      fastInspection: opts.fastInspection,
       recorder: previousRecorder?.copyHistory(),
     });
     context.registerCleanup(() =>
@@ -284,7 +295,7 @@ export async function startServer(
     previousRecorder?: DeviceContext["recorder"],
     quality?: StreamQuality,
   ): Promise<DeviceContext> => {
-    if (opts.refuseSharedDevice) {
+    if (!opts.apksim && opts.refuseSharedDevice) {
       await assertDeviceNotShared(
         serial,
         device,
@@ -292,8 +303,10 @@ export async function startServer(
         signal ?? lifetime.signal,
       );
     }
-    const scrcpy = await openScrcpy(serial, signal, quality);
-    ownScrcpySockets.add(`scrcpy_${scrcpy.scid}`);
+    const scrcpy = opts.apksim
+      ? await startApksim({ ...opts.apksim, serial, signal, maxFps: opts.maxFps, bitRate: opts.bitRate })
+      : await openScrcpy(serial, signal, quality);
+    if (scrcpy.transport !== "apksim") ownScrcpySockets.add(`scrcpy_${scrcpy.scid}`);
     try {
       return createContext(serial, generation, scrcpy, previousRecorder);
     } catch (err) {
@@ -301,9 +314,9 @@ export async function startServer(
       throw err;
     }
   };
-  const logReady = ({ scrcpy: { meta } }: DeviceContext) =>
+  const logReady = ({ scrcpy: { meta, transport } }: DeviceContext) =>
     log(
-      `scrcpy ready: ${meta.deviceName} • ${meta.codecId} • ${meta.width}×${meta.height}`,
+      `${transport} ready: ${meta.deviceName} • ${meta.codecId} • ${meta.width}×${meta.height}`,
     );
 
   const responseMetrics = new JsonResponseTracker([
@@ -365,7 +378,7 @@ export async function startServer(
     });
     const activate = (context: DeviceContext) => {
       video.activate(context);
-      if (opts.probeDeviceContention) {
+      if (!opts.apksim && opts.probeDeviceContention) {
         startContentionProbe(context, { device, clock: recoveryClock });
       }
     };
@@ -393,7 +406,7 @@ export async function startServer(
       sessions,
       maxJsonBodyBytes: MAX_JSON_BODY_BYTES,
       loadAccessibility,
-      nativeSize: dependencies.nativeSize ?? (opts.agentBridge || dependencies.loadAccessibility
+      nativeSize: dependencies.nativeSize ?? (opts.apksim || opts.agentBridge || dependencies.loadAccessibility
         ? undefined : (serial, signal) => getDisplaySize(serial, { signal })),
       setLocation,
       listDevices,
@@ -719,6 +732,10 @@ export async function startServer(
     throw await failStartup(err);
   }
 
+  const simulatorPaths = new Set([
+    "/api", "/api/tap", "/api/swipe", "/api/text", "/api/key",
+    "/api/screenshot", "/api/accessibility", "/api/accessibility/tap",
+  ]);
   const apiRouter = createApiRouter(createApiRoutes());
 
   function rejectPinnedSwitch(serial: string): never {
@@ -797,6 +814,12 @@ export async function startServer(
       if (rejected) return rejected;
 
       const target = splitDevicePath(url.pathname);
+      if (opts.apksim && (target?.serial != null ||
+          (url.pathname.startsWith("/api/") && !simulatorPaths.has(url.pathname)))) {
+        return apiFailureResponse(new ApiError(404, "not_found", "This endpoint is unavailable with apksim", {
+          reason: "unsupported-backend",
+        }), "internal_error", req);
+      }
       const page = uiPagePath(url, target);
       if (page) {
         return serveStaticFile(
@@ -885,7 +908,7 @@ export async function startServer(
 
   return {
     server,
-    get session(): ScrcpySession | null {
+    get session(): StreamSession | null {
       const context = sessions.current;
       return context.signal.aborted ? null : context.scrcpy;
     },

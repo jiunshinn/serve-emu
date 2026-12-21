@@ -82,6 +82,43 @@ function managedSession(
 }
 
 describe("ActiveDeviceSession accessibility ownership", () => {
+  test("readers after a tap share one fresh dump when the old dump is still running", async () => {
+    const session = activeSession("device-a", 1);
+    const pending = deferred<AccessibilitySnapshot>();
+    const before = session.readAccessibilitySnapshot(() => pending.promise);
+    session.invalidateAccessibilitySnapshot();
+    const fresh = snapshot("after tap");
+    let loads = 0;
+    const read = () => session.readAccessibilitySnapshot(async () => {
+      loads++;
+      return fresh;
+    });
+    const first = read();
+    const second = read();
+    expect(loads).toBe(0);
+    const stale = snapshot("before tap");
+    pending.resolve(stale);
+    await expect(before).resolves.toBe(stale);
+    await expect(first).resolves.toBe(fresh);
+    await expect(second).resolves.toBe(fresh);
+    await expect(read()).resolves.toBe(fresh);
+    expect(loads).toBe(1);
+    await session.dispose("test complete");
+  });
+
+  test("a failed dump before the tap does not fail a later reader", async () => {
+    const session = activeSession("device-a", 1);
+    const pending = deferred<AccessibilitySnapshot>();
+    const before = session.readAccessibilitySnapshot(() => pending.promise);
+    session.invalidateAccessibilitySnapshot();
+    const fresh = snapshot("after tap");
+    const after = session.readAccessibilitySnapshot(async () => fresh);
+    pending.reject(new Error("old dump failed"));
+    await expect(before).rejects.toThrow("old dump failed");
+    await expect(after).resolves.toBe(fresh);
+    await session.dispose("test complete");
+  });
+
   test("a stale generation cannot cache over the active generation", async () => {
     const staleLoad = deferred<AccessibilitySnapshot>();
     const activeLoad = deferred<AccessibilitySnapshot>();

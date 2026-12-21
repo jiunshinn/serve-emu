@@ -5,7 +5,9 @@ import type { Screen } from "./input.ts";
 import type { GeoFix } from "./location.ts";
 import { LogcatHub } from "./logcat.ts";
 import { RoutePlayback } from "./route-playback.ts";
-import { closeScrcpySession, type ScrcpySession } from "./scrcpy.ts";
+import type { StreamSession } from "./apksim.ts";
+import { TreeReader } from "./tree-reader.ts";
+import { closeScrcpySession } from "./scrcpy.ts";
 import { SessionRecorder } from "./session-recorder.ts";
 import type { SessionStatus } from "./session-status.ts";
 
@@ -41,7 +43,9 @@ type Cleanup = () => void | Promise<void>;
 type ActiveDeviceSessionOpts<TClient extends SessionClient> = {
   serial: string;
   generation: number;
-  scrcpy: ScrcpySession;
+  scrcpy: StreamSession;
+  fastAccessibility?: boolean;
+  fastInspection?: boolean;
   applyLocation: (serial: string, fix: GeoFix, signal: AbortSignal) => Promise<void>;
   closeClient?: (client: TClient, code: number, reason: string) => void;
   inputQueue?: ControlInputQueue;
@@ -68,7 +72,8 @@ export class ActiveDeviceSession<
 > {
   readonly serial: string;
   readonly generation: number;
-  readonly scrcpy: ScrcpySession;
+  readonly scrcpy: StreamSession;
+  readonly treeReader?: TreeReader;
   readonly screen: Screen;
   readonly recorder: SessionRecorder;
   readonly logcat: LogcatHub;
@@ -127,6 +132,11 @@ export class ActiveDeviceSession<
     this.logcat = new LogcatHub(opts.serial);
     this.generation = opts.generation;
     this.scrcpy = opts.scrcpy;
+    if ((opts.fastAccessibility || opts.fastInspection) && opts.scrcpy.transport === "scrcpy") {
+      const reader = new TreeReader(opts.serial, opts.fastInspection);
+      this.treeReader = reader;
+      this.registerCleanup(() => reader.close());
+    }
     this.screen = {
       width: opts.scrcpy.meta.width,
       height: opts.scrcpy.meta.height,
@@ -197,6 +207,11 @@ export class ActiveDeviceSession<
 
   invalidateScreen(): void {
     this.#screenRevision++;
+    this.invalidateAccessibilitySnapshot();
+  }
+
+  invalidateAccessibilitySnapshot(): void {
+    this.#captureRevision = -1;
     this.#accessibilitySnapshotCache = null;
   }
 
