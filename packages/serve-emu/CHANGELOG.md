@@ -8,12 +8,27 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html):
 - `minor` for backwards-compatible user-facing features or APIs
 - `major` for breaking CLI, HTTP API, WebSocket protocol, package, or runtime behavior
 
-## Unreleased
+## 1.0.0 - 2026-12-21
+
+### Added
+
+- Experimental agent actions let you inspect the screen, select an element, and verify the result. The server rejects stale screen references before it sends input.
+- Run saved JSON flows with `serve-emu run agent-flow.json`. Use the optional Android observer for repeated checks.
+- Try faster screenshots and accessibility checks with `--fast-inspection` on Android 14 or later. This feature is experimental.
+- Preview one trusted APK with the experimental apksim backend. Install apksim separately.
+- Follow the phone and foldable demo to find a checkout button that falls outside its card on a small screen.
 
 ### Changed
 
-- `POST /api/accessibility/tap` now reads a fresh tree and taps the visible part of a target. It can return HTTP 409 for competing input, a busy agent, a disabled target or incompatible bounds. It returns HTTP 503 if Android cannot report the display size.
-- Device-prefixed requests cannot change the global device selection. Stopping a pinned emulator releases its stream slot.
+- `POST /api/accessibility/tap` reads a fresh tree and taps the visible part of the target. Expect HTTP 409 for competing input, a busy agent, a disabled target, or incompatible bounds. Expect HTTP 503 if Android cannot report the display size.
+- Device-specific requests cannot change the global device selection. Stopping a pinned emulator releases its stream slot.
+
+### Fixed
+
+- The browser limits the video decode queue and replaces stalled decoders.
+- Switching devices keeps other emulators running and updates the stream quality for the selected device.
+- Session replay skips delays from discarded events. Route playback preserves progress across pauses and keeps the final altitude.
+- The server checks the original bind host and keeps token redirects on the same origin.
 
 ## 0.2.0 - 2026-12-16
 
