@@ -358,6 +358,67 @@ async function response(
   return result;
 }
 
+/** An HTTP call that must not be a WebSocket upgrade. */
+function call(
+  harness: Harness,
+  path: string,
+  init: RequestInit = {},
+): Promise<Response> {
+  return response(harness.request(path, init));
+}
+
+type JsonResult = { status: number; headers: Headers; body: any };
+type TextResult = { status: number; headers: Headers; body: string };
+
+/** An HTTP call with its status and parsed JSON body. */
+async function json(
+  harness: Harness,
+  path: string,
+  init: RequestInit = {},
+): Promise<JsonResult> {
+  const res = await call(harness, path, init);
+  return { status: res.status, headers: res.headers, body: await res.json() };
+}
+
+/** An HTTP call with its status and text body. */
+async function text(
+  harness: Harness,
+  path: string,
+  init: RequestInit = {},
+): Promise<TextResult> {
+  const res = await call(harness, path, init);
+  return { status: res.status, headers: res.headers, body: await res.text() };
+}
+
+const JSON_HEADERS = { "content-type": "application/json" };
+
+/** `RequestInit` that sends `body` as JSON; string bodies pass through raw. */
+function jsonInit(body: unknown, init: RequestInit = {}): RequestInit {
+  return {
+    method: "POST",
+    ...init,
+    headers: {
+      ...JSON_HEADERS,
+      ...(init.headers as Record<string, string> | undefined),
+    },
+    body: typeof body === "string" ? body : JSON.stringify(body),
+  };
+}
+
+/** An unread JSON POST response, for callers that parse it themselves. */
+function postJson(harness: Harness, path: string, body: unknown): Promise<Response> {
+  return call(harness, path, {
+    method: "POST",
+    headers: JSON_HEADERS,
+    body: JSON.stringify(body),
+  });
+}
+
+/** `/health` with its status and parsed body. */
+function health(harness: Harness): Promise<JsonResult> {
+  return json(harness, "/health");
+}
+
 async function waitFor(
   predicate: () => boolean | Promise<boolean>,
   message = "condition was not met before timeout",
@@ -371,12 +432,19 @@ async function waitFor(
 }
 
 export {
+  call,
   createHarness,
   fakeScrcpy,
   fakeWebSocket,
+  health,
   INERT_RECOVERY_CLOCK,
+  json,
+  jsonInit,
+  postJson,
   response,
   stopHarnesses,
+  text,
   waitFor,
 };
+export type { JsonResult, TextResult };
 export type { FakeScrcpy, FakeWebSocket, Harness, HarnessOptions };

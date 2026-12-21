@@ -1,3 +1,14 @@
+.camera-panel label {
+  display: block;
+  margin-bottom: 0.6rem;
+}
+
+.camera-panel input[type="file"] {
+  display: block;
+  width: 100%;
+  margin-top: 0.3rem;
+}
+
 :root {
   color-scheme: dark;
   font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
@@ -47,7 +58,6 @@ main {
 .app-layout {
   min-height: 0;
   align-items: stretch;
-  transition: grid-template-columns 0.18s ease;
 }
 .app-layout.devices-open {
   grid-template-columns: 300px minmax(0, 1fr) 380px;
@@ -106,6 +116,7 @@ main {
   background: #000;
   border-radius: 24px;
   overflow: hidden;
+  contain: paint;
   box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
 }
 canvas {
@@ -120,8 +131,8 @@ canvas {
 .stream-surface {
   position: relative;
 }
-.route-overlay,
-.ax-overlay {
+.ax-overlay,
+.route-overlay {
   position: absolute;
   inset: 0;
   width: 100%;
@@ -188,7 +199,7 @@ button:disabled {
   cursor: not-allowed;
   opacity: 0.55;
 }
-input {
+input, .camera-picker select {
   box-sizing: border-box;
   width: 100%;
   background: #111116;
@@ -212,6 +223,7 @@ input[type="checkbox"] {
   align-self: stretch;
   min-height: 0;
   overflow: auto;
+  contain: layout paint;
   border-left: 1px solid #1f1f24;
   padding-left: 20px;
   display: flex;
@@ -223,8 +235,10 @@ input[type="checkbox"] {
   border-radius: 10px;
   background: #141419;
   overflow: clip;
+  contain: layout paint;
 }
-.tool-section-heading {
+.tool-section-heading,
+.panel-error p {
   margin: 0;
 }
 .tool-section-toggle {
@@ -281,18 +295,18 @@ input[type="checkbox"] {
 .tool-section-body > .location-panel > .panel-heading {
   justify-content: flex-end;
 }
-.device-panel {
-  min-height: 0;
-}
-.device-sidebar .device-panel {
-  flex: 1;
-}
 .device-panel,
 .location-panel,
 .tool-panel {
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+.device-panel {
+  min-height: 0;
+}
+.device-sidebar .device-panel {
+  flex: 1;
 }
 .panel-heading {
   display: flex;
@@ -317,6 +331,7 @@ input[type="checkbox"] {
   position: relative;
   height: 220px;
   overflow: hidden;
+  contain: layout paint;
   border: 1px solid #25252d;
   border-radius: 8px;
   background: #15151a;
@@ -389,8 +404,8 @@ input[type="checkbox"] {
   pointer-events: none;
 }
 .map-controls,
-.route-actions,
-.preset-row {
+.preset-row,
+.route-actions {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
@@ -400,8 +415,8 @@ input[type="checkbox"] {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
-.stacked-field,
-.coordinate-grid label {
+.coordinate-grid label,
+.stacked-field {
   display: grid;
   gap: 5px;
   color: #9a9aa3;
@@ -487,24 +502,21 @@ input[type="checkbox"] {
   border-color: #5cc8ff;
   background: #18303d;
 }
-.foreground-title span,
-.foreground-card dd,
-.device-row span,
 .ax-node span {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.ax-node code,
 .device-subtitle,
-.device-row code,
-.ax-node code {
+.device-row code {
   color: #9a9aa3;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 10px;
 }
-.device-empty,
-.ax-empty {
+.ax-empty,
+.device-empty {
   padding: 12px;
   border: 1px dashed #2a2a32;
   border-radius: 8px;
@@ -535,10 +547,7 @@ input[type="checkbox"] {
 }
 .device-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
-  align-items: center;
-  padding: 8px 10px;
   border: 1px solid #25252d;
   border-radius: 8px;
   background: #111116;
@@ -548,6 +557,8 @@ input[type="checkbox"] {
   background: #132219;
 }
 .grid-device-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
   min-height: 58px;
   padding: 8px;
 }
@@ -584,6 +595,8 @@ input[type="checkbox"] {
   text-transform: uppercase;
 }
 .device-row .device-name {
+  color: #f2f2f7;
+  font-size: 12px;
   font-weight: 600;
 }
 .device-row-actions {
@@ -598,9 +611,17 @@ input[type="checkbox"] {
   padding: 5px 8px;
   font-size: 11px;
 }
+.camera-picker { grid-column: 1 / -1; grid-row: 2; font-size: 12px; }
+.camera-picker summary { cursor: pointer; }
+.camera-picker label { display: grid; gap: 4px; margin-top: 6px; }
+.camera-picker select { max-width: 180px; }
 .device-row span {
+  min-width: 0;
+  overflow: hidden;
   color: #f2f2f7;
   font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .panel-error {
   display: grid;
@@ -614,27 +635,23 @@ input[type="checkbox"] {
   overflow-wrap: anywhere;
 }
 
-.panel-error p {
-  margin: 0;
-}
-
 .segmented-row {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 6px;
 }
+.network-row {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
 .segmented-row button {
   min-width: 0;
   padding: 8px 6px;
 }
-.font-scale-row button.selected,
-.segmented-row button.selected {
+.segmented-row button.selected,
+.font-scale-row button.selected {
   border-color: #3f7d5c;
   background: #173522;
   color: #f2f2f7;
-}
-.network-row {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .font-scale-row {
   display: grid;
@@ -662,9 +679,13 @@ input[type="checkbox"] {
   min-width: 0;
 }
 .foreground-title span {
+  min-width: 0;
+  overflow: hidden;
   color: #f2f2f7;
   font-size: 13px;
   font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .foreground-title button {
   flex: 0 0 auto;
@@ -681,15 +702,20 @@ input[type="checkbox"] {
   grid-template-columns: 72px minmax(0, 1fr);
   gap: 8px;
 }
-.foreground-card dt {
+.foreground-card dt,
+.file-drop small {
   color: #8a8a93;
   font-size: 11px;
 }
 .foreground-card dd {
+  min-width: 0;
   margin: 0;
+  overflow: hidden;
   color: #d8d8de;
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .foreground-empty {
   color: #8a8a93;
@@ -714,10 +740,6 @@ input[type="checkbox"] {
   font-size: 13px;
   font-weight: 600;
 }
-.file-drop small {
-  color: #8a8a93;
-  font-size: 11px;
-}
 .logcat-output {
   box-sizing: border-box;
   height: 220px;
@@ -725,6 +747,7 @@ input[type="checkbox"] {
   margin: 0;
   padding: 10px;
   overflow: auto;
+  contain: layout paint;
   border: 1px solid #25252d;
   border-radius: 8px;
   background: #070709;
@@ -767,17 +790,14 @@ input[type="checkbox"] {
   .app-layout.devices-collapsed {
     grid-template-columns: 1fr;
   }
-  .device-sidebar,
-  .side-panel {
-    width: min(100%, 520px);
-    justify-self: center;
-  }
   .device-sidebar {
     border-right: 0;
     border-bottom: 1px solid #1f1f24;
     padding-right: 0;
     padding-bottom: 16px;
+    width: min(100%, 520px);
     max-height: 360px;
+    justify-self: center;
   }
   .devices-collapsed .device-sidebar {
     max-height: none;
@@ -791,9 +811,79 @@ input[type="checkbox"] {
     border-top: 1px solid #1f1f24;
     padding-left: 0;
     padding-top: 16px;
+    width: min(100%, 520px);
     max-height: none;
+    justify-self: center;
   }
   canvas {
+    max-width: 100%;
     max-height: 60vh;
   }
+}
+.foldable-notice {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #5c4a1f;
+  border-radius: 8px;
+  background: #2a2212;
+  color: #f0d79a;
+  font-size: 12px;
+}
+
+.grid-page {
+  grid-row: 1 / -1;
+  overflow: auto;
+}
+.grid-quality {
+  font-size: 13px;
+}
+.grid-tiles {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+  gap: 16px;
+  padding: 16px;
+}
+.grid-tile {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #1f1f24;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #000;
+}
+.grid-tile > header {
+  padding: 8px 12px;
+  font-size: 13px;
+  background: #0b0b0e;
+}
+.grid-tile iframe {
+  border: 0;
+  width: 100%;
+  aspect-ratio: 9 / 19;
+}
+.grid-message {
+  margin: 0;
+  padding: 16px;
+  font-size: 13px;
+}
+.tile-view {
+  grid-row: 1 / -1;
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000;
+  overflow: hidden;
+}
+.tile-view canvas {
+  max-height: 100vh;
+}
+.tile-status {
+  position: absolute;
+  left: 8px;
+  bottom: 8px;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  background: rgba(0, 0, 0, 0.6);
 }

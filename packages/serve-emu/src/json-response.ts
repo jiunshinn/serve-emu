@@ -74,10 +74,9 @@ export class JsonResponseTracker<Channel extends string> {
   }
 
   snapshot(): Record<Channel, JsonResponseMetric> {
-    const snapshot = {} as Record<Channel, JsonResponseMetric>;
-    for (const channel of Object.keys(this.#metrics) as Channel[]) {
-      snapshot[channel] = { ...this.#metrics[channel] };
-    }
-    return snapshot;
+    return Object.fromEntries(
+      (Object.entries(this.#metrics) as [Channel, JsonResponseMetric][])
+        .map(([channel, metric]) => [channel, { ...metric }]),
+    ) as Record<Channel, JsonResponseMetric>;
   }
 }

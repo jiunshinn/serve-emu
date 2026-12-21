@@ -1,3 +1,4 @@
+import { PAGE_BASE } from "../lib/base-path";
 import { useEffect, useRef, useState } from "react";
 import { settledSessionKey, useDeviceSessionSnapshot } from "../lib/device-session-store";
 import {
@@ -5,7 +6,8 @@ import {
   LogcatRingBuffer,
   type LogcatEntry,
 } from "../lib/logcat-buffer";
-import { PanelHeading, TextField } from "./panel-fields";
+import { Field } from "./field";
+import { PanelHeading } from "./panel-heading";
 
 type LogcatBatch = {
   lines?: unknown;
@@ -34,9 +36,16 @@ function parseLine(value: unknown): LogcatEntry | null {
 }
 
 export function LogcatPanel() {
-  const [buffer] = useState(() => new LogcatRingBuffer());
-  const [view, setView] = useState(() => buffer.snapshot());
-  const [publisher] = useState(() => new LogcatBatchPublisher(buffer, setView));
+  const bufferRef = useRef<LogcatRingBuffer | null>(null);
+  if (!bufferRef.current) bufferRef.current = new LogcatRingBuffer();
+  const [view, setView] = useState(() => bufferRef.current!.snapshot());
+  const publisherRef = useRef<LogcatBatchPublisher | null>(null);
+  if (!publisherRef.current) {
+    publisherRef.current = new LogcatBatchPublisher(
+      bufferRef.current,
+      setView,
+    );
+  }
 
   const eventSourceRef = useRef<EventSource | null>(null);
   const [packageName, setPackageName] = useState("");
@@ -56,7 +65,7 @@ export function LogcatPanel() {
     const params = new URLSearchParams();
     if (packageName.trim()) params.set("package", packageName.trim());
     if (search.trim()) params.set("search", search.trim());
-    const source = new EventSource(`/api/logcat?${params}`);
+    const source = new EventSource(`${PAGE_BASE}/api/logcat?${params}`);
     eventSourceRef.current = source;
     setEnabled(true);
     setPaused(false);
@@ -64,21 +73,20 @@ export function LogcatPanel() {
     setServerDrops({ queue: 0, source: 0 });
 
     const isCurrent = () => eventSourceRef.current === source;
-    source.addEventListener("ready", () => {
-      if (isCurrent()) setStatus("Streaming");
-    });
-    source.addEventListener("logs", (event) => {
-      if (!isCurrent()) return;
+    const listen = (type: string, handler: (event: Event) => void) =>
+      source.addEventListener(type, (event) => {
+        if (isCurrent()) handler(event);
+      });
+    listen("ready", () => setStatus("Streaming"));
+    listen("logs", (event) => {
       try {
         const data = JSON.parse((event as MessageEvent).data) as LogcatBatch;
-        if (Array.isArray(data.lines)) {
-          const lines: LogcatEntry[] = [];
-          for (const value of data.lines) {
-            const line = parseLine(value);
-            if (line) lines.push(line);
-          }
-          if (lines.length) publisher.append(lines);
-        }
+        const lines = Array.isArray(data.lines)
+          ? data.lines
+              .map(parseLine)
+              .filter((line): line is LogcatEntry => line !== null)
+          : [];
+        if (lines.length > 0) publisherRef.current?.append(lines);
         const nextDrops = {
           queue: nonNegativeInteger(data.totalDropped),
           source: nonNegativeInteger(data.sourceDropped),
@@ -92,23 +100,17 @@ export function LogcatPanel() {
       } catch {}
     });
     // Keep compatibility with older servers while clients roll forward.
-    source.addEventListener("log", (event) => {
-      if (!isCurrent()) return;
+    listen("log", (event) => {
       try {
         const line = parseLine(JSON.parse((event as MessageEvent).data));
-        if (line) publisher.append([line]);
+        if (line) publisherRef.current?.append([line]);
       } catch {}
     });
-    source.addEventListener("close", () => {
-      if (isCurrent()) setStatus("Reconnecting");
-    });
-    source.addEventListener("error", (event) => {
-      if (!isCurrent()) return;
-      if (event instanceof MessageEvent && event.data) {
-        setStatus("Logcat error");
-      } else {
-        setStatus("Reconnecting");
-      }
+    listen("close", () => setStatus("Reconnecting"));
+    listen("error", (event) => {
+      setStatus(
+        event instanceof MessageEvent && event.data ? "Logcat error" : "Reconnecting",
+      );
     });
   };
 
@@ -134,9 +136,9 @@ export function LogcatPanel() {
     return () => {
       eventSourceRef.current?.close();
       eventSourceRef.current = null;
-      publisher.dispose();
+      publisherRef.current?.dispose();
     };
-  }, [publisher]);
+  }, []);
 
   // The panel stays mounted across device switches, so drop the previous
   // device's lines and resubscribe once a different session is settled.
@@ -151,9 +153,9 @@ export function LogcatPanel() {
     const previous = lastSessionRef.current;
     lastSessionRef.current = settledSession;
     if (previous === null || previous === settledSession) return;
-    publisher.clear();
+    publisherRef.current?.clear();
     if (eventSourceRef.current) connectRef.current();
-  }, [publisher, settledSession]);
+  }, [settledSession]);
 
   const copyLogs = async () => {
     try {
@@ -173,15 +175,10 @@ export function LogcatPanel() {
 
   return (
     <section className="tool-panel logcat-panel">
-      <PanelHeading title="Logcat">{status} • {view.count}{dropStatus}</PanelHeading>
+      <PanelHeading title="Logcat" status={`${status} • ${view.count}${dropStatus}`} />
       <div className="coordinate-grid">
-        <TextField
-          label="Package"
-          placeholder="com.example.app"
-          value={packageName}
-          onChange={setPackageName}
-        />
-        <TextField label="Search" placeholder="error" value={search} onChange={setSearch} />
+        <Field label="Package" onChange={setPackageName} placeholder="com.example.app" value={packageName} />
+        <Field label="Search" onChange={setSearch} placeholder="error" value={search} />
       </div>
       <div className="panel-actions">
         <button onClick={connect}>{enabled ? "Apply" : "Start"}</button>
@@ -189,7 +186,7 @@ export function LogcatPanel() {
         <button onClick={togglePause} disabled={!enabled}>
           {paused ? "Resume" : "Pause"}
         </button>
-        <button onClick={() => publisher.clear()}>Clear</button>
+        <button onClick={() => publisherRef.current?.clear()}>Clear</button>
         <button onClick={() => void copyLogs()}>Copy</button>
       </div>
       <pre className="logcat-output">

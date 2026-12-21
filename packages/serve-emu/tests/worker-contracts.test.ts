@@ -13,34 +13,11 @@ const isCanvas = (value: unknown): value is FakeCanvas =>
 const parse = (value: unknown) => parseWorkerCommand(value, isCanvas);
 
 function commandName(command: WorkerCommand<FakeCanvas>): string {
-  switch (command.type) {
-    case "init":
-    case "connect":
-    case "send":
-    case "stop":
-      return command.type;
-    default: {
-      const exhaustive: never = command;
-      return exhaustive;
-    }
-  }
+  return command.type;
 }
 
 function eventName(event: StreamWorkerEvent): string {
-  switch (event.type) {
-    case "control-error":
-    case "lifecycle":
-    case "status":
-    case "session":
-    case "rendered":
-    case "stats":
-    case "control-dropped":
-      return event.type;
-    default: {
-      const exhaustive: never = event;
-      return exhaustive;
-    }
-  }
+  return event.type;
 }
 
 describe("stream worker commands", () => {

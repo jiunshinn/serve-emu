@@ -8,43 +8,26 @@ import {
 } from "../vite.config.ts";
 
 describe("createBackendProxy", () => {
-  test("keeps the existing Vite development port", () => {
+  function expectedProxy(origin: string) {
+    return {
+      "/api": { target: origin, changeOrigin: false },
+      "/health": { target: origin, changeOrigin: false },
+      "/ws": {
+        target: origin.replace(/^http/, "ws"),
+        changeOrigin: false,
+        ws: true,
+        rewriteWsOrigin: false,
+      },
+    };
+  }
+
+  test("derives the dev port and default, custom, and secure proxy targets", () => {
     expect(DEFAULT_UI_PORT).toBe(5173);
-  });
-
-  test("uses the default local backend", () => {
-    expect(createBackendProxy()).toEqual({
-      "/api": { target: DEFAULT_BACKEND_ORIGIN, changeOrigin: false },
-      "/health": { target: DEFAULT_BACKEND_ORIGIN, changeOrigin: false },
-      "/ws": {
-        target: "ws://localhost:3300",
-        changeOrigin: false,
-        ws: true,
-        rewriteWsOrigin: false,
-      },
-    });
-  });
-
-  test("uses a custom HTTP backend for all proxy routes", () => {
-    expect(createBackendProxy("http://127.0.0.1:4300/")).toEqual({
-      "/api": { target: "http://127.0.0.1:4300", changeOrigin: false },
-      "/health": { target: "http://127.0.0.1:4300", changeOrigin: false },
-      "/ws": {
-        target: "ws://127.0.0.1:4300",
-        changeOrigin: false,
-        ws: true,
-        rewriteWsOrigin: false,
-      },
-    });
-  });
-
-  test("derives a secure WebSocket target from HTTPS", () => {
-    expect(createBackendProxy("https://device.example:8443")["/ws"]).toEqual({
-      target: "wss://device.example:8443",
-      changeOrigin: false,
-      ws: true,
-      rewriteWsOrigin: false,
-    });
+    expect(createBackendProxy()).toEqual(expectedProxy(DEFAULT_BACKEND_ORIGIN));
+    expect(createBackendProxy("http://127.0.0.1:4300/"))
+      .toEqual(expectedProxy("http://127.0.0.1:4300"));
+    expect(createBackendProxy("https://device.example:8443")["/ws"])
+      .toEqual(expectedProxy("https://device.example:8443")["/ws"]);
   });
 
   test.each([

@@ -5,14 +5,11 @@ import { deferred } from "./helpers/deferred.ts";
 import {
   createHarness,
   fakeScrcpy,
+  jsonInit,
   response,
 } from "./helpers/server-harness.ts";
 
-const selectDevice = (serial: string): RequestInit => ({
-  method: "POST",
-  headers: { "content-type": "application/json" },
-  body: JSON.stringify({ serial }),
-});
+const selectDevice = (serial: string): RequestInit => jsonInit({ serial });
 
 describe("live device switching", () => {
   // Requests go to the server's fetch handler, not a socket: this catches a

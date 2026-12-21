@@ -19,10 +19,10 @@ import {
   createStreamLifecycle,
   deriveStreamDisplayStatus,
   isCurrentStreamGeneration,
+  isStreamFatalStatus,
   reduceStreamLifecycle,
   type StreamGenerationReason,
   type StreamFatalStatus,
-  type StreamLifecycleState,
   type StreamPhase,
 } from "./stream-lifecycle";
 
@@ -61,6 +61,11 @@ let url = "";
 let ws: WebSocket | null = null;
 let stopped = false;
 let reconnectDelay = 500;
+/**
+ * Service-restart (1012) closes since a socket last delivered a video frame.
+ * Only the first one reconnects at once; later ones use the normal backoff.
+ */
+let restartClosesWithoutFrame = 0;
 let retryTimer: ReturnType<typeof setTimeout> | null = null;
 let statsTimer: ReturnType<typeof setInterval> | null = null;
 let decoder: VideoDecoder | null = null;
@@ -76,7 +81,7 @@ let lifecycle = createStreamLifecycle(epochNowMs(), "stopped");
 let activeClientEpoch = 0;
 let initFailureStatus: StreamFatalStatus | null = null;
 
-// Per-frame decode/server timestamps keyed by chunk timestamp, so decoded
+// Per-frame server and decode timestamps keyed by chunk timestamp, so decoded
 // VideoFrames (which carry the same timestamp) can be matched back for
 // latency measurement.
 type FrameTiming = {
@@ -182,7 +187,6 @@ const resetSessionResources = () => {
   sawKeyframe = false;
   frameIdx = 0;
   lastDecoderRecoveryAt = Number.NEGATIVE_INFINITY;
-  lastKeyframeRequestAt = Number.NEGATIVE_INFINITY;
   droppingUntilKeyframe = false;
   renderedSinceTick = 0;
   transit.take();
@@ -196,7 +200,11 @@ const beginWorkerGeneration = (
   at = epochNowMs(),
 ): number => {
   lifecycle = beginStreamGeneration(lifecycle, { phase, reason, at });
-  if (reason !== "decoder-recovery") recoveryCount = 0;
+  // Replacing the decoder must not bypass the shared encoder's reset cooldown.
+  if (reason !== "decoder-recovery") {
+    recoveryCount = 0;
+    lastKeyframeRequestAt = Number.NEGATIVE_INFINITY;
+  }
   resetSessionResources();
   lastPostedStatus = null;
   postLifecycle();
@@ -227,50 +235,72 @@ const applyLifecycle = (
   return true;
 };
 
+/** Sends one control message; a failed send never crashes the worker. */
+const sendControl = (message: object): boolean => {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  try {
+    ws.send(JSON.stringify(message));
+    return true;
+  } catch {
+    // The socket close callback owns reconnect.
+    return false;
+  }
+};
+
 const requestClockSync = () => {
   const now = epochNowMs();
-  if (!ws || ws.readyState !== WebSocket.OPEN || now - lastClockSyncAt < 5000)
-    return;
-  lastClockSyncAt = now;
+  if (now - lastClockSyncAt < 5000) return;
   pendingClockSync = now;
-  try {
-    ws.send(
-      JSON.stringify({ type: "clock-sync", clientTsMs: now, ack: false }),
-    );
-  } catch {
+  if (!sendControl({ type: "clock-sync", clientTsMs: now, ack: false })) {
     pendingClockSync = null;
+    return;
   }
+  lastClockSyncAt = now;
 };
 
 const requestKeyframe = (generation = lifecycle.generation) => {
   if (!isCurrentStreamGeneration(lifecycle, generation)) return;
   const now = performance.now();
-  if (!ws || ws.readyState !== WebSocket.OPEN) return;
   if (now - lastKeyframeRequestAt < KEYFRAME_REQUEST_COOLDOWN_MS) return;
+  if (!ws || ws.readyState !== WebSocket.OPEN) return;
   lastKeyframeRequestAt = now;
-  try {
-    ws.send(JSON.stringify({ type: "reset-video", ack: false }));
-  } catch {
-    // The socket close callback owns reconnect. A failed recovery request must
-    // not crash the worker or cause controls to be queued for another socket.
-  }
+  sendControl({ type: "reset-video", ack: false });
 };
 
-// A backlog can drain while we wait for a keyframe. A decoder failure
-// needs a fresh generation even if we are already dropping deltas.
-const recover = (cause: "backlog" | "decoder") => {
+// Soft recovery: the pipeline fell behind but the decoder is still healthy.
+// Keep it configured (no close/reconfigure cost, no SPS re-init) and just
+// drop incoming deltas until the next keyframe to shed accumulated latency.
+// Frames already inside the decoder keep draining to the canvas meanwhile,
+// so the stream stays smooth instead of freezing on a teardown.
+const recoverToKeyframe = () => {
   const now = performance.now();
   if (
-    droppingUntilKeyframe &&
-    (cause === "backlog" || lifecycle.phase === "recovering") &&
-    now - lastDecoderRecoveryAt < DECODER_RECOVERY_COOLDOWN_MS
-  ) return;
-
-  if (cause === "decoder") beginWorkerGeneration("recovering", "decoder-recovery");
+    now - lastDecoderRecoveryAt < DECODER_RECOVERY_COOLDOWN_MS &&
+    droppingUntilKeyframe
+  )
+    return;
+  lastDecoderRecoveryAt = now;
   if (!droppingUntilKeyframe) recoveryCount++;
+  droppingUntilKeyframe = true;
+  requestKeyframe(lifecycle.generation);
+};
+
+// Hard recovery: the decoder failed, stalled or filled up. Rebuild from
+// the next keyframe's SPS/PPS.
+const beginDecoderRecovery = () => {
+  const now = performance.now();
+  if (
+    lifecycle.phase === "recovering" &&
+    now - lastDecoderRecoveryAt < DECODER_RECOVERY_COOLDOWN_MS &&
+    droppingUntilKeyframe
+  ) {
+    return;
+  }
+  const generation = beginWorkerGeneration("recovering", "decoder-recovery");
+  recoveryCount++;
   lastDecoderRecoveryAt = now;
   droppingUntilKeyframe = true;
-  requestKeyframe();
+  requestKeyframe(generation);
 };
 
 const renderFromQueue = (generation: number, vsyncAt?: number) => {
@@ -279,7 +309,12 @@ const renderFromQueue = (generation: number, vsyncAt?: number) => {
     return;
   if (vsyncAt !== undefined) vsync.observe(vsyncAt);
 
-  // A static screen may have no more decoder output to schedule a kept frame.
+  // Adaptive pacing (presentOldestFrame): while the player keeps up, show
+  // the oldest of two queued frames and the other on the next vsync, so a
+  // pair that decoded within one interval is not cut to one. Otherwise
+  // present the NEWEST frame and discard the staler ones: they were
+  // superseded before they could be shown, and drawing them would only add
+  // display lag. The queue stays as a small burst absorber.
   const { frame, reschedule } = nextPresentation(
     resources,
     (queued) => resources.peekTiming(queued.timestamp)?.decodedAt ?? null,
@@ -308,24 +343,33 @@ const renderFromQueue = (generation: number, vsyncAt?: number) => {
     console.error("VideoFrame draw failed", error);
     resources.takeTiming(frame.timestamp);
     frame.close();
-    recover("decoder");
+    beginDecoderRecovery();
     return;
   }
 
   const timing = resources.takeTiming(frame.timestamp);
-  if (timing?.serverTsMs != null) endToEnd.add(timing.serverTsMs, epochNowMs());
-  if (timing?.decodedAt != null)
-    streamPerformance.presented(timing.decodedAt, epochNowMs());
+  const renderedAt = epochNowMs();
+  if (timing) {
+    if (timing.serverTsMs !== null) endToEnd.add(timing.serverTsMs, renderedAt);
+    if (timing.decodedAt !== null) {
+      streamPerformance.presented(timing.decodedAt, renderedAt);
+    }
+  }
   frame.close();
   const firstRenderedFrame = !lifecycle.rendered;
-  const renderedAt = epochNowMs();
-  applyLifecycle({ type: "frame-rendered", generation, at: renderedAt });
-  if (firstRenderedFrame && lifecycle.rendered) {
-    postLifecycle();
-    postDerivedStatus(renderedAt, true);
-    // Tell the main thread right away, before the next stats tick — the first
-    // health poll races against it and would otherwise latch "waiting for video".
-    postEvent({ type: "rendered", generation, at: renderedAt });
+  if (!firstRenderedFrame && lifecycle.generation === generation) {
+    const at = Math.max(lifecycle.generationStartedAt, renderedAt);
+    lifecycle.lastRenderedAt =
+      lifecycle.lastRenderedAt === null ? at : Math.max(lifecycle.lastRenderedAt, at);
+  } else {
+    applyLifecycle({ type: "frame-rendered", generation, at: renderedAt });
+    if (firstRenderedFrame && lifecycle.rendered) {
+      postLifecycle();
+      postDerivedStatus(renderedAt, true);
+      // Tell the main thread right away, before the next stats tick — the first
+      // health poll races against it and would otherwise latch "waiting for video".
+      postEvent({ type: "rendered", generation, at: renderedAt });
+    }
   }
   renderedSinceTick++;
 };
@@ -360,7 +404,7 @@ const ensureDecoder = (spsBytes: Uint8Array, generation: number): boolean => {
         return;
       console.error("VideoDecoder error", e);
       postStatus("decoder error");
-      recover("decoder");
+      beginDecoderRecovery();
     },
   });
   try {
@@ -401,15 +445,18 @@ const feedFrame = (raw: ArrayBuffer, generation: number) => {
     packet = parseFramePacket(raw);
   } catch (error) {
     console.error("invalid frame packet", error);
-    recover("decoder");
+    beginDecoderRecovery();
     return;
   }
-  applyLifecycle({ type: "packet-received", generation, at: recvMs });
+  if (lifecycle.generation === generation) {
+    const at = Math.max(lifecycle.generationStartedAt, recvMs);
+    lifecycle.lastPacketAt =
+      lifecycle.lastPacketAt === null ? at : Math.max(lifecycle.lastPacketAt, at);
+  }
   if (packet.serverTsMs !== null) transit.add(packet.serverTsMs, recvMs);
   const needsScan =
     packet.isKey === null ||
-    (packet.isKey &&
-      (!decoder || decoder.state !== "configured" || droppingUntilKeyframe));
+    (packet.isKey && (!decoder || decoder.state !== "configured"));
   const scanned = needsScan ? scanAU(packet.data) : null;
   const isKey = packet.isKey ?? scanned?.isKey ?? false;
   const spsBytes = scanned?.spsBytes ?? null;
@@ -419,15 +466,18 @@ const feedFrame = (raw: ArrayBuffer, generation: number) => {
     dropping: droppingUntilKeyframe,
     isKey,
     decoderReady: decoder?.state === "configured",
-    backlogged: () =>
-      streamPerformance.shouldRecover(decoder?.decodeQueueSize ?? 0, recvMs),
+    recovery: streamPerformance.decodeRecovery(decoder?.decodeQueueSize ?? 0, recvMs),
   });
+  if (admission.action === "replace") {
+    beginDecoderRecovery();
+    return;
+  }
   if (admission.action === "drop") {
     if (admission.requestKeyframe) requestKeyframe(generation);
     return;
   }
   if (admission.action === "recover") {
-    recover("backlog");
+    recoverToKeyframe();
     return;
   }
   if (admission.endsDrop) droppingUntilKeyframe = false;
@@ -447,13 +497,15 @@ const feedFrame = (raw: ArrayBuffer, generation: number) => {
       serverTsMs: packet.serverTsMs,
       decodedAt: null,
     });
-    decoder.decode(
-      new EncodedVideoChunk({
-        type: isKey ? "key" : "delta",
-        timestamp,
-        data: packet.data,
-      }),
-    );
+    // The message buffer is no longer needed. Browsers without WebCodecs
+    // transfer support ignore the optional member and copy the payload.
+    const chunkInit = {
+      type: isKey ? "key" : "delta",
+      timestamp,
+      data: packet.data,
+      transfer: [raw],
+    } satisfies EncodedVideoChunkInit & { transfer: ArrayBuffer[] };
+    decoder.decode(new EncodedVideoChunk(chunkInit));
     frameIdx++;
     if (isKey) {
       applyLifecycle(
@@ -463,7 +515,7 @@ const feedFrame = (raw: ArrayBuffer, generation: number) => {
     }
   } catch (e) {
     console.error("decode failed", e);
-    recover("decoder");
+    beginDecoderRecovery();
   }
 };
 
@@ -495,9 +547,13 @@ const connect = (reason: "connect" | "reconnect") => {
   }
   sock.binaryType = "arraybuffer";
   ws = sock;
+  let openedOnce = false;
   sock.onopen = () => {
     if (stopped || ws !== sock) return;
-    reconnectDelay = 500;
+    openedOnce = true;
+    // After a service restart, wait for a frame before the backoff resets, so
+    // a server that keeps closing with 1012 meets a growing delay.
+    if (restartClosesWithoutFrame === 0) reconnectDelay = 500;
     requestClockSync();
     controlDropNotifiedGeneration = null;
     applyLifecycle(
@@ -513,9 +569,23 @@ const connect = (reason: "connect" | "reconnect") => {
     if (stopped || ws !== sock) return;
     postStatus("connection error");
   };
-  sock.onclose = () => {
+  sock.onclose = (event) => {
     if (stopped || ws !== sock) return;
     ws = null;
+    // Code 1012 (Service Restart) means the server already published the next
+    // device session: reconnect immediately instead of sleeping 500ms. The
+    // count lives across sockets, so 1012s that repeat before any frame
+    // arrives fall back to normal backoff instead of a tight loop.
+    if (event.code === 1012 && openedOnce && restartClosesWithoutFrame === 0) {
+      restartClosesWithoutFrame++;
+      reconnectDelay = 500;
+      beginWorkerGeneration("connecting", "reconnect");
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        connect("reconnect");
+      }, 0);
+      return;
+    }
     const retryIn = reconnectDelay;
     beginWorkerGeneration("disconnected", "disconnect");
     postStatus(
@@ -568,7 +638,13 @@ const connect = (reason: "connect" | "reconnect") => {
       } catch {}
       return;
     }
-    feedFrame(e.data as ArrayBuffer, lifecycle.generation);
+    restartClosesWithoutFrame = 0;
+    try {
+      feedFrame(e.data as ArrayBuffer, lifecycle.generation);
+    } catch (error) {
+      console.error("frame handler failed", error);
+      beginDecoderRecovery();
+    }
   };
 };
 
@@ -624,9 +700,14 @@ workerPort.addEventListener("message", (e: MessageEvent) => {
         return;
       }
       canvas = msg.canvas;
-      ctx = canvas.getContext("2d", {
-        alpha: false,
-      }) as OffscreenCanvasRenderingContext2D | null;
+      ctx =
+        (canvas.getContext("2d", {
+          alpha: false,
+          desynchronized: true,
+        }) as OffscreenCanvasRenderingContext2D | null) ??
+        (canvas.getContext("2d", {
+          alpha: false,
+        }) as OffscreenCanvasRenderingContext2D | null);
       if (!ctx) {
         publishInitFailure("canvas unavailable");
         return;
@@ -639,13 +720,14 @@ workerPort.addEventListener("message", (e: MessageEvent) => {
     case "connect": {
       if (msg.clientEpoch < activeClientEpoch) return;
       activeClientEpoch = msg.clientEpoch;
-      if (initFailureStatus) {
+      if (initFailureStatus && isStreamFatalStatus(initFailureStatus)) {
         publishInitFailure(initFailureStatus);
         return;
       }
       if (!canvas || !ctx) return;
       if (stopped) {
         reconnectDelay = 500;
+        restartClosesWithoutFrame = 0;
         start();
       }
       break;

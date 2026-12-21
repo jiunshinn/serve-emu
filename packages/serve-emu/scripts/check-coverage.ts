@@ -42,25 +42,19 @@ if (!(await lcovFile.exists())) {
 
 const records = (await lcovFile.text())
   .split("end_of_record")
-  .map((record) => {
-    const source = record.match(/^SF:(.+)$/m)?.[1]?.replaceAll("\\", "/");
-    const linesFound = Number(record.match(/^LF:(\d+)$/m)?.[1] ?? "0");
-    const linesHit = Number(record.match(/^LH:(\d+)$/m)?.[1] ?? "0");
-    return { source, linesFound, linesHit };
-  })
+  .map((record) => ({
+    source: record.match(/^SF:(.+)$/m)?.[1]?.replaceAll("\\", "/"),
+    linesFound: Number(record.match(/^LF:(\d+)$/m)?.[1] ?? "0"),
+    linesHit: Number(record.match(/^LH:(\d+)$/m)?.[1] ?? "0"),
+  }))
   .filter((record) => record.source);
 
-const failures = Object.entries(CRITICAL_SOURCE_FILES).flatMap(
-  ([required, floor]) => {
-    const record = records.find((record) => record.source?.endsWith(required));
-    if (!record || record.linesFound === 0)
-      return [`${required}: missing coverage`];
-    const percent = (record.linesHit / record.linesFound) * 100;
-    return percent + 0.001 < floor
-      ? [`${required}: ${percent.toFixed(2)}% < ${floor}%`]
-      : [];
-  },
-);
+const failures = Object.entries(CRITICAL_SOURCE_FILES).flatMap(([required, floor]) => {
+  const record = records.find((record) => record.source?.endsWith(required));
+  if (!record || record.linesFound === 0) return [`${required}: missing coverage`];
+  const percent = (record.linesHit / record.linesFound) * 100;
+  return percent + 0.001 < floor ? [`${required}: ${percent.toFixed(2)}% < ${floor}%`] : [];
+});
 if (failures.length) {
   console.error(`Critical line coverage failed:\n${failures.join("\n")}`);
   process.exit(1);

@@ -46,7 +46,12 @@ function rawChunkedRequest(port: number, body: string): Promise<string> {
     socket.on("data", (chunk) => chunks.push(Buffer.from(chunk)));
     socket.on("end", finish);
     socket.on("close", finish);
-    socket.on("error", fail);
+    socket.on("error", (error: NodeJS.ErrnoException) => {
+      // The server answers 413 before reading the rest of the body, so closing
+      // with unread input can reset the socket after the response arrived.
+      if (error.code === "ECONNRESET" && chunks.length > 0) finish();
+      else fail(error);
+    });
   });
 }
 

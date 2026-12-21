@@ -1,4 +1,4 @@
-import { isRecord, finiteNumber } from "./validation";
+import { isRecord, finiteNumber } from "./validate";
 /** Runtime-neutral control messages accepted by the REST and WebSocket APIs. */
 export type Gesture =
   | { type: "tap"; x: number; y: number }
@@ -104,14 +104,5 @@ export function parseGesture(value: unknown): Gesture {
       return { type: value.type };
     default:
       throw new Error(`unsupported gesture type: ${value.type}`);
-  }
-}
-
-export function isGesture(value: unknown): value is Gesture {
-  try {
-    parseGesture(value);
-    return true;
-  } catch {
-    return false;
   }
 }

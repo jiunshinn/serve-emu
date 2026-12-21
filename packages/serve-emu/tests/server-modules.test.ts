@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { brotliCompressSync, brotliDecompressSync } from "node:zlib";
 import { ActiveDeviceSession } from "../src/device-session-context.ts";
 import type { ScrcpySession } from "../src/scrcpy.ts";
 import { buildHealthSnapshot, type HealthSources } from "../src/server/health.ts";
@@ -33,6 +34,74 @@ describe("serveStaticFile", () => {
       expect(response.status, path).toBe(404);
       expect(await response.text(), path).toBe("not found");
     }
+  });
+
+  test("negotiates precompressed JS without changing its MIME type or text", async () => {
+    const root = await mkdtemp(join(tmpdir(), "serve-emu-static-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    const source = "console.log('precompressed');";
+    await mkdir(join(root, "assets"));
+    await writeFile(join(root, "assets", "app.js"), source);
+    await writeFile(join(root, "assets", "app.js.gz"), Bun.gzipSync(source));
+    for (const [header, compressed] of [
+      ["br, GZIP", true],
+      ["*;q=0.5", true],
+      ["gzip ; q=1, identity;q=0.5", true],
+      ["gzip;q=0, *;q=1", false],
+      ["gzip;q=0.5, identity", false],
+      ["gzip;q=invalid", false],
+      ["br", false],
+      [null, false],
+    ] as const) {
+      const response = await serveStaticFile(root, "/assets/app.js", header);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("vary")).toBe("Accept-Encoding");
+      expect(response.headers.get("content-type")).toContain("javascript");
+      expect(response.headers.get("content-encoding")).toBe(compressed ? "gzip" : null);
+      const bytes = await response.bytes();
+      expect(Buffer.from(compressed ? Bun.gunzipSync(bytes) : bytes).toString()).toBe(source);
+    }
+    expect((await serveStaticFile(root, "/assets/app.js.gz")).status).toBe(404);
+    await writeFile(join(root, "assets", "raw.css"), "body {}");
+    const noSidecar = await serveStaticFile(root, "/assets/raw.css", "gzip");
+    expect(noSidecar.headers.has("content-encoding")).toBe(false);
+    expect(await noSidecar.text()).toBe("body {}");
+  });
+
+  test("negotiates brotli over gzip, sets Cache-Control, and answers conditional 304", async () => {
+    const root = await mkdtemp(join(tmpdir(), "serve-emu-static-br-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true }));
+    const source = "console.log('brotli-precompressed-asset-content');";
+    await mkdir(join(root, "assets"));
+    await writeFile(join(root, "index.html"), "<!doctype html>ok");
+    await writeFile(join(root, "assets", "app.js"), source);
+    await writeFile(join(root, "assets", "app.js.gz"), Bun.gzipSync(source));
+    await writeFile(join(root, "assets", "app.js.br"), brotliCompressSync(Buffer.from(source)));
+
+    const brRes = await serveStaticFile(root, "/assets/app.js", "gzip, br");
+    expect(brRes.status).toBe(200);
+    expect(brRes.headers.get("content-encoding")).toBe("br");
+    expect(brRes.headers.get("cache-control")).toBe("public, max-age=31536000, immutable");
+    const brEtag = brRes.headers.get("etag");
+    expect(brEtag).toBeTruthy();
+    expect(brotliDecompressSync(Buffer.from(await brRes.bytes())).toString()).toBe(source);
+
+    const br304 = await serveStaticFile(root, "/assets/app.js", "gzip, br", brEtag);
+    expect(br304.status).toBe(304);
+    expect(await br304.text()).toBe("");
+
+    const gzPref = await serveStaticFile(root, "/assets/app.js", "gzip;q=1, br;q=0.5");
+    expect(gzPref.headers.get("content-encoding")).toBe("gzip");
+    expect(gzPref.headers.get("etag")).not.toBe(brEtag);
+
+    expect((await serveStaticFile(root, "/assets/app.js.br")).status).toBe(404);
+
+    const htmlRes = await serveStaticFile(root, "/");
+    expect(htmlRes.headers.get("cache-control")).toBe("no-cache");
+    const htmlEtag = htmlRes.headers.get("etag");
+    expect(htmlEtag).toBeTruthy();
+    const html304 = await serveStaticFile(root, "/", null, `W/${htmlEtag}`);
+    expect(html304.status).toBe(304);
   });
 });
 

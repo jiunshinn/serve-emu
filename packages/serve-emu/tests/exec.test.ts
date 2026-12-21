@@ -279,7 +279,7 @@ describe("ProcessExecutor", () => {
     await active;
   });
 
-  test("holds the active permit until a timed-out child closes", async () => {
+  test("returns at the deadline but holds the permit until the child closes", async () => {
     const clock = new ManualClock();
     const { executor, children } = harness({
       maxActive: 1,
@@ -288,25 +288,56 @@ describe("ProcessExecutor", () => {
     });
     const timed = executor.execText("timed", [], { timeout: 100 });
     const next = executor.execText("next", []);
-    let settled = false;
-    void timed.then(() => {
-      settled = true;
-    });
+    const child = children[0]!.child;
+    child.stdout.write("partial");
+    child.stderr.write("warning");
 
     clock.tick(100);
     await flush();
-    expect(children[0]!.child.killSignals).toEqual(["SIGKILL"]);
-    expect(settled).toBe(false);
+    expect(child.killSignals).toEqual(["SIGKILL"]);
+    expect(child.stdout.destroyed).toBe(true);
+    expect(child.stderr.destroyed).toBe(true);
     expect(children).toHaveLength(1);
-    expect(executor.snapshot()).toMatchObject({ active: 1, queued: 1 });
+    expect(executor.snapshot()).toMatchObject({
+      active: 1,
+      queued: 1,
+      totals: { settled: 1, timedOut: 1, failed: 1 },
+    });
 
-    children[0]!.child.close(null, "SIGKILL");
     const result = await timed;
+    expect(result.stdout).toBe("partial");
+    expect(result.stderr).toBe("warning");
     expect(result.timedOut).toBe(true);
     expect(errorCode(result.error)).toBe("deadline-exceeded");
+    child.close(null, "SIGKILL");
     expect(children.map(({ cmd }) => cmd)).toEqual(["timed", "next"]);
     children[1]!.child.close();
     expect((await next).status).toBe(0);
+    expect(executor.snapshot().totals).toMatchObject({
+      settled: 2, failed: 1, succeeded: 1, timedOut: 1,
+    });
+  });
+
+  test("does not report success if the child exited but its pipes stayed open", async () => {
+    const clock = new ManualClock();
+    const { executor, children } = harness({ clock });
+    const running = executor.execBuffer("exited", [], { timeout: 100 });
+    const child = children[0]!.child;
+    child.exitCode = 0;
+    child.stdout.write("partial");
+    clock.tick(100);
+
+    const result = await running;
+    expect(result.status).toBeNull();
+    expect(result.signal).toBeNull();
+    expect(result.stdout).toEqual(Buffer.from("partial"));
+    expect(errorCode(result.error)).toBe("deadline-exceeded");
+    expect(child.killSignals).toEqual([]);
+    child.close();
+    expect(executor.snapshot()).toMatchObject({
+      active: 0,
+      totals: { settled: 1, failed: 1, succeeded: 0 },
+    });
   });
 
   test("removes queued aborts and waits for active abort termination", async () => {

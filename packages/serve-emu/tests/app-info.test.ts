@@ -2,26 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { CommandFailureError } from "../src/command-failure.ts";
 import { getForegroundApp } from "../src/app-info.ts";
 import type { execText } from "../src/exec.ts";
-
-type TextResultOptions = {
-  status?: number | null;
-  stderr?: string;
-  error?: Error | null;
-};
-
-function textResult(
-  stdout = "",
-  { status = 0, stderr = "", error = null }: TextResultOptions = {},
-) {
-  return {
-    status,
-    signal: null,
-    stdout,
-    stderr,
-    timedOut: false,
-    error,
-  };
-}
+import { execResult as textResult } from "./helpers/exec-fake.ts";
 
 function shellCommand(args: string[]): string {
   return args.slice(3).join(" ");

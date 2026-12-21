@@ -12,7 +12,6 @@ export type LoadedRoute = {
 };
 
 export type RouteFileLoaderOptions = {
-  /** Progress and outcome lines for the panel status. */
   onStatus: (text: string) => void;
   onLoaded: (route: LoadedRoute) => void;
 };

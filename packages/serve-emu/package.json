@@ -1,6 +1,6 @@
 {
   "name": "serve-emu",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "The `npx serve` of Android devices — stream a booted emulator or attached device over a WebSocket H.264 feed decoded in the browser with WebCodecs.",
   "license": "Apache-2.0",
   "type": "module",
@@ -37,7 +37,8 @@
     "dev": "bun --watch run src/cli.ts",
     "dev:ui": "vite",
     "start": "bun run src/cli.ts",
-    "build:ui": "vite build",
+    "build:ui": "vite build && bun run scripts/precompress-ui.ts",
+    "build:observer": "bun run scripts/build-observer.ts",
     "build": "bun run build:ui",
     "docs:sync": "bun run scripts/sync-readme.ts --write",
     "docs:check": "bun run scripts/sync-readme.ts --check",
@@ -53,9 +54,13 @@
     "typecheck:tests": "tsc -p tsconfig.tests.json --noEmit",
     "prepack": "bun run scripts/fetch-scrcpy.ts",
     "prepublishOnly": "bun run check",
-    "test:browser": "playwright test"
+    "test:browser": "playwright test",
+    "bench:server": "bun run scripts/bench-server.ts",
+    "bench:agent": "bun run scripts/bench-agent.ts",
+    "bench:stream": "bun run scripts/bench-stream.ts"
   },
   "files": [
+    "native/host-encoder.swift",
     "src",
     "!src/ui",
     "scripts/fetch-scrcpy.ts",

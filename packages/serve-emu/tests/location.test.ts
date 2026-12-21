@@ -1,21 +1,14 @@
 import { describe, expect, test } from "bun:test";
+import { createServer } from "node:net";
 import type { execText } from "../src/exec.ts";
 import { parseGeoFix, setEmulatorLocationAsync } from "../src/location.ts";
+import { execResult, execResultOf } from "./helpers/exec-fake.ts";
 
 type ExecResult = Awaited<ReturnType<typeof execText>>;
 
 /** A runner that answers every command with `result` (a clean exit by default). */
-function answering(result: Partial<ExecResult>): typeof execText {
-  return (async () => ({
-    status: 0,
-    signal: null,
-    stdout: "",
-    stderr: "",
-    timedOut: false,
-    error: null,
-    ...result,
-  })) as typeof execText;
-}
+const answering = (overrides: Partial<ExecResult> = {}): typeof execText =>
+  (async () => execResultOf(overrides)) as typeof execText;
 
 describe("parseGeoFix", () => {
   test("accepts inclusive coordinate limits and nullable optional values", () => {
@@ -65,15 +58,42 @@ describe("parseGeoFix", () => {
       "satellites must be an integer",
     );
     expect(() => parseGeoFix({ latitude: 0, longitude: 0, satellites: 65 })).toThrow(
-      "satellites must be between 1 and 64",
+      "satellites must be between 1 and 12",
     );
     expect(() => parseGeoFix({ latitude: 0, longitude: 0, velocity: -1 })).toThrow(
       "velocity must be between 0 and 1000",
     );
   });
+
+  test("accepts 12 satellites and rejects 13 before sending a console command", () => {
+    expect(parseGeoFix({ latitude: 0, longitude: 0, satellites: 12 }).satellites).toBe(12);
+    expect(() => parseGeoFix({ latitude: 0, longitude: 0, satellites: 13 })).toThrow(
+      "satellites must be between 1 and 12",
+    );
+  });
 });
 
 describe("setEmulatorLocationAsync", () => {
+  test("keeps optional GPS values in the emulator console's positional slots", async () => {
+    const calls: string[][] = [];
+    const runExec: typeof execText = async (cmd, args, options) => {
+      calls.push([...args]);
+      return answering({ stdout: "OK" })(cmd, args, options);
+    };
+    for (const options of [{ satellites: 8 }, { velocity: 0.5 }, { altitude: 15, velocity: 0 }]) {
+      await setEmulatorLocationAsync(
+        "emulator-5554",
+        parseGeoFix({ latitude: 20, longitude: 10, ...options }),
+        { execText: runExec },
+      );
+    }
+    expect(calls.map((args) => args.slice(7))).toEqual([
+      ["0", "8"],
+      ["0", "1", "0.5"],
+      ["15", "1", "0"],
+    ]);
+  });
+
   test("uses the shared interactive executor lane", async () => {
     const calls: Array<{
       cmd: string;
@@ -82,14 +102,7 @@ describe("setEmulatorLocationAsync", () => {
     }> = [];
     const runExec = (async (cmd, args, options) => {
       calls.push({ cmd, args, options: options ?? {} });
-      return {
-        status: 0,
-        signal: null,
-        stdout: "OK\n",
-        stderr: "",
-        timedOut: false,
-        error: null,
-      };
+      return execResult("OK\n");
     }) as typeof execText;
 
     await setEmulatorLocationAsync(
@@ -216,16 +229,13 @@ describe("setEmulatorLocationAsync", () => {
               once: true,
             }),
           );
-          return {
+          return execResult("", {
             status: null,
             signal: "SIGKILL",
-            stdout: "",
-            stderr: "",
-            timedOut: false,
             error: new Error("command was aborted", {
               cause: opts?.signal?.reason,
             }),
-          };
+          });
         }) as typeof execText,
       },
     );
@@ -243,14 +253,7 @@ describe("setEmulatorLocationAsync", () => {
     const controller = new AbortController();
     const runExec = (async () => {
       controller.abort("cancelled");
-      return {
-        status: 0,
-        signal: null,
-        stdout: "OK\n",
-        stderr: "",
-        timedOut: false,
-        error: null,
-      };
+      return execResult("OK\n");
     }) as typeof execText;
 
     await expect(
@@ -260,5 +263,45 @@ describe("setEmulatorLocationAsync", () => {
         { signal: controller.signal, execText: runExec },
       ),
     ).rejects.toThrow("location update aborted");
+  });
+
+  test("reuses a persistent TCP emulator console socket for repeated geo fix calls", async () => {
+    let connections = 0;
+    const received: string[] = [];
+    const server = createServer((socket) => {
+      connections++;
+      socket.write("Android Console: type 'help' for a list of commands\r\nOK\r\n");
+      let buf = "";
+      socket.on("data", (chunk) => {
+        buf += chunk.toString("utf8");
+        let nl: number;
+        while ((nl = buf.indexOf("\n")) !== -1) {
+          const line = buf.slice(0, nl).trim();
+          buf = buf.slice(nl + 1);
+          if (line.startsWith("auth ")) {
+            socket.write("OK\r\n");
+          } else {
+            received.push(line);
+            socket.write(line.includes("99.9") ? "KO: bad coordinates\r\n" : "OK\r\n");
+          }
+        }
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    try {
+      await setEmulatorLocationAsync(`emulator-${port}`, { latitude: 37.5, longitude: 127.0 });
+      await setEmulatorLocationAsync(`emulator-${port}`, { latitude: 37.6, longitude: 127.1 });
+      expect(connections).toBe(1);
+      expect(received).toEqual([
+        "geo fix 127 37.5",
+        "geo fix 127.1 37.6",
+      ]);
+      await expect(
+        setEmulatorLocationAsync(`emulator-${port}`, { latitude: 99.9, longitude: 0 }),
+      ).rejects.toThrow("KO: bad coordinates");
+    } finally {
+      server.close();
+    }
   });
 });

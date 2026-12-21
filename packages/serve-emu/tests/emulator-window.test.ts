@@ -1,6 +1,4 @@
 import { describe, expect, test } from "bun:test";
-import { EventEmitter } from "node:events";
-import type { ChildProcess, spawn } from "node:child_process";
 import {
   avdLaunchOptions,
   emulatorLaunchSettings,
@@ -12,42 +10,21 @@ import {
   startEmulator,
   type StartEmulatorOpts,
 } from "../src/emulator.ts";
-import type { execText } from "../src/exec.ts";
 import { createHarness, response } from "./helpers/server-harness.ts";
-
-const ok = (stdout = "") => ({
-  status: 0,
-  signal: null,
-  stdout,
-  stderr: "",
-  timedOut: false,
-  error: null,
-});
+import { bootedExec, fakeProcess, spawnWith } from "./helpers/exec-fake.ts";
 
 /**
  * Boots Pixel_8 and returns the emulator's arguments after `-port <n>`: the
  * port picker also skips console ports that are busy on the host.
  */
 async function launchArgs(opts: Partial<StartEmulatorOpts>): Promise<unknown> {
-  const runExec = (async (command, args) => {
-    if (command === "/sdk/emulator") return ok("Pixel_8\n");
-    const adbCommand = args.slice(2).join(" ");
-    if (adbCommand === "get-state") return ok("device\n");
-    if (adbCommand === "shell getprop sys.boot_completed") return ok("1\n");
-    if (adbCommand === "emu avd name") return ok("Pixel_8\nOK\n");
-    return ok();
-  }) as typeof execText;
   let deviceReads = 0;
   const spawnCalls: unknown[][] = [];
-  const proc = Object.assign(new EventEmitter(), {
-    exitCode: null,
-    signalCode: null,
-    kill: () => true,
-  }) as unknown as ChildProcess;
+  const proc = fakeProcess().proc;
   await startEmulator(
     { avd: "Pixel_8", emulatorPath: "/sdk/emulator", ...opts },
     {
-      execText: runExec,
+      execText: bootedExec(),
       listAllDevices: async () =>
         // Any emulator-* serial that appears is the booted launch.
         deviceReads++ === 0
@@ -56,10 +33,7 @@ async function launchArgs(opts: Partial<StartEmulatorOpts>): Promise<unknown> {
               serial: `emulator-${5554 + i * 2}`,
               state: "device",
             })),
-      spawn: ((...args: unknown[]) => {
-        spawnCalls.push(args);
-        return proc;
-      }) as unknown as typeof spawn,
+      spawn: spawnWith(proc, spawnCalls),
     },
   );
   const args = spawnCalls[0]?.[1] as string[];
@@ -68,6 +42,30 @@ async function launchArgs(opts: Partial<StartEmulatorOpts>): Promise<unknown> {
 }
 
 describe("emulator window (#74)", () => {
+  test.skipIf(process.platform !== "darwin")("host capture launches with a free token-authenticated gRPC port", async () => {
+    const args = await launchArgs({ hostCapture: true }) as string[];
+    expect(args).toEqual(["-grpc", expect.stringMatching(/^\d+$/), "-grpc-use-token"]);
+    expect(Number(args[1])).toBeGreaterThan(0);
+  });
+
+  test("--host-capture is opt-in and flows to every emulator launch and server", async () => {
+    expect(parseCliArgs([])["host-capture"]).toBeUndefined();
+    const values = parseCliArgs(["--host-capture", "--avd", "Pixel_8"]);
+    const settings = emulatorLaunchSettings(values, "darwin", {});
+    const signal = new AbortController().signal;
+    expect(settings.hostCapture).toBe(true);
+    expect(avdLaunchOptions("Pixel_8", values, settings, signal).hostCapture).toBe(true);
+    expect(serverOptions(values, settings, { serial: "emulator-5554" }).hostCapture).toBe(true);
+    const launches: StartEmulatorOpts[] = [];
+    const h = await createHarness({ emulator: settings }, {
+      startEmulator: async (opts) => { launches.push(opts); return { serial: "emulator-5556", proc: null, ownsProcess: false, stop: async () => {} }; },
+    });
+    const res = await response(h.request("/api/avds/start", {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ avd: "Pixel_8", select: false }),
+    }));
+    expect(res.status).toBe(200);
+    expect(launches[0]!.hostCapture).toBe(true);
+  });
   test.each([
     ["darwin", {}, true],
     ["win32", {}, true],
@@ -170,7 +168,16 @@ describe("emulator window (#74)", () => {
       maxFps: 30,
       signal,
       emulator: { gpu: "swiftshader_indirect", window: false },
+      refuseSharedDevice: true,
     });
+    expect(
+      serverOptions({ ...values, "allow-shared-device": true }, settings, {
+        serial: "emulator-5560",
+        host: "127.0.0.1",
+        token: undefined,
+        signal,
+      }).refuseSharedDevice,
+    ).toBe(false);
   });
 
   test("/api/avds/start and the AVD list use the CLI's emulator settings", async () => {

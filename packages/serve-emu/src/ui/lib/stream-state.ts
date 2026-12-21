@@ -1,4 +1,4 @@
-import { isRecord } from "../../shared/validation";
+import { isRecord } from "../../shared/validate";
 import type { DeviceSize } from "../../shared/api-contracts";
 
 // Lenient /health parser for the stream hook. It reads only what the hook
@@ -9,6 +9,7 @@ export type StreamHealth = {
   generation?: number;
   size: DeviceSize;
   status?: "streaming" | "stopped" | "error";
+  recovering?: boolean;
   lastFrameAt?: string | null;
   lastError?: string | null;
   /** From `contention`; absent until the server's first probe answers. */
@@ -28,6 +29,11 @@ function parseSize(value: unknown): DeviceSize {
   return { width: value.width, height: value.height };
 }
 
+function optionalString(value: unknown, name: string): string | null | undefined {
+  if (value === undefined || value === null || typeof value === "string") return value;
+  throw new Error(`health ${name} is invalid`);
+}
+
 export function parseStreamHealth(value: unknown): StreamHealth {
   if (!isRecord(value)) throw new Error("health response must be an object");
   if (value.serial !== undefined && (typeof value.serial !== "string" || !value.serial)) {
@@ -45,22 +51,8 @@ export function parseStreamHealth(value: unknown): StreamHealth {
   ) {
     throw new Error("health status is invalid");
   }
-  const lastFrameAt = value.lastFrameAt;
-  if (
-    lastFrameAt !== undefined &&
-    lastFrameAt !== null &&
-    typeof lastFrameAt !== "string"
-  ) {
-    throw new Error("health lastFrameAt is invalid");
-  }
-  const lastError = value.lastError;
-  if (
-    lastError !== undefined &&
-    lastError !== null &&
-    typeof lastError !== "string"
-  ) {
-    throw new Error("health lastError is invalid");
-  }
+  const lastFrameAt = optionalString(value.lastFrameAt, "lastFrameAt");
+  const lastError = optionalString(value.lastError, "lastError");
   // Diagnostics only: a malformed value is ignored rather than failing the poll.
   const contention = value.contention;
   const otherScrcpySessions =
@@ -75,6 +67,7 @@ export function parseStreamHealth(value: unknown): StreamHealth {
     ...(value.serial === undefined ? {} : { serial: value.serial as string }),
     ...(value.generation === undefined ? {} : { generation: value.generation as number }),
     ...(status === undefined ? {} : { status }),
+    ...(value.recovering === true ? { recovering: true } : {}),
     ...(lastFrameAt === undefined ? {} : { lastFrameAt }),
     ...(lastError === undefined ? {} : { lastError }),
     ...(otherScrcpySessions === undefined ? {} : { otherScrcpySessions }),

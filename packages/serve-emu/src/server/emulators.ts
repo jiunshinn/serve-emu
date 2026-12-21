@@ -12,8 +12,9 @@ import type {
 export function createEmulatorRegistry(deps: {
   startEmulator: typeof startEmulator;
   stopEmulator: typeof stopEmulator;
-  /** The CLI's emulator binary, `-gpu`, and window, for every launch here. */
-  settings?: Pick<StartEmulatorOpts, "emulatorPath" | "gpu" | "window">;
+  /** The CLI's emulator settings, applied to every launch here. */
+  settings?: Pick<StartEmulatorOpts, "emulatorPath" | "gpu" | "window" | "hostCapture">;
+  initialLaunch?: EmulatorLaunch;
 }) {
   const {
     startEmulator: startEmulatorProcess,
@@ -21,43 +22,68 @@ export function createEmulatorRegistry(deps: {
     settings = {},
   } = deps;
   const launchedEmulators = new Map<string, EmulatorLaunch>();
-  // Launches still booting; on stop they abort and stop their own child, and
-  // stop() waits for that so the process cannot exit first.
-  const bootingEmulators = new Set<Promise<unknown>>();
+  const bootingEmulators = new Set<Promise<EmulatorLaunch>>();
+  const stoppingEmulators = new Map<Promise<void>, string>();
   const emulatorShutdown = new AbortController();
 
-  const launchEmulator: typeof startEmulator = async (opts, runtime) => {
-    const signal = opts.signal
-      ? AbortSignal.any([opts.signal, emulatorShutdown.signal])
-      : emulatorShutdown.signal;
-    const booting = startEmulatorProcess(
-      { ...settings, ...opts, signal },
-      runtime,
-    );
-    bootingEmulators.add(booting);
-    let launch: EmulatorLaunch;
-    try {
-      launch = await booting;
-    } finally {
-      bootingEmulators.delete(booting);
-    }
-    if (!launch.ownsProcess) return launch;
-    // The port can belong to another AVD by the time this process exits.
-    const forget = () => {
+  const stopForShutdown = (serial: string, stop: Promise<void>): Promise<void> =>
+    stop.catch((err) => {
+      console.error(`[emulator] could not stop ${serial}:`, err);
+    });
+
+  const registerLaunch = (launch: EmulatorLaunch): EmulatorLaunch => {
+    let stopTask: Promise<void> | undefined;
+    const forgetLaunch = () => {
       if (launchedEmulators.get(launch.serial) === owned) {
         launchedEmulators.delete(launch.serial);
       }
     };
     const owned: EmulatorLaunch = {
       ...launch,
-      stop: async () => {
-        forget();
-        await launch.stop();
+      stop: () => {
+        if (stopTask) return stopTask;
+        const task = Promise.resolve()
+          .then(() => launch.stop())
+          .finally(() => {
+            forgetLaunch();
+            stoppingEmulators.delete(task);
+          });
+        stopTask = task;
+        stoppingEmulators.set(task, launch.serial);
+        return task;
       },
     };
     launchedEmulators.set(launch.serial, owned);
-    launch.proc?.once("exit", forget);
+    // Once it exits on its own, its port may go to another AVD, which
+    // /api/avds/stop and stop() must not treat as this launch.
+    launch.proc?.once("exit", forgetLaunch);
     return owned;
+  };
+
+  const launchEmulator: typeof startEmulator = async (opts, runtime) => {
+    emulatorShutdown.signal.throwIfAborted();
+    const signal = opts.signal
+      ? AbortSignal.any([opts.signal, emulatorShutdown.signal])
+      : emulatorShutdown.signal;
+    const booting = startEmulatorProcess(
+      { ...settings, ...opts, signal },
+      runtime,
+    ).then(async (launch) => {
+      if (emulatorShutdown.signal.aborted) {
+        if (launch.ownsProcess) {
+          const stop = Promise.resolve().then(() => launch.stop());
+          await stopForShutdown(launch.serial, stop);
+        }
+        throw emulatorShutdown.signal.reason;
+      }
+      return launch.ownsProcess ? registerLaunch(launch) : launch;
+    });
+    bootingEmulators.add(booting);
+    try {
+      return await booting;
+    } finally {
+      bootingEmulators.delete(booting);
+    }
   };
 
   const killEmulator: typeof stopEmulator = async (serial, adbDeps) => {
@@ -73,22 +99,20 @@ export function createEmulatorRegistry(deps: {
    */
   const shutdown = (): Promise<void> => {
     emulatorShutdown.abort(new Error("server is stopping"));
-    const owned = Array.from(launchedEmulators.values());
+    for (const launch of launchedEmulators.values()) void launch.stop();
     launchedEmulators.clear();
-    const booting = Array.from(bootingEmulators, (launch) =>
-      launch.catch(() => {}),
-    );
     return Promise.all([
-      ...booting,
-      ...owned.map((launch) =>
-        Promise.resolve()
-          .then(() => launch.stop())
-          .catch((err) => {
-            console.error(`[emulator] could not stop ${launch.serial}:`, err);
-          }),
+      ...Array.from(bootingEmulators, (launch) => launch.catch(() => {})),
+      ...Array.from(stoppingEmulators, ([stop, serial]) =>
+        stopForShutdown(serial, stop),
       ),
     ]).then(() => {});
   };
 
-  return { launchEmulator, killEmulator, shutdown };
+  const cameraImages = (serial: string) => {
+    const launch = launchedEmulators.get(serial) ?? (deps.initialLaunch?.serial === serial && deps.initialLaunch.ownsProcess ? deps.initialLaunch : undefined);
+    if (launch?.proc && (launch.proc.exitCode !== null || launch.proc.signalCode !== null)) return undefined;
+    return launch?.cameras;
+  };
+  return { launchEmulator, killEmulator, shutdown, cameraImages };
 }

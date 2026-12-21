@@ -1,15 +1,28 @@
-import { replayAbortReason, SessionReplayConflictError, type ReplayHandlers } from "./session-recorder.ts";
+import type { Gesture } from "./input.ts";
+import type { GeoFix } from "./location.ts";
+import type { FoldPosture } from "./shared/foldable-contracts.ts";
+import {
+  abortReason,
+  SessionReplayConflictError,
+  type ReplayHandlers,
+} from "./session-recorder.ts";
 
-type SessionReplayHandlersOpts = ReplayHandlers & {
+type SessionReplayHandlersOpts = {
   generation: number;
   getGeneration: () => number;
+  dispatchGesture: (
+    gesture: Gesture,
+    signal: AbortSignal,
+  ) => Promise<void> | void;
+  setLocation: (fix: GeoFix, signal: AbortSignal) => Promise<void> | void;
+  setPosture?: (posture: FoldPosture, signal: AbortSignal) => Promise<void> | void;
 };
 
 export function createSessionReplayHandlers(
   opts: SessionReplayHandlersOpts,
 ): ReplayHandlers {
   const assertCurrent = (signal: AbortSignal) => {
-    if (signal.aborted) throw replayAbortReason(signal);
+    if (signal.aborted) throw abortReason(signal);
     if (opts.generation !== opts.getGeneration()) {
       throw new SessionReplayConflictError(
         "device session changed during session replay",
@@ -17,16 +30,17 @@ export function createSessionReplayHandlers(
     }
   };
 
-  const guard = <T>(apply: (value: T, signal: AbortSignal) => void | Promise<void>) =>
-    async (value: T, signal: AbortSignal) => {
-      assertCurrent(signal);
-      await apply(value, signal);
-      assertCurrent(signal);
-    };
-
+  const guarded = <T>(
+    handler: (value: T, signal: AbortSignal) => Promise<void> | void,
+  ) => async (value: T, signal: AbortSignal) => {
+    assertCurrent(signal);
+    await handler(value, signal);
+    assertCurrent(signal);
+  };
+  const setPosture = opts.setPosture;
   return {
-    dispatchGesture: guard((gesture, signal) => opts.dispatchGesture(gesture, signal)),
-    setLocation: guard((fix, signal) => opts.setLocation(fix, signal)),
-    ...(opts.setPosture && { setPosture: guard(opts.setPosture) }),
+    dispatchGesture: guarded(opts.dispatchGesture),
+    setLocation: guarded(opts.setLocation),
+    ...(setPosture && { setPosture: guarded(setPosture) }),
   };
 }

@@ -3,41 +3,13 @@ import {
   AppManagementError,
   importMediaFile,
   installApk,
-  type LocalUploadFile,
 } from "../src/app-management.ts";
-import type { ExecOpts, ExecResult } from "../src/exec.ts";
-
-type ExecCall = {
-  cmd: string;
-  args: string[];
-  opts: ExecOpts | undefined;
-};
-
-function result(
-  overrides: Partial<ExecResult<string>> = {},
-): ExecResult<string> {
-  return {
-    status: 0,
-    signal: null,
-    stdout: "",
-    stderr: "",
-    timedOut: false,
-    error: null,
-    ...overrides,
-  };
-}
-
-function upload(
-  overrides: Partial<LocalUploadFile> = {},
-): LocalUploadFile {
-  return {
-    path: "/private/tmp/serve-emu-upload/upload",
-    filename: "sample.apk",
-    mediaType: "application/octet-stream",
-    size: 128,
-    ...overrides,
-  };
-}
+import type { ExecOpts } from "../src/exec.ts";
+import {
+  result,
+  upload,
+  type ExecCall,
+} from "./helpers/app-management-fixtures.ts";
 
 describe("staged app management uploads", () => {
   test("installs the staged APK path without materializing the file", async () => {

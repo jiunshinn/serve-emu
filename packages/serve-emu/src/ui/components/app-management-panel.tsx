@@ -2,7 +2,8 @@ import { useRef, useState, type DragEvent } from "react";
 import type { AppActionResponse, ForegroundApp } from "../../shared/api-contracts";
 import { apiErrorMessage, apiRequest } from "../lib/api-client";
 import { useDevicePoll } from "../lib/use-poll";
-import { PanelHeading, TextField } from "./panel-fields";
+import { Field } from "./field";
+import { PanelHeading } from "./panel-heading";
 
 function isApk(file: File): boolean {
   return file.name.toLowerCase().endsWith(".apk") || file.type === "application/vnd.android.package-archive";
@@ -29,6 +30,7 @@ export function AppManagementPanel() {
       setForeground(null);
       setForegroundError(apiErrorMessage(error));
     },
+    intervalMs: null,
   });
 
   const run = async (label: string, request: () => Promise<AppActionResponse>) => {
@@ -63,37 +65,33 @@ export function AppManagementPanel() {
     if (apkRef.current) apkRef.current.value = "";
   };
 
-  const onDrop = (event: DragEvent) => {
+  const onDrop = async (event: DragEvent) => {
     event.preventDefault();
     setDragOver(false);
+    // Snapshot the live FileList before awaiting; browsers clear dataTransfer after drop returns.
     const files = Array.from(event.dataTransfer.files);
-    if (files.length === 0) return;
-    void (async () => {
-      for (const file of files) {
-        await uploadFile(file);
-      }
-    })();
+    for (const file of files) await uploadFile(file);
   };
 
   const packageBody = () => ({ packageName: packageName.trim() });
-  const launch = () => run("Launching", () => apiRequest("/api/apps/launch", {
-    method: "POST",
-    body: { ...packageBody(), activity: activity.trim() || undefined },
-  }));
-  const clear = () => run("Clearing", () =>
-    apiRequest("/api/apps/clear", { method: "POST", body: packageBody() }),
-  );
-  const stop = () => run("Stopping", () =>
-    apiRequest("/api/apps/force-stop", { method: "POST", body: packageBody() }),
-  );
-  const grant = () => run("Granting", () => apiRequest("/api/apps/grant", {
-    method: "POST",
-    body: { ...packageBody(), permission: permission.trim() },
-  }));
+  const appActions = [
+    { label: "Launch", pending: "Launching", path: "/api/apps/launch", body: () => ({ ...packageBody(), activity: activity.trim() || undefined }) },
+    { label: "Clear", pending: "Clearing", path: "/api/apps/clear", body: packageBody },
+    { label: "Stop", pending: "Stopping", path: "/api/apps/force-stop", body: packageBody },
+  ] as const;
+  const details: [string, string | number][] = foreground?.packageName
+    ? [
+        ["Package", foreground.packageName],
+        ["Activity", foreground.activity || "—"],
+        ["Version", `${foreground.versionName || "—"}${foreground.versionCode ? ` (${foreground.versionCode})` : ""}`],
+        ["PID", foreground.pid ?? "—"],
+        ["Debuggable", foreground.debuggable == null ? "—" : foreground.debuggable ? "yes" : "no"],
+      ]
+    : [];
 
   return (
     <section className="tool-panel app-management-panel">
-      <PanelHeading title="Apps">{status}</PanelHeading>
+      <PanelHeading title="Apps" status={status} />
       <div className="foreground-card">
         <div className="foreground-title">
           <span>{foreground?.label || foreground?.packageName || "No foreground app"}</span>
@@ -109,31 +107,14 @@ export function AppManagementPanel() {
             </button>
           )}
         </div>
-        {foreground?.packageName ? (
+        {details.length ? (
           <dl>
-            <div>
-              <dt>Package</dt>
-              <dd>{foreground.packageName}</dd>
-            </div>
-            <div>
-              <dt>Activity</dt>
-              <dd>{foreground.activity || "—"}</dd>
-            </div>
-            <div>
-              <dt>Version</dt>
-              <dd>
-                {foreground.versionName || "—"}
-                {foreground.versionCode ? ` (${foreground.versionCode})` : ""}
-              </dd>
-            </div>
-            <div>
-              <dt>PID</dt>
-              <dd>{foreground.pid ?? "—"}</dd>
-            </div>
-            <div>
-              <dt>Debuggable</dt>
-              <dd>{foreground.debuggable == null ? "—" : foreground.debuggable ? "yes" : "no"}</dd>
-            </div>
+            {details.map(([label, value]) => (
+              <div key={label}>
+                <dt>{label}</dt>
+                <dd>{value}</dd>
+              </div>
+            ))}
           </dl>
         ) : (
           <div className="foreground-empty">{foregroundError || "Waiting for app focus..."}</div>
@@ -153,7 +134,7 @@ export function AppManagementPanel() {
           event.preventDefault();
           setDragOver(false);
         }}
-        onDrop={onDrop}
+        onDrop={(event) => void onDrop(event)}
       >
         <span>Drop APK, image, or video</span>
         <small>APK installs; media is pushed to device storage.</small>
@@ -166,33 +147,31 @@ export function AppManagementPanel() {
       <button className="primary-action" onClick={() => void install()}>
         Upload Selected File
       </button>
-      <TextField
-        stacked
-        label="Package"
-        placeholder="com.example.app"
-        value={packageName}
-        onChange={setPackageName}
-      />
-      <TextField
-        stacked
-        label="Activity"
-        placeholder=".MainActivity"
-        value={activity}
-        onChange={setActivity}
-      />
+      <Field className="stacked-field" label="Package" onChange={setPackageName} placeholder="com.example.app" value={packageName} />
+      <Field className="stacked-field" label="Activity" onChange={setActivity} placeholder=".MainActivity" value={activity} />
       <div className="panel-actions app-actions">
-        <button onClick={launch}>Launch</button>
-        <button onClick={clear}>Clear</button>
-        <button onClick={stop}>Stop</button>
+        {appActions.map(({ label, pending, path, body }) => (
+          <button
+            key={label}
+            onClick={() => void run(pending, () => apiRequest(path, { method: "POST", body: body() }))}
+          >
+            {label}
+          </button>
+        ))}
       </div>
-      <TextField
-        stacked
-        label="Permission"
-        placeholder="android.permission.POST_NOTIFICATIONS"
-        value={permission}
-        onChange={setPermission}
-      />
-      <button onClick={grant}>Grant Permission</button>
+      <Field className="stacked-field" label="Permission" onChange={setPermission} placeholder="android.permission.POST_NOTIFICATIONS" value={permission} />
+      <button
+        onClick={() =>
+          void run("Granting", () =>
+            apiRequest("/api/apps/grant", {
+              method: "POST",
+              body: { ...packageBody(), permission: permission.trim() },
+            }),
+          )
+        }
+      >
+        Grant Permission
+      </button>
     </section>
   );
 }

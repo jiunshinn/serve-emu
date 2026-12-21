@@ -16,11 +16,6 @@ function utf8Bytes(text: string): number {
     : textEncoder.encode(text).byteLength;
 }
 
-export type LogcatBufferOptions = {
-  maxLines?: number;
-  maxBytes?: number;
-};
-
 export type LogcatEntry = Readonly<LogcatLine>;
 
 export type LogcatAppendResult = {
@@ -55,25 +50,12 @@ export class LogcatRingBuffer {
   #dropped = 0;
   #cachedSnapshot: LogcatBufferSnapshot | null = null;
 
-  constructor();
-  constructor(maxLines: number, maxBytes?: number);
-  constructor(options: LogcatBufferOptions);
   constructor(
-    optionsOrMaxLines: LogcatBufferOptions | number = {},
-    positionalMaxBytes = DEFAULT_LOGCAT_MAX_BYTES,
+    maxLines = DEFAULT_LOGCAT_MAX_LINES,
+    maxBytes = DEFAULT_LOGCAT_MAX_BYTES,
   ) {
-    const options =
-      typeof optionsOrMaxLines === "number"
-        ? { maxLines: optionsOrMaxLines, maxBytes: positionalMaxBytes }
-        : optionsOrMaxLines;
-    this.maxLines = positiveInteger(
-      options.maxLines ?? DEFAULT_LOGCAT_MAX_LINES,
-      "maxLines",
-    );
-    this.maxBytes = positiveInteger(
-      options.maxBytes ?? DEFAULT_LOGCAT_MAX_BYTES,
-      "maxBytes",
-    );
+    this.maxLines = positiveInteger(maxLines, "maxLines");
+    this.maxBytes = positiveInteger(maxBytes, "maxBytes");
     if (this.maxLines > 0xffffffff) throw new RangeError("Invalid array length");
     this.#entries = new BoundedHistory(this.maxLines, this.maxBytes, 1);
   }
@@ -170,12 +152,6 @@ export class LogcatBatchPublisher<Handle = number> {
     if (this.#disposed) return;
     this.buffer.clear();
     this.#requestPublish();
-  }
-
-  flush(): void {
-    if (this.#disposed) return;
-    this.#cancelPublish();
-    this.#publish(this.buffer.snapshot());
   }
 
   dispose(): void {

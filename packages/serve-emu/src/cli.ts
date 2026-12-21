@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
 import { parseArgs } from "node:util";
+import { resolve } from "node:path";
 import { randomBytes } from "node:crypto";
 import {
   displayHost,
@@ -26,15 +27,12 @@ import {
   DEFAULT_MAX_MEDIA_UPLOAD_BYTES,
   DEFAULT_MAX_QUEUED_UPLOADS,
   DEFAULT_UPLOAD_QUEUE_TIMEOUT_MS,
+  DEFAULT_MAX_DEVICES,
   startServer,
   type ServerOpts,
 } from "./server.ts";
 import { getUpdateNotice } from "./update-check.ts";
 import packageJson from "../package.json";
-
-function numericFlag(value: number) {
-  return { type: "string" as const, default: String(value) };
-}
 
 /** Parses CLI flags; throws a TypeError with an ERR_PARSE_ARGS_* code on bad input. */
 export function parseCliArgs(argv: string[]) {
@@ -45,18 +43,22 @@ export function parseCliArgs(argv: string[]) {
       host: { type: "string" },
       token: { type: "string" },
       "unsafe-no-auth": { type: "boolean" },
+      "allow-shared-device": { type: "boolean" },
       "allowed-host": { type: "string", multiple: true },
       serial: { type: "string", short: "s" },
-      "max-fps": numericFlag(SCRCPY_DEFAULTS.maxFps),
-      "bit-rate": numericFlag(SCRCPY_DEFAULTS.bitRate),
-      "max-size": numericFlag(SCRCPY_DEFAULTS.maxSize),
-      "key-frame-interval": numericFlag(SCRCPY_DEFAULTS.keyFrameInterval),
-      "repeat-frame-ms": numericFlag(SCRCPY_DEFAULTS.repeatFrameMs),
-      "max-apk-upload-bytes": numericFlag(DEFAULT_MAX_APK_UPLOAD_BYTES),
-      "max-media-upload-bytes": numericFlag(DEFAULT_MAX_MEDIA_UPLOAD_BYTES),
-      "max-active-uploads": numericFlag(DEFAULT_MAX_ACTIVE_UPLOADS),
-      "max-queued-uploads": numericFlag(DEFAULT_MAX_QUEUED_UPLOADS),
-      "upload-queue-timeout-ms": numericFlag(DEFAULT_UPLOAD_QUEUE_TIMEOUT_MS),
+      "max-fps": { type: "string", default: String(SCRCPY_DEFAULTS.maxFps) },
+      "bit-rate": { type: "string", default: String(SCRCPY_DEFAULTS.bitRate) },
+      "max-size": { type: "string", default: String(SCRCPY_DEFAULTS.maxSize) },
+      "host-capture": { type: "boolean" },
+      "agent-bridge": { type: "string" },
+      "key-frame-interval": { type: "string", default: String(SCRCPY_DEFAULTS.keyFrameInterval) },
+      "repeat-frame-ms": { type: "string", default: String(SCRCPY_DEFAULTS.repeatFrameMs) },
+      "max-devices": { type: "string", default: String(DEFAULT_MAX_DEVICES) },
+      "max-apk-upload-bytes": { type: "string", default: String(DEFAULT_MAX_APK_UPLOAD_BYTES) },
+      "max-media-upload-bytes": { type: "string", default: String(DEFAULT_MAX_MEDIA_UPLOAD_BYTES) },
+      "max-active-uploads": { type: "string", default: String(DEFAULT_MAX_ACTIVE_UPLOADS) },
+      "max-queued-uploads": { type: "string", default: String(DEFAULT_MAX_QUEUED_UPLOADS) },
+      "upload-queue-timeout-ms": { type: "string", default: String(DEFAULT_UPLOAD_QUEUE_TIMEOUT_MS) },
       avd: { type: "string" },
       "avd-list": { type: "boolean" },
       "running-avds": { type: "boolean" },
@@ -89,7 +91,7 @@ export function parseCliArgs(argv: string[]) {
 
 export type CliValues = ReturnType<typeof parseCliArgs>;
 
-type EmulatorLaunchSettings = Pick<StartEmulatorOpts, "emulatorPath" | "gpu" | "window">;
+type EmulatorLaunchSettings = Pick<StartEmulatorOpts, "emulatorPath" | "gpu" | "window" | "hostCapture">;
 
 /**
  * The emulator binary, `-gpu`, and window for every emulator this process
@@ -107,10 +109,10 @@ export function emulatorLaunchSettings(
     emulatorPath: values.emulator,
     gpu: values.gpu ?? (display ? "host" : "swiftshader_indirect"),
     window: values["emulator-window"] ?? display,
+    ...(values["host-capture"] ? { hostCapture: true } : {}),
   };
 }
 
-/** The --avd launch: the shared emulator settings plus the flags only --avd takes. */
 export function avdLaunchOptions(
   avd: string,
   values: CliValues,
@@ -128,7 +130,6 @@ export function avdLaunchOptions(
   };
 }
 
-/** startServer's options: the CLI flags plus the device and access policy. */
 export function serverOptions(
   values: CliValues,
   settings: EmulatorLaunchSettings,
@@ -136,6 +137,8 @@ export function serverOptions(
 ): ServerOpts {
   return {
     ...startup,
+    hostCapture: values["host-capture"],
+    agentBridge: values["agent-bridge"],
     port: Number(values.port),
     allowedHosts: values["allowed-host"],
     maxFps: numberOption(values, "max-fps", SCRCPY_DEFAULTS.maxFps),
@@ -143,6 +146,7 @@ export function serverOptions(
     maxSize: numberOption(values, "max-size", SCRCPY_DEFAULTS.maxSize),
     keyFrameInterval: numberOption(values, "key-frame-interval", SCRCPY_DEFAULTS.keyFrameInterval),
     repeatFrameMs: numberOption(values, "repeat-frame-ms", SCRCPY_DEFAULTS.repeatFrameMs),
+    maxDevices: numberOption(values, "max-devices", DEFAULT_MAX_DEVICES),
     maxApkUploadBytes: numberOption(values, "max-apk-upload-bytes", DEFAULT_MAX_APK_UPLOAD_BYTES),
     maxMediaUploadBytes: numberOption(values, "max-media-upload-bytes", DEFAULT_MAX_MEDIA_UPLOAD_BYTES),
     maxActiveUploads: numberOption(values, "max-active-uploads", DEFAULT_MAX_ACTIVE_UPLOADS),
@@ -150,11 +154,12 @@ export function serverOptions(
     uploadQueueTimeoutMs: numberOption(values, "upload-queue-timeout-ms", DEFAULT_UPLOAD_QUEUE_TIMEOUT_MS),
     emulator: settings,
     probeDeviceContention: true,
+    refuseSharedDevice: !values["allow-shared-device"],
   };
 }
 
-function numberOption(values: CliValues, name: keyof CliValues, fallback: number): number {
-  const value = values[name];
+function numberOption(values: CliValues, name: string, fallback: number): number {
+  const value = values[name as keyof CliValues];
   if (typeof value !== "string") return fallback;
   const n = Number(value);
   if (!Number.isFinite(n)) throw new Error(`--${name} must be a number.`);
@@ -182,6 +187,7 @@ Usage:
   serve-emu --avd-list
   serve-emu --running-avds
   serve-emu --webcam-list
+  serve-emu run <flow.json> [-s <serial>] [--url <origin>]
 
 Options:
   -p, --port <port>      Port to listen on (default: 3300)
@@ -202,6 +208,14 @@ Options:
                          addresses, localhost, and --host are always accepted;
                          other names are rejected to block DNS rebinding.
   -s, --serial <serial>  adb device serial (defaults to the only booted device)
+      --agent-bridge <jar>
+                         Experimental. Read the screen through a persistent
+                         Android observer. Use a trusted observer JAR only.
+      --allow-shared-device
+                         Stream a device even when another scrcpy session
+                         (another serve-emu or a desktop scrcpy) already
+                         encodes it. Each session slows every stream, so
+                         serve-emu refuses by default.
       --max-fps <n>      Cap source frame rate (default: ${SCRCPY_DEFAULTS.maxFps})
       --bit-rate <bps>   H.264 bit rate (default: ${SCRCPY_DEFAULTS.bitRate})
       --max-size <px>    Cap longest screen edge in pixels; 0 = native. The
@@ -220,6 +234,8 @@ Options:
                          screen change (0 keeps the encoder default of 100ms).
                          Android repeats a frame at most 10 times, so a static
                          screen still stops sending frames.
+      --max-devices <n>  Devices streamed at once: the selected one plus those
+                         opened under /d/<serial>/ (default: ${DEFAULT_MAX_DEVICES})
       --max-apk-upload-bytes <n>    Maximum streamed APK bytes (default: ${DEFAULT_MAX_APK_UPLOAD_BYTES})
       --max-media-upload-bytes <n>  Maximum streamed media bytes (default: ${DEFAULT_MAX_MEDIA_UPLOAD_BYTES})
       --max-active-uploads <n>      Concurrent uploads (default: ${DEFAULT_MAX_ACTIVE_UPLOADS})
@@ -229,6 +245,9 @@ Options:
                          If serve-emu started the emulator, serve-emu exits
                          when it exits while it is still the streamed device
                          (not for an AVD that was already running).
+      --host-capture     Encode emulator video on the macOS host (opt-in).
+                         Uses native display size; ignores --max-size. Falls
+                         back to scrcpy if unavailable. Requires token gRPC.
       --gpu <mode>       GPU mode for emulators serve-emu launches (default:
                          host, or swiftshader_indirect on Linux without a
                          display). host uses the real GPU for smooth ~60fps;
@@ -238,7 +257,7 @@ Options:
       --camera-back <mode>
                          Experimental. Back camera for --avd launches. webcam<N>
                          shows a host webcam (see --webcam-list); emulated,
-                         virtualscene, none, and imagefile:<path> also work. The
+                         uploaded, virtualscene, none, and imagefile:<path> also work. The
                          emulator picks cameras at boot, so add --restart-avd if
                          the AVD is already running.
       --camera-front <mode>
@@ -271,7 +290,7 @@ async function main(values: CliValues) {
 
   if (values["running-avds"]) {
     const running = await listRunningAvds();
-    console.log(running.map((avd) => `${avd.serial}\t${avd.avd}\t${avd.state}`).join("\n"));
+    console.log(running.length ? running.map((avd) => `${avd.serial}\t${avd.avd}\t${avd.state}`).join("\n") : "");
     return;
   }
 
@@ -294,6 +313,14 @@ async function main(values: CliValues) {
 
   if (values.avd && values.serial) {
     throw new Error("Use either --avd to launch an emulator or --serial to attach to an existing device, not both.");
+  }
+
+  if (values["agent-bridge"] !== undefined) {
+    const path = resolve(values["agent-bridge"]);
+    if (!(await Bun.file(path).exists())) {
+      throw new Error("Cannot read the observer JAR. Run 'bun run --filter serve-emu build:observer' in the repository.");
+    }
+    values["agent-bridge"] = path;
   }
 
   if (cameraRequested) {
@@ -321,13 +348,13 @@ async function main(values: CliValues) {
   const lifecycle = new CliLifecycle<ActiveServer>();
   let emulatorLaunch: Awaited<ReturnType<typeof startEmulator>> | null = null;
   const stop = () => lifecycle.stop();
-  const stopAndExit = (code: number) => {
+  const shutDown = (code: number) => {
     void stop()
       .catch((err) => console.error("Shutdown cleanup failed:", err))
       .finally(() => process.exit(code));
   };
-  process.once("SIGINT", () => stopAndExit(0));
-  process.once("SIGTERM", () => stopAndExit(0));
+  process.once("SIGINT", () => shutDown(0));
+  process.once("SIGTERM", () => shutDown(0));
 
   let serial: string;
   try {
@@ -351,6 +378,7 @@ async function main(values: CliValues) {
     signal: lifecycle.signal,
   });
   const port = options.port;
+  options.initialEmulatorLaunch = emulatorLaunch ?? undefined;
   const startupTask = lifecycle.trackServer(startServer(options));
   let activeServer: ActiveServer;
   try {
@@ -381,7 +409,7 @@ async function main(values: CliValues) {
       console.error(
         `error: the emulator serve-emu launched (${exit.serial}, AVD ${avd}) exited with ${how}; stopping serve-emu.`,
       );
-      stopAndExit(1);
+      shutDown(1);
     });
     // It exited while the server was starting: watchEmulator already began
     // the shutdown, so don't print a URL that is about to stop working.
@@ -411,6 +439,10 @@ function isParseArgsError(err: unknown): err is TypeError & { code: string } {
 
 /** Runs the CLI for `argv`; errors carry a one-line, user-facing message. */
 export async function runCli(argv: string[]): Promise<void> {
+  if (argv[0] === "run") {
+    const { runAgentCommand } = await import("./agent-run.ts");
+    return runAgentCommand(argv.slice(1));
+  }
   let values: CliValues;
   try {
     values = parseCliArgs(argv);

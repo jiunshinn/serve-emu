@@ -8,7 +8,12 @@ import {
   UPDATE_CHECK_FAILURE_BACKOFF_MS,
   UPDATE_CHECK_INTERVAL_MS,
   type UpdateCache,
+  type UpdateCheckOptions,
 } from "../src/update-check.ts";
+
+/** A check for serve-emu 1.0.0; tests override the cache and the registry. */
+const notice = (overrides: Partial<UpdateCheckOptions> = {}) =>
+  getUpdateNotice({ packageName: "serve-emu", currentVersion: "1.0.0", ...overrides });
 
 describe("isNewerVersion", () => {
   test("compares semver-like versions", () => {
@@ -123,9 +128,7 @@ describe("failed update checks", () => {
   test("a stale cache plus a failed fetch still reports the cached newer version", async () => {
     const cache = memoryCache({ checkedAt: 0, latestVersion: "2.0.0" });
     const now = UPDATE_CHECK_INTERVAL_MS + 5;
-    const notice = await getUpdateNotice({
-      packageName: "serve-emu",
-      currentVersion: "1.0.0",
+    const first = await notice({
       now: () => now,
       readCache: cache.readCache,
       writeCache: cache.writeCache,
@@ -133,14 +136,12 @@ describe("failed update checks", () => {
         throw new Error("timeout");
       },
     });
-    expect(notice).toContain("1.0.0 -> 2.0.0");
+    expect(first).toContain("1.0.0 -> 2.0.0");
     expect(cache.get()).toEqual({ checkedAt: 0, latestVersion: "2.0.0", failedAt: now });
 
     // Within the backoff the cached notice keeps showing without a fetch.
     let fetched = false;
-    const again = await getUpdateNotice({
-      packageName: "serve-emu",
-      currentVersion: "1.0.0",
+    const again = await notice({
       now: () => now + 1,
       readCache: cache.readCache,
       writeCache: cache.writeCache,
@@ -164,9 +165,7 @@ describe("failed update checks", () => {
         fetching = resolve;
       });
       if (when === "before") controller.abort(new Error("serve-emu stopping"));
-      const notice = getUpdateNotice({
-        packageName: "serve-emu",
-        currentVersion: "1.0.0",
+      const checking = notice({
         signal: controller.signal,
         readCache: cache.readCache,
         writeCache: cache.writeCache,
@@ -183,7 +182,7 @@ describe("failed update checks", () => {
         await started;
         controller.abort(new Error("serve-emu stopping"));
       }
-      expect(await notice).toBeNull();
+      expect(await checking).toBeNull();
       expect(fetches).toBe(when === "before" ? 0 : 1);
       expect(cache.get()).toBeNull();
     },
@@ -192,9 +191,7 @@ describe("failed update checks", () => {
   test("a clock that moved backwards does not extend the backoff", async () => {
     const cache = memoryCache({ failedAt: 10 * HOUR });
     let fetches = 0;
-    await getUpdateNotice({
-      packageName: "serve-emu",
-      currentVersion: "1.0.0",
+    await notice({
       now: () => HOUR,
       readCache: cache.readCache,
       writeCache: cache.writeCache,
@@ -212,9 +209,7 @@ describe("failed update checks", () => {
       const cachePath = join(directory, "update-check.json");
       await writeFile(cachePath, JSON.stringify({ checkedAt: "yesterday", latestVersion: 2, failedAt: null }));
       let fetches = 0;
-      await getUpdateNotice({
-        packageName: "serve-emu",
-        currentVersion: "1.0.0",
+      await notice({
         cachePath,
         now: () => 1_000,
         fetchLatest: async () => {

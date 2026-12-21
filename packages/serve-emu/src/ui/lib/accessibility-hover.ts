@@ -75,7 +75,6 @@ export type LatestAnimationFrameScheduler<T> = {
   schedule(value: T): void;
   flush(): void;
   cancel(): void;
-  hasPending(): boolean;
 };
 
 /**
@@ -117,9 +116,6 @@ export function createLatestAnimationFrameScheduler<T>(
       if (frameHandle !== null) cancelFrame(frameHandle);
       frameHandle = null;
       hasLatest = false;
-    },
-    hasPending() {
-      return hasLatest;
     },
   };
 }

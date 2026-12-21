@@ -93,7 +93,6 @@ describe("latest animation-frame scheduling", () => {
     expect(delivered).toEqual([]);
     callbacks.get(1)?.(16);
     expect(delivered).toEqual([9_999]);
-    expect(scheduler.hasPending()).toBe(false);
 
     scheduler.schedule(10_000);
     expect(requested).toBe(2);
@@ -162,6 +161,5 @@ describe("latest animation-frame scheduling", () => {
     scheduler.cancel();
     expect(delivered).toEqual(["move"]);
     expect(canceled).toEqual([1, 2]);
-    expect(scheduler.hasPending()).toBe(false);
   });
 });

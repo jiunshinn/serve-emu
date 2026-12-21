@@ -8,53 +8,17 @@ import {
   importMediaFile,
   installApk,
   launchApp,
+  openDeepLink,
   packageName,
   permissionName,
-  type LocalUploadFile,
 } from "../src/app-management.ts";
-import type { ExecOpts, ExecResult, execText } from "../src/exec.ts";
-
-type ExecCall = {
-  cmd: string;
-  args: string[];
-  opts: ExecOpts;
-};
-
-function result(
-  overrides: Partial<ExecResult<string>> = {},
-): ExecResult<string> {
-  return {
-    status: 0,
-    signal: null,
-    stdout: "",
-    stderr: "",
-    timedOut: false,
-    error: null,
-    ...overrides,
-  };
-}
-
-function upload(
-  overrides: Partial<LocalUploadFile> = {},
-): LocalUploadFile {
-  return {
-    path: "/private/tmp/serve-emu-upload/staged",
-    filename: "sample.apk",
-    mediaType: "application/octet-stream",
-    size: 128,
-    ...overrides,
-  };
-}
-
-function recordingExec(
-  calls: ExecCall[],
-  response: ExecResult<string> = result(),
-): typeof execText {
-  return async (cmd, args, opts = {}) => {
-    calls.push({ cmd, args, opts });
-    return response;
-  };
-}
+import type { execText } from "../src/exec.ts";
+import {
+  recordingExec,
+  result,
+  upload,
+  type ExecCall,
+} from "./helpers/app-management-fixtures.ts";
 
 describe("app management identifiers", () => {
   test("trims valid package, activity, and permission names", () => {
@@ -162,9 +126,9 @@ describe("app management actions", () => {
       ],
     ]);
     expect(calls.every((call) => call.cmd === "adb")).toBe(true);
-    expect(calls.every((call) => call.opts.timeout === 30_000)).toBe(true);
-    expect(calls.every((call) => call.opts.lane === "background")).toBe(true);
-    expect(calls.every((call) => call.opts.signal === undefined)).toBe(true);
+    expect(calls.every((call) => call.opts?.timeout === 30_000)).toBe(true);
+    expect(calls.every((call) => call.opts?.lane === "background")).toBe(true);
+    expect(calls.every((call) => call.opts?.signal === undefined)).toBe(true);
   });
 
   test("quotes nested-class activities so the device shell keeps the $ suffix", async () => {
@@ -293,6 +257,121 @@ describe("app management actions", () => {
         "adb shell pm grant 'com.example.app' 'android.permission.CAMERA' timed out",
       cause: timeoutError,
     });
+  });
+});
+
+describe("deep links", () => {
+  const VIEW = ["shell", "am", "start", "-W", "-a", "android.intent.action.VIEW", "-d"];
+
+  test("starts a VIEW intent for any scheme, optionally in one package", async () => {
+    const calls: ExecCall[] = [];
+    const run = recordingExec(
+      calls,
+      result({ stdout: "Starting: Intent { ... }\nStatus: ok\n" }),
+    );
+
+    expect(
+      await openDeepLink("device-a", " myapp://profile/42?tab=posts ", undefined, {
+        execText: run,
+      }),
+    ).toEqual({ ok: true, output: "Starting: Intent { ... }\nStatus: ok" });
+    await openDeepLink("device-a", "https://example.com/p/7", " com.example.app ", {
+      execText: run,
+    });
+    await openDeepLink("device-a", "tel:+15551234", undefined, { execText: run });
+    await openDeepLink("device-a", `x:${"a".repeat(4094)}`, undefined, {
+      execText: run,
+    });
+
+    expect(calls.slice(0, 3).map((call) => call.args)).toEqual([
+      ["-s", "device-a", ...VIEW, "'myapp://profile/42?tab=posts'"],
+      ["-s", "device-a", ...VIEW, "'https://example.com/p/7'", "'com.example.app'"],
+      ["-s", "device-a", ...VIEW, "'tel:+15551234'"],
+    ]);
+    expect(calls.every((call) => call.opts?.timeout === 30_000)).toBe(true);
+    expect(calls.every((call) => call.opts?.lane === "background")).toBe(true);
+  });
+
+  test("quotes the URL so the device shell passes it through unchanged", async () => {
+    const hostile = "myapp://x?a=1&b=2;reboot|id`id`$(id)$HOME'q\"z *";
+    const calls: ExecCall[] = [];
+    await openDeepLink("device-a", hostile, undefined, {
+      execText: recordingExec(calls),
+    });
+    const quoted = calls[0]!.args.at(-1)!;
+
+    // adb joins shell argv with spaces and runs the line through `sh -c`.
+    const echoed = Bun.spawnSync(["/bin/sh", "-c", `printf '%s' ${quoted}`]);
+    expect(echoed.stdout.toString()).toBe(hostile);
+  });
+
+  test("rejects non-URLs, control characters, and long links before adb runs", async () => {
+    const calls: ExecCall[] = [];
+    const dependencies = { execText: recordingExec(calls) };
+
+    for (const value of [
+      "",
+      "profile/42",
+      "myapp:",
+      "1app://x",
+      "-n://x",
+      "myapp://a\nreboot",
+      "myapp://a\u0000b",
+      "myapp://a\u007fb",
+    ]) {
+      await expect(
+        openDeepLink("device-a", value, undefined, dependencies),
+      ).rejects.toThrow("url is invalid");
+    }
+    await expect(
+      openDeepLink("device-a", `x:${"a".repeat(4095)}`, undefined, dependencies),
+    ).rejects.toThrow("url must be at most 4096 characters");
+    await expect(
+      openDeepLink("device-a", "myapp://x", "invalid", dependencies),
+    ).rejects.toThrow("packageName is invalid");
+    expect(calls).toEqual([]);
+  });
+
+  test("a link no app takes fails with its own message, even when adb exits 0", async () => {
+    const unresolved =
+      "Starting: Intent { act=android.intent.action.VIEW dat=nope://x/... }\n" +
+      "Error: Activity not started, unable to resolve Intent { ... }";
+
+    for (const exec of [
+      result({ stdout: unresolved }),
+      result({ status: 1, stdout: unresolved }),
+    ]) {
+      await expect(
+        openDeepLink("device-a", "nope://x", undefined, {
+          execText: async () => exec,
+        }),
+      ).rejects.toMatchObject({
+        name: "AppManagementError",
+        code: "adb-failed",
+        publicMessage: "no app on the device handles the link",
+        message: unresolved,
+      });
+    }
+
+    const otherError = "Error: Activity class {com.example/.Gone} does not exist.";
+    await expect(
+      openDeepLink("device-a", "myapp://x", undefined, {
+        execText: async () => result({ stdout: otherError }),
+      }),
+    ).rejects.toMatchObject({ code: "adb-failed", publicMessage: "adb shell am failed" });
+    await expect(
+      openDeepLink("device-a", "myapp://x", undefined, {
+        execText: async () => result({ status: null, timedOut: true }),
+      }),
+    ).rejects.toMatchObject({ code: "adb-timeout" });
+
+    const delivered =
+      "Warning: Activity not started, intent has been delivered to currently running top-most instance.";
+    expect(
+      await openDeepLink("device-a", "myapp://x", undefined, {
+        execText: async () => result({ stdout: delivered }),
+      }),
+    ).toEqual({ ok: true, output: delivered });
   });
 });
 
@@ -439,7 +518,7 @@ describe("app management install and import boundaries", () => {
       "-f",
       "'/sdcard/Movies/.serve-emu-cancelled-clip.mp4.part'",
     ]);
-    expect(calls.at(-1)?.opts.signal).toBeUndefined();
+    expect(calls.at(-1)?.opts?.signal).toBeUndefined();
   });
 
   test("exposes structured application errors with their original cause", () => {

@@ -1,3 +1,5 @@
+import { matchesSelector } from "./shared/accessibility-selector.ts";
+export { matchesSelector } from "./shared/accessibility-selector.ts";
 import { setTimeout as sleepFor } from "node:timers/promises";
 import {
   adbCommandFailure,
@@ -7,8 +9,6 @@ import {
   type AdbDeps,
 } from "./adb-command.ts";
 import { CommandFailureError } from "./command-failure.ts";
-import { matchesSelector } from "./shared/accessibility-selector.ts";
-import { isRecord } from "./shared/validation.ts";
 import type {
   AccessibilityNode,
   AccessibilitySelector,
@@ -34,6 +34,10 @@ const SELECTOR_STRING_FIELDS = [
 ] as const;
 const MAX_SELECTOR_TEXT_BYTES = 512;
 const DUMP_ATTEMPTS = 3;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 function selectorString(value: unknown, name: string): string | undefined {
   if (value === undefined) return undefined;
@@ -64,19 +68,19 @@ export function parseAccessibilitySelector(value: unknown): AccessibilitySelecto
   if (!isRecord(value)) throw new Error("selector must be an object");
   const selector: AccessibilitySelector = {};
   for (const field of SELECTOR_STRING_FIELDS) {
-    const text = selectorString(value[field], field);
-    if (text !== undefined) selector[field] = text;
+    const fieldValue = selectorString(value[field], field);
+    if (fieldValue !== undefined) selector[field] = fieldValue;
   }
-  const clickable = selectorBoolean(value.clickable, "clickable");
-  const enabled = selectorBoolean(value.enabled, "enabled");
+  const flags = ["clickable", "enabled", "checked", "focused", "selected"] as const;
+  for (const field of flags) {
+    const flag = selectorBoolean(value[field], field);
+    if (flag !== undefined) selector[field] = flag;
+  }
   const index = selectorIndex(value.index);
-  if (clickable !== undefined) selector.clickable = clickable;
-  if (enabled !== undefined) selector.enabled = enabled;
   if (index !== undefined) selector.index = index;
   const hasMatcher =
     SELECTOR_STRING_FIELDS.some((field) => selector[field] !== undefined) ||
-    selector.clickable !== undefined ||
-    selector.enabled !== undefined;
+    flags.some((field) => selector[field] !== undefined);
   if (!hasMatcher) throw new Error("selector must include at least one matcher");
   return selector;
 }
@@ -85,54 +89,37 @@ export function findAccessibilityNode(
   nodes: AccessibilityNode[],
   selector: AccessibilitySelector,
 ): AccessibilityNode {
+  const index = selector.index;
   let count = 0;
-  let first: AccessibilityNode | undefined;
+  let target: AccessibilityNode | undefined;
   for (let i = 0; i < nodes.length; i++) {
-    if (!(i in nodes)) continue;
-    const node = nodes[i]!;
-    if (!matchesSelector(node, selector)) continue;
-    if (count === selector.index) return node;
-    first ??= node;
+    const node = nodes[i];
+    if (!node || !matchesSelector(node, selector)) continue;
+    if (index !== undefined) {
+      if (count === index) return node;
+    } else if (count === 0) {
+      target = node;
+    }
     count++;
   }
-  if (!first) throw new Error("no accessibility node matched selector");
-  if (selector.index !== undefined) {
+  if (count === 0) throw new Error("no accessibility node matched selector");
+  if (index !== undefined) {
     throw new Error(`selector matched ${count} nodes, index is out of range`);
   }
-  if (count > 1) throw new Error(`selector matched ${count} nodes; provide index to disambiguate`);
-  return first;
+  if (count > 1) {
+    throw new Error(`selector matched ${count} nodes; provide index to disambiguate`);
+  }
+  return target!;
 }
 
 function decodeXml(value: string): string {
+  if (value.indexOf("&") === -1) return value;
   return value
     .replace(/&quot;/g, "\"")
     .replace(/&apos;/g, "'")
     .replace(/&lt;/g, "<")
     .replace(/&gt;/g, ">")
     .replace(/&amp;/g, "&");
-}
-
-function attrsFor(node: string): Record<string, string> {
-  const attrs: Record<string, string> = {};
-  for (const match of node.matchAll(/\s([a-zA-Z0-9_-]+)="([^"]*)"/g)) {
-    attrs[match[1]!] = decodeXml(match[2] ?? "");
-  }
-  return attrs;
-}
-
-function parseBounds(value: string | undefined) {
-  const match = value?.match(/\[(\d+),(\d+)\]\[(\d+),(\d+)\]/);
-  if (!match) return null;
-  return {
-    left: Number(match[1]),
-    top: Number(match[2]),
-    right: Number(match[3]),
-    bottom: Number(match[4]),
-  };
-}
-
-function boolAttr(value: string | undefined): boolean {
-  return value === "true";
 }
 
 export type AccessibilityDependencies = AdbDeps & {
@@ -155,7 +142,6 @@ async function dumpXml(
     throwIfAdbAborted(signal, "accessibility request aborted");
   throwIfAborted();
   const stamp = Date.now();
-  const options = { timeout: 8_000, signal, lane: "interactive", execText } as const;
   // uiautomator's output can carry device paths and stack traces: it stays in
   // the error's message for the server log, never in the public message.
   let lastError: CommandFailureError | undefined;
@@ -163,23 +149,33 @@ async function dumpXml(
     if (attempt > 1) {
       try {
         await sleep(150 * (attempt - 1), signal);
-      } finally {
+      } catch (error) {
         throwIfAborted();
+        throw error;
       }
+      throwIfAborted();
     }
     // One path per attempt, so this attempt's cleanup cannot race the next
     // attempt's dump.
     const path = `/sdcard/window-${stamp}-${attempt}.xml`;
     try {
-      const dump = await runAdb(serial, ["shell", "uiautomator", "dump", path], options);
+      const dump = await runAdb(serial, ["shell", "uiautomator", "dump", path], {
+        timeout: 8_000,
+        signal,
+        lane: "interactive",
+        execText,
+      });
       throwIfAborted();
       if (!adbSucceeded(dump)) {
         lastError = adbCommandFailure("uiautomator dump", dump);
         continue;
       }
       const result = await runAdb(serial, ["shell", "cat", path], {
-        ...options,
-        maxBuffer: 16 * 1024 * 1024,
+        maxBuffer: 64 * 1024 * 1024,
+        timeout: 8_000,
+        signal,
+        lane: "interactive",
+        execText,
       });
       throwIfAborted();
       if (adbSucceeded(result)) return result.stdout;
@@ -210,25 +206,112 @@ export async function getAccessibilitySnapshot(
   };
 }
 
-/** Parse a uiautomator XML dump without requiring a live Android device. */
+const NODE_TAG_RE = /<node\b[^>]*>/g;
+const NODE_ATTR_RE = /([^\s=]+)="([^"]*)"/g;
+const BOUNDS_RE = /\[(-?\d+),(-?\d+)\]\[(\d+),(\d+)\]/;
+
+function parseDigits(text: string): number {
+  let value = 0;
+  for (let i = 0; i < text.length; i++) value = value * 10 + (text.charCodeAt(i) - 48);
+  return value;
+}
+
+function isXmlWhitespace(code: number): boolean {
+  return code === 32 || (code >= 9 && code <= 13);
+}
+
 export function parseAccessibilityXml(xml: string): AccessibilityNode[] {
   const nodes: AccessibilityNode[] = [];
   let index = 0;
-  for (const match of xml.matchAll(/<node\b[^>]*>/g)) {
-    const attrs = attrsFor(match[0]);
-    const bounds = parseBounds(attrs.bounds);
-    if (!bounds || bounds.right <= bounds.left || bounds.bottom <= bounds.top) continue;
-    nodes.push({
-      id: `${index++}`,
-      text: attrs.text ?? "",
-      contentDescription: attrs["content-desc"] ?? "",
-      resourceId: attrs["resource-id"] ?? "",
-      className: attrs.class ?? "",
-      packageName: attrs.package ?? "",
-      clickable: boolAttr(attrs.clickable),
-      enabled: boolAttr(attrs.enabled),
-      bounds,
-    });
+  let tag: RegExpExecArray | null;
+  while ((tag = NODE_TAG_RE.exec(xml)) !== null) {
+    let text = "";
+    let contentDescription = "";
+    let resourceId = "";
+    let className = "";
+    let packageName = "";
+    let clickable = false;
+    let enabled = false;
+    let password = false;
+    let checkable = false;
+    let checked = false;
+    let selected = false;
+    let focused = false;
+    let boundsValue: string | undefined;
+    NODE_ATTR_RE.lastIndex = 0;
+    let attr: RegExpExecArray | null;
+    while ((attr = NODE_ATTR_RE.exec(tag[0])) !== null) {
+      // Attributes must follow whitespace; a value glued to the previous one
+      // (`text="a"text="b"`) is not a new attribute, so the first one wins.
+      if (!isXmlWhitespace(tag[0].charCodeAt(attr.index - 1))) continue;
+      const [, name, value] = attr;
+      switch (name) {
+        case "text":
+          text = decodeXml(value);
+          break;
+        case "bounds":
+          boundsValue = value;
+          break;
+        case "class":
+          className = decodeXml(value);
+          break;
+        case "package":
+          packageName = decodeXml(value);
+          break;
+        case "clickable":
+          clickable = value === "true";
+          break;
+        case "enabled":
+          enabled = value === "true";
+          break;
+        case "password":
+          password = value === "true";
+          break;
+        case "checkable":
+          checkable = value === "true";
+          break;
+        case "checked":
+          checked = value === "true";
+          break;
+        case "selected":
+          selected = value === "true";
+          break;
+        case "focused":
+          focused = value === "true";
+          break;
+        case "resource-id":
+          resourceId = decodeXml(value);
+          break;
+        case "content-desc":
+          contentDescription = decodeXml(value);
+          break;
+      }
+    }
+    if (boundsValue !== undefined) {
+      const bounds = boundsValue.match(BOUNDS_RE);
+      if (bounds) {
+        const left = Number(bounds[1]);
+        const top = Number(bounds[2]);
+        const right = parseDigits(bounds[3]!);
+        const bottom = parseDigits(bounds[4]!);
+        if (right > left && bottom > top) {
+          nodes.push({
+            id: `${index++}`,
+            text: password ? "" : text,
+            contentDescription: password ? "" : contentDescription,
+            resourceId,
+            className,
+            packageName,
+            clickable,
+            enabled,
+            ...(checkable && { checked }),
+            ...(selected && { selected }),
+            ...(focused && { focused }),
+            bounds: { left, top, right, bottom },
+          });
+        }
+      }
+    }
   }
   return nodes;
 }

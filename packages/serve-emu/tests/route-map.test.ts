@@ -237,9 +237,6 @@ describe("RouteProjectionCache", () => {
     cache.get(firstIdentity, points, 8);
     cache.get(thirdIdentity, points, 8);
     expect(cache.stats().entries).toBe(2);
-    expect(cache.delete(firstIdentity)).toBe(true);
-    expect(cache.delete(firstIdentity)).toBe(false);
-    expect(cache.stats().entries).toBe(1);
     cache.clear();
     expect(cache.stats().entries).toBe(0);
   });

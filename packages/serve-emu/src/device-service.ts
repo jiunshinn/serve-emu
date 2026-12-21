@@ -16,6 +16,7 @@ import {
   forceStopApp,
   grantPermission,
   launchApp,
+  openDeepLink,
 } from "./app-management.ts";
 import type { AdbDeps } from "./adb-command.ts";
 import { getFoldableState, setFoldPosture } from "./foldable.ts";
@@ -51,6 +52,9 @@ export function createDeviceService(runners: DeviceServiceRunners = {}) {
     setNetwork: write(setNetworkEnabled),
     launchApp(serial: string, packageName: string, activity: string | undefined, signal: AbortSignal) {
       return launchApp(serial, packageName, activity, deps(signal));
+    },
+    openDeepLink(serial: string, url: string, packageName: string | undefined, signal: AbortSignal) {
+      return openDeepLink(serial, url, packageName, deps(signal));
     },
     clearAppData: write(clearAppData),
     forceStopApp: write(forceStopApp),

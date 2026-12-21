@@ -53,3 +53,23 @@ test("a stream that throws undefined fails pending and future writes", async () 
   for (const result of results) expect(result).toEqual({ status: "rejected", reason: undefined });
   expect(getEventListeners(signal, "abort")).toHaveLength(0);
 });
+
+test("drain during write does not lose a synchronous callback", async () => {
+  const { stream, writer } = fixture((_, done) => {
+    stream.emit("drain");
+    done();
+    return false;
+  });
+  const { signal } = new AbortController();
+  await writer.write(chunk, signal);
+  expect(getEventListeners(signal, "abort")).toHaveLength(0);
+});
+
+test("the closing multipart boundary can finish a write without drain", async () => {
+  const { writer } = fixture(() => false);
+  const { signal } = new AbortController();
+  const pending = writer.write(chunk, signal);
+  writer.finish();
+  await pending;
+  expect(getEventListeners(signal, "abort")).toHaveLength(0);
+});

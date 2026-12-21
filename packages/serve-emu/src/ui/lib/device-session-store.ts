@@ -66,11 +66,7 @@ export function createDeviceSessionStore(): DeviceSessionStore {
       }
       const serial = typeof health.serial === "string" && health.serial ? health.serial : null;
       const sessionGeneration = normalizedGeneration(health.generation ?? health.sessionGeneration);
-      if (
-        !snapshot.transitioning &&
-        snapshot.serial === serial &&
-        snapshot.sessionGeneration === sessionGeneration
-      ) {
+      if (snapshot.serial === serial && snapshot.sessionGeneration === sessionGeneration) {
         return true;
       }
       publish({ serial, sessionGeneration, transitioning: false });

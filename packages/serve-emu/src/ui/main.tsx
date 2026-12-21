@@ -5,8 +5,4 @@ import "./styles.css";
 
 const root = document.getElementById("root");
 if (!root) throw new Error("missing #root");
-createRoot(root).render(
-  <ErrorBoundary label="serve-emu">
-    <App />
-  </ErrorBoundary>,
-);
+createRoot(root).render(<ErrorBoundary label="serve-emu"><App /></ErrorBoundary>);

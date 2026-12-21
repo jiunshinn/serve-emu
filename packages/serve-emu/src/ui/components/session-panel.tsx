@@ -6,7 +6,8 @@ import type {
 } from "../../shared/api-contracts";
 import { apiErrorMessage, apiRequest } from "../lib/api-client";
 import { useDevicePoll } from "../lib/use-poll";
-import { PanelHeading, TextField } from "./panel-fields";
+import { Field } from "./field";
+import { PanelHeading } from "./panel-heading";
 
 const RECENT_EVENT_LIMIT = 6;
 const POLL_INTERVAL_MS = 1_000;
@@ -19,10 +20,6 @@ function labelForEvent(event: SessionEvent): string {
   const lat = event.location.latitude.toFixed(5);
   const lng = event.location.longitude.toFixed(5);
   return `location ${lat}, ${lng}`;
-}
-
-function errorMessage(error: unknown, fallback: string): string {
-  return apiErrorMessage(error) || fallback;
 }
 
 export function SessionPanel() {
@@ -47,8 +44,27 @@ export function SessionPanel() {
         signal,
       }),
     onResult: (page) => {
-      setSession(page.session);
-      setEvents(page.events.slice(-RECENT_EVENT_LIMIT));
+      const nextEvents = page.events.slice(-RECENT_EVENT_LIMIT);
+      setSession((current) =>
+        current &&
+        current.recording === page.session.recording &&
+        current.replaying === page.session.replaying &&
+        current.eventCount === page.session.eventCount &&
+        current.retainedBytes === page.session.retainedBytes &&
+        current.droppedEvents === page.session.droppedEvents &&
+        current.newestEventId === page.session.newestEventId &&
+        current.replayStartedAt === page.session.replayStartedAt &&
+        current.replayCompletedAt === page.session.replayCompletedAt &&
+        current.lastError === page.session.lastError
+          ? current
+          : page.session,
+      );
+      setEvents((current) =>
+        current.length === nextEvents.length &&
+        current.every((item, index) => item.id === nextEvents[index]?.id)
+          ? current
+          : nextEvents,
+      );
       setStatus((current) => {
         if (current === "Session unavailable") return "Ready";
         if (current === "Replaying" && !page.session.replaying) {
@@ -104,7 +120,7 @@ export function SessionPanel() {
       setStatus(successStatus);
     } catch (error) {
       if (mountedRef.current && generation === actionGenerationRef.current) {
-        setStatus(errorMessage(error, failureStatus));
+        setStatus(apiErrorMessage(error) || failureStatus);
       }
     } finally {
       if (generation === actionGenerationRef.current) {
@@ -132,23 +148,6 @@ export function SessionPanel() {
     );
   };
 
-  const stopReplay = async () => {
-    await mutate(
-      () => apiRequest("/api/session/replay/stop", { method: "POST" }),
-      "Replay stopped",
-      "Stop failed",
-    );
-  };
-
-  const clear = async () => {
-    await mutate(
-      () => apiRequest("/api/session", { method: "DELETE" }),
-      "Cleared",
-      "Clear failed",
-      true,
-    );
-  };
-
   const copy = async () => {
     setStatus("Copying");
     try {
@@ -158,7 +157,7 @@ export function SessionPanel() {
       );
       if (mountedRef.current) setStatus("Copied");
     } catch (error) {
-      if (mountedRef.current) setStatus(errorMessage(error, "Copy failed"));
+      if (mountedRef.current) setStatus(apiErrorMessage(error) || "Copy failed");
     }
   };
 
@@ -166,11 +165,12 @@ export function SessionPanel() {
 
   return (
     <section ref={sectionRef} className="tool-panel session-panel">
-      <PanelHeading title="Session">
-        {session?.replaying ? "Replaying" : status} • {session?.eventCount ?? 0}
-      </PanelHeading>
+      <PanelHeading
+        title="Session"
+        status={`${session?.replaying ? "Replaying" : status} • ${session?.eventCount ?? 0}`}
+      />
       <div className="coordinate-grid">
-        <TextField label="Rate" inputMode="decimal" value={multiplier} onChange={setMultiplier} />
+        <Field inputMode="decimal" label="Rate" onChange={setMultiplier} value={multiplier} />
         <label>
           Mode
           <input readOnly value={session?.recording ? "Recording" : "Paused"} />
@@ -185,11 +185,20 @@ export function SessionPanel() {
         </button>
         <button
           disabled={!session?.replaying}
-          onClick={() => void stopReplay()}
+          onClick={() => void mutate(
+            () => apiRequest("/api/session/replay/stop", { method: "POST" }),
+            "Replay stopped",
+            "Stop failed",
+          )}
         >
           Stop
         </button>
-        <button onClick={() => void clear()}>Clear</button>
+        <button onClick={() => void mutate(
+          () => apiRequest("/api/session", { method: "DELETE" }),
+          "Cleared",
+          "Clear failed",
+          true,
+        )}>Clear</button>
         <button onClick={() => void copy()}>Copy</button>
       </div>
       <div className="session-list">

@@ -44,12 +44,12 @@ const NAV_KEYCODES: Record<string, number> = {
 // Keyed by e.code (physical key) rather than e.key so Ctrl/Cmd shortcuts
 // keep working on non-QWERTY layouts.
 const SHORTCUT_KEYCODES: Record<string, number> = {
-  KeyA: 29, // select all
-  KeyC: 31, // copy
-  KeyV: 50, // paste
-  KeyX: 52, // cut
-  KeyZ: 54, // undo
-  KeyY: 53, // redo
+  KeyA: 29,
+  KeyC: 31,
+  KeyV: 50,
+  KeyX: 52,
+  KeyZ: 54,
+  KeyY: 53,
 };
 
 type StreamControls = {

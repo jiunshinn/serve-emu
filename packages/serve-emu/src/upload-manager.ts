@@ -1,4 +1,4 @@
-import { positiveInteger } from "./shared/validation.ts";
+import { positiveInteger } from "./shared/validate.ts";
 import { SYSTEM_CLOCK, type TimeoutClock } from "./clock.ts";
 
 export type UploadContext = {
@@ -85,21 +85,22 @@ function nonNegativeInteger(value: number, name: string): number {
   return value;
 }
 
+const CONTEXT_MESSAGES = {
+  "queue-full": "upload queue is full",
+  "queue-timeout": "upload queue deadline exceeded",
+  "upload-cancelled": "upload request was cancelled",
+  closed: "upload manager is closed",
+} as const;
+
 function contextError(
   code: UploadManagerErrorCode,
   context: UploadContext,
   cause?: unknown,
 ): UploadManagerError {
   const message =
-    code === "queue-full"
-      ? "upload queue is full"
-      : code === "queue-timeout"
-        ? "upload queue deadline exceeded"
-        : code === "upload-cancelled"
-          ? "upload request was cancelled"
-          : code === "device-session-changed"
-            ? `device session ${context.generation} is no longer active`
-            : "upload manager is closed";
+    code === "device-session-changed"
+      ? `device session ${context.generation} is no longer active`
+      : CONTEXT_MESSAGES[code];
   return new UploadManagerError(code, message, context, { cause });
 }
 

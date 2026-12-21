@@ -12,22 +12,21 @@ import {
   stopSessionReplayResponse,
 } from "../../session-replay-api.ts";
 import { createSessionReplayHandlers } from "../../session-replay-session.ts";
-import { deleteCurrent, type Route } from "./helpers.ts";
+import { type Route, deleteCurrent, jsonHandler } from "./helpers.ts";
 
 export function sessionRoutes(): Route[] {
   return [
     {
       method: "GET",
       path: "/api/session",
-      handler: async ({ url, deps }) => {
-        const { responseMetrics, requestContext, errorResponse } = deps;
-        try {
-          const query = parseSessionPageQuery(url.searchParams);
-          return responseMetrics.response("sessionPage", requestContext.recorder.page(query));
-        } catch (err) {
-          return errorResponse(err);
-        }
-      },
+      handler: jsonHandler(async (req, deps) =>
+        deps.responseMetrics.response(
+          "sessionPage",
+          deps.requestContext.recorder.page(
+            parseSessionPageQuery(new URL(req.url).searchParams),
+          ),
+        ),
+      ),
     },
     deleteCurrent("/api/session", ({ recorder }) => clearSessionReplayResponse(recorder)),
     {
@@ -119,7 +118,9 @@ export function sessionRoutes(): Route[] {
       path: "/api/session/replay/stop",
       handler: async ({ deps }) => {
         const { requestContext, sessions } = deps;
-        const response = await stopSessionReplayResponse(requestContext.recorder);
+        const response = await stopSessionReplayResponse(
+          requestContext.recorder,
+        );
         if (!sessions.isCurrent(requestContext)) {
           return sessionReplayErrorResponse(
             new SessionReplayConflictError(

@@ -8,6 +8,7 @@ import {
 import type { MutableRefObject, PointerEvent } from "react";
 import {
   MAP_TILE_SIZE,
+  clamp,
   nearestWrappedWorldX,
   projectLocation,
   routeViewportTransform,
@@ -15,14 +16,14 @@ import {
   worldSizeAtZoom,
   type LocationPoint,
   type ProjectedDisplayRoute,
+  type WorldPoint,
 } from "../lib/route-map";
 
-type Point = { x: number; y: number };
 type Tile = { key: string; x: number; y: number; left: number; top: number; wrappedX: number };
 type MapDrag = {
   pointerId: number;
-  start: Point;
-  center: Point;
+  start: WorldPoint;
+  center: WorldPoint;
   zoom: number;
   dx: number;
   dy: number;
@@ -32,10 +33,6 @@ type MapDrag = {
 const TILE_SIZE = MAP_TILE_SIZE;
 const TILE_OVERSCAN = 1;
 const DEFAULT_SIZE = { width: 320, height: 220 };
-
-function clamp(n: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, n));
-}
 
 function normalizedTileX(x: number, zoom: number): number {
   const count = 2 ** zoom;

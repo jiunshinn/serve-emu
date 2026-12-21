@@ -1,3 +1,4 @@
+import { MAX_CAMERA_IMAGE_BYTES } from "../camera-images.ts";
 import { numericOptions } from "../numeric-options.ts";
 import type { importMediaFile, installApk } from "../app-management.ts";
 import type { DeviceSessionManager } from "../device-session-context.ts";
@@ -52,6 +53,7 @@ export function resolveUploadLimits(opts: Partial<typeof UPLOAD_DEFAULTS>) {
   const maxRequestBodySize = Math.max(
     maxUploadFileBytes + MULTIPART_BODY_OVERHEAD_BYTES * 2,
     MAX_ROUTE_BODY_BYTES,
+    MAX_CAMERA_IMAGE_BYTES,
   );
   return { ...limits, maxRequestBodySize };
 }

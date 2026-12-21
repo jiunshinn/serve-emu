@@ -1,3 +1,4 @@
+import { memo } from "react";
 import type { DeviceSize, StreamStats } from "../lib/use-stream";
 
 type Props = {
@@ -10,7 +11,7 @@ type Props = {
   otherScrcpySessions?: number;
 };
 
-export function StatusBar({
+export const StatusBar = memo(function StatusBar({
   status,
   deviceSize,
   fps,
@@ -72,4 +73,4 @@ export function StatusBar({
       </div>
     </header>
   );
-}
+});

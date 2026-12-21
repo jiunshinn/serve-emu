@@ -5,21 +5,7 @@ import {
   resolveRunningAvds,
 } from "../src/emulator.ts";
 import type { execText } from "../src/exec.ts";
-
-function result(
-  status: number | null,
-  stdout = "",
-  error: Error | null = null,
-) {
-  return {
-    status,
-    signal: null,
-    stdout,
-    stderr: "",
-    timedOut: false,
-    error,
-  };
-}
+import { execResult as result } from "./helpers/exec-fake.ts";
 
 afterEach(() => clearEmulatorResolutionCache());
 
@@ -29,7 +15,7 @@ describe("emulator discovery", () => {
     const runExec = (async () => {
       probes++;
       await Promise.resolve();
-      return result(0, "Android emulator version\n");
+      return result("Android emulator version\n");
     }) as typeof execText;
     const firstEnvironment = {
       PATH: "/tools/one",
@@ -76,7 +62,7 @@ describe("emulator discovery", () => {
     let probes = 0;
     const runExec = (async () => {
       probes++;
-      return result(null, "", new Error("spawn ENOENT"));
+      return result("", { status: null, error: new Error("spawn ENOENT") });
     }) as typeof execText;
     const dependencies = {
       execText: runExec,
@@ -100,10 +86,10 @@ describe("emulator discovery", () => {
       const serial = args[1];
       const consoleProbe = args.includes("emu");
       if (serial === "emulator-5554") {
-        return result(0, "Pixel_A\nOK\n");
+        return result("Pixel_A\nOK\n");
       }
-      if (consoleProbe) return result(1, "KO: unavailable\n");
-      return result(0, "Pixel_B\n");
+      if (consoleProbe) return result("KO: unavailable\n", { status: 1 });
+      return result("Pixel_B\n");
     }) as typeof execText;
 
     const running = await resolveRunningAvds(

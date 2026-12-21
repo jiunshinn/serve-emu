@@ -1,13 +1,43 @@
+import type { ApiErrorFallback } from "../error-mapping.ts";
 import type { ApiContractMap, ApiPath } from "../../shared/api-contracts.ts";
-import { isRecord } from "../../shared/validation.ts";
+import { isRecord } from "../../shared/validate.ts";
 import type { ApiDependencies } from "../dependencies.ts";
-import type { ApiRoute } from "../router.ts";
+import type { ApiRoute, ApiRouteHandler } from "../router.ts";
 
 /** Use the shared contract to check production paths. The router also supports custom routes. */
 export type Route = ApiRoute<ApiDependencies> & { readonly path: ApiPath };
 export type RoutePath<Method extends Route["method"]> = {
   [Path in ApiPath]: [Method] extends [keyof ApiContractMap[Path]] ? Path : never;
 }[ApiPath];
+
+/** Runs a request handler and maps any thrown error through `errorResponse`. */
+export function jsonHandler(
+  run: (req: Request, deps: ApiDependencies) => Response | Promise<Response>,
+  fallback?: ApiErrorFallback,
+): ApiRouteHandler<ApiDependencies> {
+  return async ({ request, deps }) => {
+    try {
+      return await run(request, deps);
+    } catch (err) {
+      return deps.errorResponse(err, fallback);
+    }
+  };
+}
+
+/** Reads a JSON body and requires it to be an object, else throws `message`. */
+export async function readObject(
+  req: Request,
+  deps: ApiDependencies,
+  message: string,
+): Promise<Record<string, unknown>> {
+  const payload = await deps.readJsonBody(
+    req,
+    deps.MAX_JSON_BODY_BYTES,
+    deps.requestContext,
+  );
+  if (!isRecord(payload)) throw new Error(message);
+  return payload;
+}
 
 type Payload = Record<string, unknown>;
 type Operation = Parameters<ApiDependencies["runForContext"]>[1];
@@ -29,22 +59,14 @@ export function settingRoutes(
   return (["GET", "POST"] as const).map((method) => ({
     method,
     path,
-    handler: async ({ request, deps }) => {
+    handler: jsonHandler(async (request, deps) => {
       const { requestContext, runForContext, device } = deps;
-      try {
-        let operation: Operation;
-        if (method === "POST") {
-          const body = await deps.readJsonBody(request, deps.MAX_JSON_BODY_BYTES, requestContext);
-          operation = update(objectPayload(body, name), deps);
-        } else {
-          operation = (context, signal) => device[field](context.serial, signal);
-        }
-        const status = await runForContext(requestContext, operation, request.signal);
-        return Response.json({ ok: true, [field]: status });
-      } catch (err) {
-        return deps.errorResponse(err);
-      }
-    },
+      const operation: Operation = method === "POST"
+        ? update(await readObject(request, deps, `${name} payload must be an object`), deps)
+        : (context, signal) => device[field](context.serial, signal);
+      const status = await runForContext(requestContext, operation, request.signal);
+      return Response.json({ ok: true, [field]: status });
+    }),
   }));
 }
 
@@ -60,17 +82,12 @@ export function postJson(
   return {
     method: "POST",
     path,
-    handler: async ({ request, deps }) => {
-      const { readJsonBody, requestContext } = deps;
-      try {
-        const payload = session === "host"
-          ? await deps.readJsonBody(request, deps[limit])
-          : await readJsonBody(request, deps[limit], requestContext, session === "usable");
-        return await action(payload, deps, request);
-      } catch (err) {
-        return deps.errorResponse(err);
-      }
-    },
+    handler: jsonHandler(async (request, deps) => {
+      const payload = session === "host"
+        ? await deps.readJsonBody(request, deps[limit])
+        : await deps.readJsonBody(request, deps[limit], deps.requestContext, session === "usable");
+      return action(payload, deps, request);
+    }),
   };
 }
 
@@ -81,13 +98,7 @@ export function getJson(
   return {
     method: "GET",
     path,
-    handler: async ({ request, deps }) => {
-      try {
-        return Response.json(await load(deps, request));
-      } catch (err) {
-        return deps.errorResponse(err);
-      }
-    },
+    handler: jsonHandler(async (request, deps) => Response.json(await load(deps, request))),
   };
 }
 
@@ -98,14 +109,10 @@ export function deleteCurrent(
   return {
     method: "DELETE",
     path,
-    handler: async ({ deps: { sessions, requestContext, errorResponse } }) => {
-      try {
-        sessions.assertCurrent(requestContext);
-        return clear(requestContext);
-      } catch (err) {
-        return errorResponse(err);
-      }
-    },
+    handler: jsonHandler((_request, { sessions, requestContext }) => {
+      sessions.assertCurrent(requestContext);
+      return clear(requestContext);
+    }),
   };
 }
 

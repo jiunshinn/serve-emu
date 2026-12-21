@@ -15,6 +15,27 @@ function packetHex(gesture: Gesture): string[] {
   return compiled.steps.map((step) => step.packet.toString("hex"));
 }
 
+describe("touch coordinates", () => {
+  test.each([
+    { screen: SCREEN, x: 1, y: 1, expected: [1079, 1919] },
+    { screen: SCREEN, x: 0.9999, y: 0.9999, expected: [1079, 1919] },
+    { screen: { width: 1, height: 1 }, x: 0.5, y: 0.5, expected: [0, 0] },
+  ])("keeps both tap packets inside the display for %p", ({ screen, x, y, expected }) => {
+    const { steps } = compileGesture({ type: "tap", x, y }, screen);
+    expect(steps).toHaveLength(2);
+    for (const { packet } of steps) {
+      expect(packet.readInt32BE(10)).toBe(expected[0]);
+      expect(packet.readInt32BE(14)).toBe(expected[1]);
+    }
+  });
+
+  test("keeps a touch on the right edge at its original height", () => {
+    const { steps } = compileGesture({ type: "touch", action: "move", x: 1, y: 0.75 }, SCREEN);
+    const packet = steps[0]!.packet;
+    expect([packet.readInt32BE(10), packet.readInt32BE(14)]).toEqual([1079, 1440]);
+  });
+});
+
 describe("scrcpy control packet golden bytes", () => {
   test("tap encodes an atomic down/up sequence", () => {
     const gesture: Gesture = { type: "tap", x: 0.25, y: 0.5 };
@@ -61,7 +82,7 @@ describe("scrcpy control packet golden bytes", () => {
       "02020000000000000000000002a3000004b004380780ffff0000000100000001",
       "020200000000000000000000032a000005a004380780ffff0000000100000001",
       "02020000000000000000000003b10000069004380780ffff0000000100000001",
-      "0201000000000000000000000438000007800438078000000000000100000000",
+      "02010000000000000000000004370000077f0438078000000000000100000000",
     ]);
     expect(compiled.bytes).toBe(9 * 32);
   });
@@ -142,44 +163,18 @@ describe("scrcpy control packet golden bytes", () => {
 });
 
 describe("text normalization", () => {
-  test("preserves an exact 300-byte UTF-8 prefix", () => {
-    const text = `${"a".repeat(298)}é`;
+  test.each([
+    [`${"a".repeat(298)}é`, `${"a".repeat(298)}é`],
+    [`${"a".repeat(299)}étrailing`, "a".repeat(299)],
+    [`${"😀".repeat(76)}`, "😀".repeat(75)],
+  ])("keeps the longest complete code-point prefix of %p", (text, expected) => {
     const compiled = compileGesture({ type: "text", text }, SCREEN);
-
-    expect(Buffer.byteLength(text, "utf8")).toBe(300);
-    expect(compiled.gesture).toEqual({ type: "text", text });
-    expect(compiled.steps).toHaveLength(1);
-    expect(compiled.steps[0]!.packet.readUInt32BE(1)).toBe(300);
-    expect(compiled.steps[0]!.packet.subarray(5).toString("utf8")).toBe(text);
-    expect(compiled.bytes).toBe(305);
-  });
-
-  test("truncates only at a complete code-point boundary", () => {
-    const text = `${"a".repeat(299)}étrailing`;
-    const expected = "a".repeat(299);
-    const compiled = compileGesture({ type: "text", text }, SCREEN);
+    const bytes = Buffer.byteLength(expected, "utf8");
 
     expect(compiled.gesture).toEqual({ type: "text", text: expected });
     expect(compiled.steps).toHaveLength(1);
-    expect(compiled.steps[0]!.packet.readUInt32BE(1)).toBe(299);
-    expect(compiled.steps[0]!.packet.subarray(5).toString("utf8")).toBe(
-      expected,
-    );
-    expect(compiled.bytes).toBe(304);
-  });
-
-  test("keeps exactly 75 four-byte characters", () => {
-    const expected = "😀".repeat(75);
-    const compiled = compileGesture(
-      { type: "text", text: `${expected}😀` },
-      SCREEN,
-    );
-
-    expect(Buffer.byteLength(expected, "utf8")).toBe(300);
-    expect(compiled.gesture).toEqual({ type: "text", text: expected });
-    expect(compiled.steps[0]!.packet.readUInt32BE(1)).toBe(300);
-    expect(compiled.steps[0]!.packet.subarray(5).toString("utf8")).toBe(
-      expected,
-    );
+    expect(compiled.steps[0]!.packet.readUInt32BE(1)).toBe(bytes);
+    expect(compiled.steps[0]!.packet.subarray(5).toString("utf8")).toBe(expected);
+    expect(compiled.bytes).toBe(5 + bytes);
   });
 });

@@ -1,3 +1,4 @@
+import { PAGE_BASE } from "./base-path";
 import { deviceSessionStore, type DeviceSessionHealthRequest } from "./device-session-store";
 import { bindPollVisibility, createPollController } from "./polling";
 import { parseStreamHealth, type StreamHealth } from "./stream-state";
@@ -21,7 +22,6 @@ import type { WsMessageOptions } from "../../shared/websocket-contracts";
 import type {
   StreamStats,
   StreamWorkerEvent,
-  WorkerCommand,
 } from "../../shared/worker-contracts";
 
 export type { DeviceSize, StreamStats };
@@ -29,8 +29,6 @@ export type { DeviceSize, StreamStats };
 export type StreamState = {
   controlError: string | null;
   status: string;
-  generation: number;
-  lastRenderedAt: number | null;
   fps: number;
   deviceSize: DeviceSize | null;
   stats: StreamStats | null;
@@ -44,19 +42,11 @@ export type Sender = (
   ack?: boolean,
 ) => void;
 
-/** postMessage, checked against the worker's command contract. */
-function postCommand(
-  worker: Worker,
-  command: WorkerCommand<OffscreenCanvas>,
-  transfer: Transferable[] = [],
-): void {
-  worker.postMessage(command, transfer);
-}
-
 // A canvas can transfer control to an OffscreenCanvas only once, so the worker
 // that received it must be reused if the effect re-runs for the same element.
-type CanvasSession = { worker: Worker; generation: number; clientEpoch: number };
-const sessions = new WeakMap<HTMLCanvasElement, CanvasSession>();
+const workerByCanvas = new WeakMap<HTMLCanvasElement, Worker>();
+const workerGenerationByCanvas = new WeakMap<HTMLCanvasElement, number>();
+const clientEpochByCanvas = new WeakMap<HTMLCanvasElement, number>();
 
 const HEALTH_POLL_INTERVAL_MS = 1_500;
 const HEALTH_REQUEST_TIMEOUT_MS = 5_000;
@@ -65,21 +55,25 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
   const [state, setState] = useState<StreamState>({
     status: "connecting…",
     controlError: null,
-    generation: 0,
-    lastRenderedAt: null,
     fps: 0,
     deviceSize: null,
     stats: null,
     otherScrcpySessions: 0,
   });
-  const sessionRef = useRef<CanvasSession | null>(null);
+  const workerRef = useRef<Worker | null>(null);
+  const clientEpochRef = useRef(0);
   const requestSequenceRef = useRef(0);
-  const clearControlError = useCallback(() => setState((s) => ({ ...s, controlError: null })), []);
+  const clearControlError = useCallback(
+    () => setState((s) => (s.controlError === null ? s : { ...s, controlError: null })),
+    [],
+  );
 
   const send = useCallback<Sender>((msg, ack = true) => {
-    if (!sessionRef.current) return;
-    const { clientEpoch, worker } = sessionRef.current;
-    postCommand(worker, {
+    const clientEpoch = clientEpochRef.current;
+    if (clientEpoch < 1) return;
+    const worker = workerRef.current;
+    if (!worker) return;
+    worker.postMessage({
       type: "send",
       clientEpoch,
       text: JSON.stringify({ ...msg, requestId: `${clientEpoch}:${++requestSequenceRef.current}`, ...(!ack ? { ack: false } : {}) }),
@@ -95,32 +89,44 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
     }
 
     let cancelled = false;
+    let currentGeneration = 0;
     let currentLifecycle: StreamLifecycleState | null = null;
     let lastRenderedAt: number | null = null;
     let serverTerminalStatus: string | null = null;
     let workerFatalStatus: StreamFatalStatus | null = null;
-    const displayStatus = () => serverTerminalStatus ?? workerFatalStatus ??
-      (currentLifecycle ? deriveStreamDisplayStatus(currentLifecycle, Date.now()) : "connecting");
+    let lifecycleTimer: ReturnType<typeof setInterval> | null = null;
 
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
-    const url = `${proto}//${location.host}/ws?frame-meta=1`;
+    const url = `${proto}//${location.host}${PAGE_BASE}/ws?frame-meta=1`;
 
-    const previous = sessions.get(canvas);
-    const session = {
-      worker: previous?.worker ?? new Worker(new URL("./stream-worker.ts", import.meta.url), {
+    let worker = workerByCanvas.get(canvas);
+    const isNewWorker = !worker;
+    if (!worker) {
+      worker = new Worker(new URL("./stream-worker.ts", import.meta.url), {
         type: "module",
+        // A stable identity for DevTools and the browser tests, whatever
+        // the bundler names the chunk.
         name: "stream-worker",
-      }),
-      generation: previous?.generation ?? 0,
-      clientEpoch: (previous?.clientEpoch ?? 0) + 1,
-    };
-    sessions.set(canvas, session);
-    const { worker, clientEpoch } = session;
+      });
+      workerByCanvas.set(canvas, worker);
+    }
+    currentGeneration = workerGenerationByCanvas.get(canvas) ?? 0;
     let generationGate: StreamEventGenerationGate = {
-      currentGeneration: session.generation,
-      awaitingConnectBoundary: !!previous,
+      currentGeneration,
+      awaitingConnectBoundary: !isNewWorker,
     };
-    sessionRef.current = session;
+    const previousClientEpoch = clientEpochByCanvas.get(canvas) ?? 0;
+    const clientEpoch = previousClientEpoch + 1;
+    clientEpochByCanvas.set(canvas, clientEpoch);
+    clientEpochRef.current = clientEpoch;
+    workerRef.current = worker;
+
+    const displayStatus = () =>
+      serverTerminalStatus ??
+      workerFatalStatus ??
+      (currentLifecycle
+        ? deriveStreamDisplayStatus(currentLifecycle, Date.now())
+        : "connecting");
 
     const onMessage = (e: MessageEvent) => {
       if (cancelled) return;
@@ -130,23 +136,32 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
       // cannot satisfy this setup's generation boundary.
       if (!isCurrentStreamClientEpoch(clientEpoch, msg.clientEpoch)) return;
       if (msg.type === "lifecycle" && msg.state.generation !== msg.generation) return;
-      const { gate, disposition } = gateStreamEventGeneration(
+      const gatedGeneration = gateStreamEventGeneration(
         generationGate,
         msg.generation,
         msg.type === "lifecycle" ? msg.state.reason : null,
       );
-      if (disposition !== "current" && disposition !== "new-generation") return;
-      generationGate = gate;
-      const isNewGeneration = disposition === "new-generation";
+      generationGate = gatedGeneration.gate;
+      const generationDisposition = gatedGeneration.disposition;
+      if (
+        generationDisposition === "invalid" ||
+        generationDisposition === "stale" ||
+        generationDisposition === "awaiting-boundary"
+      ) {
+        return;
+      }
+
+      const isNewGeneration = generationDisposition === "new-generation";
       if (isNewGeneration) {
-        session.generation = gate.currentGeneration;
+        currentGeneration = generationGate.currentGeneration;
+        workerGenerationByCanvas.set(canvas, currentGeneration);
         currentLifecycle = null;
         lastRenderedAt = null;
         // Terminal health belongs to the previous worker generation. A fresh
         // health response can re-assert it if the server is still terminal.
         serverTerminalStatus = null;
         workerFatalStatus = null;
-        healthPoll.restart(gate.currentGeneration);
+        refreshHealthForGeneration();
       }
 
       if (msg.type === "lifecycle") {
@@ -172,30 +187,33 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
       }
 
       setState((prev) => {
-        const generation = generationGate.currentGeneration;
-        let next = prev;
-        // Only a lifecycle snapshot can advance the generation.
-        if (isNewGeneration) {
-          return { ...prev, generation, lastRenderedAt, status: displayStatus(), fps: 0, stats: null };
-        }
-        if (prev.generation !== generation || prev.lastRenderedAt !== lastRenderedAt) {
-          next = { ...prev, generation, lastRenderedAt };
-        }
+        let next: StreamState = isNewGeneration
+          ? { ...prev, status: displayStatus(), fps: 0, stats: null }
+          : prev;
 
         if (msg.type === "control-error") {
           next = { ...next, controlError: msg.error };
         } else if (msg.type === "control-dropped") {
           next = { ...next, controlError: "Connection unavailable. Input was not sent." };
         } else if (msg.type === "lifecycle" || msg.type === "rendered") {
-          const status = displayStatus();
-          if (next.status !== status) next = { ...next, status };
+          if (currentLifecycle) {
+            const status = displayStatus();
+            if (next.status !== status) next = { ...next, status };
+          }
         } else if (msg.type === "status") {
-          const status = msg.status === "streaming" && lastRenderedAt === null
-            ? displayStatus()
-            : serverTerminalStatus ?? workerFatalStatus ?? msg.status;
+          const workerStatus =
+            msg.status === "streaming" && lastRenderedAt === null
+              ? displayStatus()
+              : msg.status;
+          const status = serverTerminalStatus ?? workerFatalStatus ?? workerStatus;
           if (next.status !== status) next = { ...next, status };
         } else if (msg.type === "session") {
-          next = { ...next, deviceSize: msg.size };
+          if (
+            next.deviceSize?.width !== msg.size.width ||
+            next.deviceSize?.height !== msg.size.height
+          ) {
+            next = { ...next, deviceSize: msg.size };
+          }
         } else if (msg.type === "stats") {
           next = { ...next, fps: msg.stats.fps, stats: msg.stats };
         }
@@ -207,10 +225,9 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
 
     // Listen before init/connect: a reused worker can publish its clean
     // generation boundary synchronously with the command.
-    if (!previous) {
+    if (isNewWorker) {
       const offscreen = canvas.transferControlToOffscreen();
-      postCommand(
-        worker,
+      worker.postMessage(
         { type: "init", clientEpoch, canvas: offscreen, url },
         [offscreen],
       );
@@ -218,28 +235,47 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
       setState((prev) => ({
         ...prev,
         status: "connecting",
-        lastRenderedAt: null,
         fps: 0,
         stats: null,
       }));
-      postCommand(worker, { type: "connect", clientEpoch });
+      worker.postMessage({ type: "connect", clientEpoch });
     }
 
-    const lifecycleTimer = setInterval(() => {
-      if (cancelled || !currentLifecycle) return;
+    lifecycleTimer = setInterval(() => {
+      if (cancelled || !currentLifecycle || (typeof document !== "undefined" && document.hidden)) return;
       const status = displayStatus();
       setState((prev) => (prev.status === status ? prev : { ...prev, status }));
     }, 1_000);
 
     const applyServerStatus = (d: StreamHealth) => {
-      serverTerminalStatus =
-        d.status && d.status !== "streaming" ? d.lastError || d.status : null;
-      setState((prev) => ({
-        ...prev,
-        deviceSize: d.size,
-        otherScrcpySessions: d.otherScrcpySessions ?? 0,
-        ...(serverTerminalStatus ? { status: serverTerminalStatus } : {}),
-      }));
+      const nextTerminalStatus =
+        d.recovering
+          ? "Reconnecting to device…"
+          : d.status && d.status !== "streaming"
+            ? d.lastError || d.status
+            : null;
+      serverTerminalStatus = nextTerminalStatus;
+      const nextOther = d.otherScrcpySessions ?? 0;
+      setState((prev) => {
+        const sizeChanged =
+          prev.deviceSize?.width !== d.size.width ||
+          prev.deviceSize?.height !== d.size.height;
+        const statusChanged =
+          nextTerminalStatus !== null && prev.status !== nextTerminalStatus;
+        if (
+          !sizeChanged &&
+          !statusChanged &&
+          prev.otherScrcpySessions === nextOther
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          deviceSize: sizeChanged ? d.size : prev.deviceSize,
+          otherScrcpySessions: nextOther,
+          ...(statusChanged ? { status: nextTerminalStatus } : {}),
+        };
+      });
     };
 
     type HealthPollResult = {
@@ -258,7 +294,7 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
         signal.addEventListener("abort", abort, { once: true });
         const requestTimeout = setTimeout(abort, HEALTH_REQUEST_TIMEOUT_MS);
         try {
-          const response = await fetch("/health", { signal: controller.signal });
+          const response = await fetch(`${PAGE_BASE}/health`, { signal: controller.signal });
           return { data: parseStreamHealth(await response.json()), sessionRequest };
         } finally {
           clearTimeout(requestTimeout);
@@ -266,7 +302,7 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
         }
       },
       onResult: ({ data, sessionRequest }, { key: requestGeneration }) => {
-        if (cancelled || requestGeneration !== generationGate.currentGeneration) return;
+        if (cancelled || requestGeneration !== currentGeneration) return;
         if (!deviceSessionStore.applyHealth(data, sessionRequest)) return;
         applyServerStatus(data);
       },
@@ -276,16 +312,21 @@ export function useStream(canvasRef: RefObject<HTMLCanvasElement>) {
     });
     const unbindHealthVisibility = bindPollVisibility(healthPoll, document);
 
-    healthPoll.start(generationGate.currentGeneration);
+    function refreshHealthForGeneration() {
+      if (cancelled) return;
+      healthPoll.restart(currentGeneration);
+    }
+    healthPoll.start(currentGeneration);
 
     return () => {
       cancelled = true;
       unbindHealthVisibility();
       healthPoll.stop();
-      clearInterval(lifecycleTimer);
+      if (lifecycleTimer !== null) clearInterval(lifecycleTimer);
       worker.removeEventListener("message", onMessage);
-      postCommand(worker, { type: "stop", clientEpoch });
-      sessionRef.current = null;
+      worker.postMessage({ type: "stop", clientEpoch });
+      if (clientEpochRef.current === clientEpoch) clientEpochRef.current = 0;
+      workerRef.current = null;
     };
   }, [canvasRef]);
 

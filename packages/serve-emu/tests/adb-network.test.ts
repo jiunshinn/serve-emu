@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { getNetworkStatus } from "../src/adb.ts";
 import type { execText } from "../src/exec.ts";
 import { deferred } from "./helpers/deferred.ts";
+import { execResult } from "./helpers/exec-fake.ts";
 
 test("getNetworkStatus reads Wi-Fi and mobile settings concurrently", async () => {
   const wifi = deferred<string>();
@@ -13,14 +14,7 @@ test("getNetworkStatus reads Wi-Fi and mobile settings concurrently", async () =
     const stdout = await (setting === "wifi_on"
       ? wifi.promise
       : mobile.promise);
-    return {
-      status: 0,
-      signal: null,
-      stdout,
-      stderr: "",
-      timedOut: false,
-      error: null,
-    };
+    return execResult(stdout);
   }) as typeof execText;
 
   const status = getNetworkStatus("emulator-5554", { execText: runExec });

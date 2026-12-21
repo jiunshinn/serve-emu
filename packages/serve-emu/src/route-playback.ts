@@ -1,8 +1,8 @@
-import { isRecord, finiteNumber, optionalNumber } from "./shared/validation.ts";
 import { SYSTEM_CLOCK, type IntervalClock } from "./clock.ts";
 import { publicErrorMessage } from "./command-failure.ts";
 import type { GeoFix } from "./location.ts";
 import { MAX_ROUTE_WAYPOINTS } from "./shared/route-limits.ts";
+import { finiteNumber, isRecord, optionalNumber } from "./shared/validate.ts";
 
 export type {
   RoutePlaybackRequest,
@@ -17,18 +17,12 @@ import type {
 } from "./shared/api-contracts.ts";
 
 export class RoutePlaybackConflictError extends Error {
-  constructor(message: string) {
-    super(message);
-    this.name = "RoutePlaybackConflictError";
-  }
+  override name = "RoutePlaybackConflictError";
 }
 
 /** A location update failed while starting playback; `cause` is the failure. */
 export class RoutePlaybackApplyError extends Error {
-  constructor(message: string, options?: ErrorOptions) {
-    super(message, options);
-    this.name = "RoutePlaybackApplyError";
-  }
+  override name = "RoutePlaybackApplyError";
 }
 
 export type RoutePlaybackClock = IntervalClock;
@@ -63,7 +57,7 @@ function degrees(radiansValue: number): number {
   return (radiansValue * 180) / Math.PI;
 }
 
-function distanceMeters(a: RouteWaypoint, b: RouteWaypoint): number {
+function angularDistance(a: RouteWaypoint, b: RouteWaypoint): number {
   const lat1 = radians(a.latitude);
   const lat2 = radians(b.latitude);
   const dLat = lat2 - lat1;
@@ -71,18 +65,17 @@ function distanceMeters(a: RouteWaypoint, b: RouteWaypoint): number {
   const h =
     Math.sin(dLat / 2) ** 2 +
     Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
-  return 2 * EARTH_RADIUS_METERS * Math.atan2(Math.sqrt(h), Math.sqrt(1 - h));
+  return 2 * Math.asin(Math.sqrt(clamp(h, 0, 1)));
 }
 
 function interpolate(a: RouteWaypoint, b: RouteWaypoint, t: number): GeoFix {
+  if (t === 0) return { ...a };
+  if (t === 1) return { ...b };
   const lat1 = radians(a.latitude);
   const lon1 = radians(a.longitude);
   const lat2 = radians(b.latitude);
   const lon2 = radians(b.longitude);
-  const d = 2 * Math.asin(Math.sqrt(
-    Math.sin((lat2 - lat1) / 2) ** 2 +
-      Math.cos(lat1) * Math.cos(lat2) * Math.sin((lon2 - lon1) / 2) ** 2,
-  ));
+  const d = angularDistance(a, b);
 
   if (d === 0) return { ...a };
 
@@ -132,7 +125,7 @@ function prepareRoute(waypoints: RouteWaypoint[]): PreparedRoute {
   const cumulativeMeters = [0];
   let totalMeters = 0;
   for (let i = 1; i < waypoints.length; i++) {
-    totalMeters += distanceMeters(waypoints[i - 1], waypoints[i]);
+    totalMeters += EARTH_RADIUS_METERS * angularDistance(waypoints[i - 1], waypoints[i]);
     cumulativeMeters.push(totalMeters);
   }
   return { waypoints, cumulativeMeters, totalMeters };
@@ -224,7 +217,9 @@ export class RoutePlayback {
       );
     }
 
-    const runId = this.#beginRun();
+    this.#invalidateRun();
+    this.#runController = new AbortController();
+    const runId = this.#runId;
     this.#startingRunId = runId;
     try {
       this.#route = prepareRoute(request.waypoints);
@@ -255,9 +250,11 @@ export class RoutePlayback {
   }
 
   pause(): RoutePlaybackSnapshot {
-    if (!this.#closed && this.#status === "running") {
+    if (!this.#closed && this.#status === "running" && this.#route) {
+      const now = this.#clock.now();
+      this.#advanceProgress(this.#route, now);
       this.#status = "paused";
-      this.#pausedAt = new Date(this.#clock.now()).toISOString();
+      this.#pausedAt = new Date(now).toISOString();
       this.#clearTimer(this.#runId);
     }
     return this.snapshot();
@@ -281,10 +278,7 @@ export class RoutePlayback {
 
   /** Stop the current route while keeping this player reusable. */
   stop(): RoutePlaybackSnapshot {
-    if (this.#closed) return this.snapshot();
-    this.#invalidateRun();
-    this.#resetRouteState("idle", false);
-    return this.snapshot();
+    return this.#end("idle", false);
   }
 
   snapshot(): RoutePlaybackSnapshot {
@@ -308,14 +302,29 @@ export class RoutePlayback {
 
   /** Permanently dispose this player; a closed instance cannot be restarted. */
   close(): RoutePlaybackSnapshot {
+    return this.#end("closed", true);
+  }
+
+  #end(status: "idle" | "closed", closed: boolean): RoutePlaybackSnapshot {
     if (this.#closed) return this.snapshot();
-    this.#closed = true;
+    this.#closed = closed;
     this.#invalidateRun();
-    this.#resetRouteState("closed", true);
+    this.#resetRouteState(status, closed);
     return this.snapshot();
   }
 
-  async #tick(runId: number): Promise<void> {
+  #advanceProgress(route: PreparedRoute, now: number): void {
+    const elapsedSeconds = Math.max(0, (now - this.#lastTickMs) / 1000);
+    this.#lastTickMs = now;
+    this.#progressMeters += (this.#speedKph * 1000 * elapsedSeconds * this.#multiplier) / 3600;
+    if (this.#progressMeters >= route.totalMeters) {
+      this.#progressMeters = this.#loop && route.totalMeters > 0
+        ? this.#progressMeters % route.totalMeters
+        : route.totalMeters;
+    }
+  }
+
+  async #tickNow(runId: number): Promise<void> {
     if (
       !this.#isRunActive(runId) ||
       this.#status !== "running" ||
@@ -326,19 +335,11 @@ export class RoutePlayback {
     const route = this.#route;
     if (!route) return;
     const now = this.#clock.now();
-    const elapsedSeconds = Math.max(0, (now - this.#lastTickMs) / 1000);
-    this.#lastTickMs = now;
-    this.#progressMeters += (this.#speedKph * 1000 * elapsedSeconds * this.#multiplier) / 3600;
-
-    if (route.totalMeters === 0 || this.#progressMeters >= route.totalMeters) {
-      if (this.#loop && route.totalMeters > 0) {
-        this.#progressMeters %= route.totalMeters;
-      } else {
-        this.#progressMeters = route.totalMeters;
-        this.#status = "completed";
-        this.#completedAt = new Date(now).toISOString();
-        this.#clearTimer(runId);
-      }
+    this.#advanceProgress(route, now);
+    if (this.#progressMeters === route.totalMeters) {
+      this.#status = "completed";
+      this.#completedAt = new Date(now).toISOString();
+      this.#clearTimer(runId);
     }
     await this.#applyCurrentLocation(runId, false);
   }
@@ -353,7 +354,10 @@ export class RoutePlayback {
     if (!route || !controller) return false;
     this.#applyingRunId = runId;
     try {
-      const fix = locationAt(route, this.#progressMeters);
+      // Distance cannot distinguish waypoints that differ only in altitude.
+      const fix = this.#status === "completed"
+        ? route.waypoints[route.waypoints.length - 1]
+        : locationAt(route, this.#progressMeters);
       await this.#applyLocation(fix, controller.signal);
       if (!this.#isRunActive(runId) || this.#route !== route) return false;
       this.#currentLocation = {
@@ -382,12 +386,6 @@ export class RoutePlayback {
     }
   }
 
-  #beginRun(): number {
-    this.#invalidateRun();
-    this.#runController = new AbortController();
-    return this.#runId;
-  }
-
   #invalidateRun(): void {
     this.#runController?.abort();
     this.#runController = null;
@@ -409,7 +407,7 @@ export class RoutePlayback {
     if (!this.#isRunActive(runId) || this.#status !== "running") return;
     this.#clearTimer();
     const handle = this.#clock.setInterval(
-      () => void this.#tick(runId),
+      () => void this.#tickNow(runId),
       this.#intervalMs,
     );
     if (!this.#isRunActive(runId) || this.#status !== "running") {

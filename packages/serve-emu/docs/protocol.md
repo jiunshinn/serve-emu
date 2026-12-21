@@ -22,29 +22,93 @@ big-endian.
 ## scrcpy transport
 
 The host creates an adb forward from `tcp:<port>` to
-`localabstract:scrcpy_<scid>`, starts the device server with audio disabled and
-video and control enabled, then opens two TCP connections through that forward:
+`localabstract:scrcpy_<scid>` in parallel with device jar preparation, starts
+the device server with audio disabled and video and control enabled, then opens
+two TCP connections through that forward:
 
 1. the video socket, carrying the device/codec preamble and framed Annex-B video;
 2. the control socket, carrying input and video-reset messages.
 
 The device waits for every enabled socket before streaming. With
 `send_dummy_byte=true`, current upstream scrcpy writes one `0x00` dummy byte to
-the first enabled socket, rather than one byte to every socket. The host must not
+the first enabled socket immediately upon accepting it (before accepting the
+control socket), rather than one byte to every socket. The host uses this
+directly to detect when `@scrcpy_<scid>` is listening without polling
+`/proc/net/unix`: early TCP connects that hit immediate EOF or reset are retried
+with short adaptive backoff until the dummy byte arrives. The host must not
 blindly discard the first byte: `parseVideoPreamble()` accepts the video preamble
 at offset 0 or 1 and validates its codec and dimensions. The control socket is
 drained for any device-to-host events that this package does not consume.
 
+With `startScrcpy({ video: false, ... })`, audio and video are disabled and
+only the control connection is opened. That first socket receives the dummy
+byte followed by the 64-byte device name, with no codec metadata or video
+preamble. Its session has zero dimensions until a video provider supplies
+them, and `readFrame()` returns `null`.
+
+## Host capture
+
+`--host-capture` opts macOS emulators into token-authenticated gRPC capture.
+Discovery matches live `pid_<pid>.ini` registrations by `port.serial` in
+`~/Library/Caches/TemporaryItems/avd/running/`. Linux discovery uses
+`$XDG_RUNTIME_DIR/avd/running`, though host encoding is macOS-only. Both
+`grpc.port` and `grpc.token` are required. The token is sent only in the
+HTTP/2 bearer header, never in public diagnostics.
+
+The screenshot RPC uses `ImageFormat` RGBA8888 with native dimensions and
+MMAP transport pointing at a private, 64-MiB file. Each image message supplies
+dimensions, rotation, sequence and timestamp. Messages are reassembled with
+a chunk queue and capped at 1 MiB; pixels stay in the mapped file. Size changes
+restart the encoder and emit a session packet before the new codec config.
+The scrcpy session remains control-only, using the native display dimensions
+for touch coordinates. Startup failures fall back to standard scrcpy capture;
+runtime failures follow the normal session terminal/recovery path.
+
+### Host encoder helper
+
+`native/host-encoder.swift` is compiled on demand using `xcrun swiftc -O`.
+The executable is cached under `~/.cache/serve-emu`, keyed by the source hash
+and host architecture. It accepts the mmap path, width, height, bit rate,
+maximum fps and keyframe interval in seconds. The interval defaults to 10 s,
+including when `--key-frame-interval=0` selects the default. Periodic keyframes
+are based on elapsed presentation time, including idle repeats. Host keyframe
+requests do not restart the encoder and remain available to late viewers even
+while another viewer is healthy. The file contains tightly packed, top-down
+RGBA8888 pixels.
+The helper preserves the MMAP row order while converting RGBA to BGRA.
+The helper copies and converts pixels to top-down BGRA on an `f` stdin line.
+A `k` line requests a keyframe, immediately encoding the last copied frame
+when available and the frame-rate cap permits it. Every submission, including
+requested keyframes, is spaced at least `1 / maxFps` seconds apart. New frames
+are copied immediately; faster arrivals replace a single pending frame, which
+is encoded at the next permitted time even if no more screenshots arrive.
+After `max(200 ms, 1 / maxFps)` without an encode it repeats the last frame,
+so the idle floor never exceeds the cap. CLI and per-stream quality caps use
+the same encoder setting.
+
+Stdout packets contain a `u32` payload length, `u8` flags (bit 0 keyframe,
+bit 1 configuration), `u64` presentation timestamp in microseconds and an
+Annex-B payload. An SPS/PPS configuration packet precedes every keyframe.
+Host encoding uses H.264 Main with CAVLC entropy coding: leaving the entropy
+mode at its encoder-specific default can select CABAC, whose decode cost at
+native foldable resolutions can trigger the browser's backlog recovery.
+The TypeScript reader rejects empty or over-32-MiB packets and truncated
+streams. Closing the wrapper kills the helper; stderr contains diagnostics.
+
+## Device server jar cache
+
 Before starting the server, the host prepares the jar on the device. The cache
 is content-addressed,
 `/data/local/tmp/serve-emu-scrcpy-server-v<version>.jar-<first 24 hex of its SHA-256>`,
-and is reused only when `sha256sum` on the device prints exactly the local
-jar's digest. Otherwise (a missing, empty, or truncated file, or a device
-without `sha256sum`) the host pushes the jar to a temporary path, runs `sync`,
-and `mv -f`s it over the cache name, so a hard stop cannot leave a
-complete-looking empty cache. Each session copies the cache to its own working
-path and removes that copy when it ends. A damaged cache therefore repairs
-itself on the next start; deleting it by hand is never required.
+and is verified and copied to the session's working path in one `adb shell`
+round-trip when `sha256sum` on the device matches the local jar's digest.
+Otherwise (a missing, empty, or truncated file, or a device without `sha256sum`)
+the host pushes the jar to a temporary path and runs one compound `adb shell`
+command that flushes it (`fsync` when available, falling back to `sync`),
+atomically `mv -f`s it over the cache name, and copies it to the working path,
+so a hard stop cannot leave a complete-looking empty cache. Each session removes
+its working copy when it ends. A damaged cache therefore repairs itself on the
+next start; deleting it by hand is never required.
 
 ## Video preamble
 
@@ -119,8 +183,12 @@ PTS bits are zero in the upstream v4 stream).
 
 Codec-configuration packets contain SPS/PPS data. `serve-emu` caches the latest
 configuration and prepends it to key frames so that a browser joining or
-refreshing mid-stream can initialize its decoder. Slow clients drop frames until
-the next key frame and may request a video reset.
+refreshing mid-stream can initialize its decoder. It also keeps a small bounded
+GOP cache (latest key frame plus up to 32 frames / 1 MiB of subsequent deltas)
+so newly connected clients can start decoding immediately without forcing an
+encoder restart; if no complete cached GOP is available, the server falls back
+to requesting a key frame via `reset-video`. Slow clients drop frames until the
+next key frame and may request a video reset.
 
 A session packet starts a new encoder session, and the session's first packets
 are a codec configuration and a key frame. `serve-emu` and the browser wait for
@@ -234,6 +302,12 @@ while coalesced pointer moves use `ack: false`. A disconnected client's remainin
 touches are released on the same device session, with distinct wire pointer IDs
 for each client.
 
+Each device queue permits up to 16 held keys across REST and WebSocket clients.
+It also permits up to nine held pointers, with a limit of eight per WebSocket
+client. This leaves one of scrcpy's ten pointers available for taps and swipes.
+The server rejects a new hold above these limits with `control-queue-overloaded`
+(HTTP 429 for REST). Matching releases keep their reserved queue slots.
+
 Session recording is decided per pointer at its `down`: a touch `down` with
 `"record": false` keeps that pointer's `move`, `up`, and disconnect release out
 of the session, and a recorded `down` records them all, whatever their own
@@ -249,9 +323,11 @@ unavailable until synchronization succeeds. They exclude device capture/encoding
 and compositor scanout. Decode and presentation-wait p95 use only the browser's
 local clock and need no synchronization.
 
-The worker sheds queued decode work by waiting for a keyframe when pending decode
-age exceeds 250 ms (with a hard cap of 48 queued operations). An idle hardware
-pipeline with no queued decode work does not trigger recovery.
+The worker waits for a keyframe when pending decode age exceeds 250 ms.
+Before each submission, the worker checks for a full queue (48 operations)
+or three seconds of queued work without decoder output. In either case, it
+closes the decoder and waits for a fresh keyframe to rebuild it.
+An empty decode queue does not trigger recovery.
 
 ## Golden byte sequences
 

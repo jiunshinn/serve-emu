@@ -1,17 +1,20 @@
-import Busboy, { type BusboyFileStream } from "@fastify/busboy";
+import { StreamWriter } from "./stream-writer.ts";
+import Busboy, { type BusboyFileStream, Dicer } from "@fastify/busboy";
 import { createWriteStream } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type Writable } from "node:stream";
 import { pipeline } from "node:stream/promises";
-import { StreamWriter } from "./stream-writer.ts";
 import {
-  HttpBodyError,
-  bodySignals,
+  MAX_REQUEST_BODY_CHUNKS,
+  REQUEST_BODY_YIELD_INTERVAL,
+  abortedError,
+  bodyTooLargeError,
   cancelUnlockedBody,
-  checkContentLength,
-  readBodyChunks,
+  parseContentLength,
+  tooManyBodyChunksError,
+  yieldToMacrotask,
 } from "./request-body.ts";
 
 const DEFAULT_HEADER_PAIRS = 32;
@@ -19,52 +22,6 @@ const DEFAULT_HEADER_BYTES = 16 * 1024;
 const MAX_CONTENT_TYPE_BYTES = 1024;
 const DEFAULT_STREAM_HIGH_WATER_MARK = 64 * 1024;
 const PARSER_FEED_BYTES = 64 * 1024;
-// Busboy must see the final boundary and optional CRLF in the same write. Its
-// Dicer backend stops accepting callbacks after recognizing the closing `--`,
-// so retain a small, fixed tail instead of risking a split immediately after
-// the boundary. Multipart boundaries are limited to 70 characters by RFC 2046.
-const PARSER_TRAILER_BYTES = 8 * 1024;
-
-/**
- * Batch tiny chunks and retain the closing boundary. Busboy may keep slices
- * after a write, so give it the filled buffer and copy only the trailer.
- */
-async function feedParser(
-  parser: Busboy,
-  reader: ReadableStreamDefaultReader<Uint8Array>,
-  maxBytes: number,
-  signal: AbortSignal,
-): Promise<void> {
-  const writer = new StreamWriter(parser);
-  parser.once("close", () => {
-    if (!parser.writableFinished) writer.fail(signal.reason ?? parserFailure("parser closed"));
-  });
-  const capacity = PARSER_FEED_BYTES + PARSER_TRAILER_BYTES;
-  let buffer = Buffer.allocUnsafe(capacity);
-  let used = 0;
-
-  const append = async (chunk: Uint8Array) => {
-    let offset = 0;
-    while (offset < chunk.length) {
-      if (used === capacity) {
-        await writer.write(buffer.subarray(0, PARSER_FEED_BYTES), signal);
-        const next = Buffer.allocUnsafe(capacity);
-        buffer.copy(next, 0, PARSER_FEED_BYTES);
-        buffer = next;
-        used = PARSER_TRAILER_BYTES;
-      }
-      const size = Math.min(capacity - used, chunk.length - offset);
-      buffer.set(size === chunk.length ? chunk : chunk.subarray(offset, offset + size), used);
-      offset += size;
-      used += size;
-    }
-  };
-
-  await readBodyChunks(reader, maxBytes, () => signal.throwIfAborted(), append);
-  signal.throwIfAborted();
-  if (used) await writer.write(buffer.subarray(0, used), signal);
-  parser.end();
-}
 
 export const MULTIPART_UPLOAD_ERROR_STATUS = {
   "invalid-multipart": 400,
@@ -129,12 +86,6 @@ function assertPositiveSafeInteger(value: number, name: string): void {
   }
 }
 
-function aborted(signal: AbortSignal): HttpBodyError {
-  return new HttpBodyError("request-aborted", "multipart upload aborted", {
-    cause: signal.reason,
-  });
-}
-
 function normalizeFailure(error: unknown): Error {
   if (error instanceof Error) return error;
   return new MultipartUploadError(
@@ -150,6 +101,20 @@ function parserFailure(error: unknown): MultipartUploadError {
     "request body is not valid multipart/form-data",
     { cause: error },
   );
+}
+
+// Busboy 3.x waits for end() before it emits finish. Its internal Dicer
+// emits finish at the closing boundary and can leave later writes pending.
+// End Busboy there, even if the request still has epilogue bytes to read.
+function endAtClosingBoundary(parser: Busboy): void {
+  const { _parser } = parser as Busboy & { _parser?: { parser?: unknown } };
+  const dicer = _parser?.parser;
+  if (!(dicer instanceof Dicer)) {
+    throw parserFailure("missing multipart parser");
+  }
+  dicer.once("finish", () => {
+    if (!parser.writableEnded) parser.end();
+  });
 }
 
 /**
@@ -174,11 +139,21 @@ export async function stageMultipartUpload(
   assertPositiveSafeInteger(highWaterMark, "highWaterMark");
   assertPositiveSafeInteger(fileHighWaterMark, "fileHighWaterMark");
 
-  const signals = bodySignals(request, options.signal);
+  const signals = Array.from(
+    new Set(
+      [request.signal, options.signal].filter(
+        (signal): signal is AbortSignal => signal !== undefined,
+      ),
+    ),
+  );
+  const alreadyAborted = signals.find((signal) => signal.aborted);
+  if (alreadyAborted) {
+    const error = abortedError(alreadyAborted, "multipart upload aborted");
+    await cancelUnlockedBody(request.body, error);
+    throw error;
+  }
   try {
-    const alreadyAborted = signals.find((signal) => signal.aborted);
-    if (alreadyAborted) throw aborted(alreadyAborted);
-    checkContentLength(request, options.maxBodyBytes);
+    parseContentLength(request, options.maxBodyBytes);
   } catch (error) {
     await cancelUnlockedBody(request.body, error);
     throw error;
@@ -225,7 +200,7 @@ export async function stageMultipartUpload(
   };
 
   const abortListeners = signals.map((signal) => {
-    const onAbort = () => stop(aborted(signal));
+    const onAbort = () => stop(abortedError(signal, "multipart upload aborted"));
     signal.addEventListener("abort", onAbort, { once: true });
     return { signal, onAbort };
   });
@@ -243,7 +218,7 @@ export async function stageMultipartUpload(
       );
     }
     const racedAbort = signals.find((signal) => signal.aborted);
-    if (racedAbort) throw aborted(racedAbort);
+    if (racedAbort) throw abortedError(racedAbort, "multipart upload aborted");
 
     const contentType = request.headers.get("content-type");
     if (!contentType) {
@@ -281,6 +256,9 @@ export async function stageMultipartUpload(
       throw parserFailure(error);
     }
 
+    endAtClosingBoundary(parser);
+    const writer = new StreamWriter(parser);
+
     parser.once("error", (error) => {
       const failure = recordFailure(parserFailure(error));
       parserDone.reject(failure);
@@ -292,76 +270,213 @@ export async function stageMultipartUpload(
         );
       }
     });
-    const rejectFile = (error: Error) => fileDone.reject(recordFailure(error));
-    const unexpectedPart = (message: string) =>
-      rejectFile(new MultipartUploadError("unexpected-multipart-part", message));
-    const missingFile = () => unexpectedPart(`multipart field ${options.fieldName} must be a file`);
-    const oversizedFile = (limit: number) =>
-      rejectFile(new HttpBodyError("payload-too-large", `multipart file exceeds ${options.maxFileBytes} bytes`, {
-        limit: options.maxFileBytes,
-        received: limit + 1,
-      }));
-
     parser.once("finish", () => {
       parserFinished = true;
-      if (!fileSeen) missingFile();
+      writer.finish();
+      if (!fileSeen) {
+        fileDone.reject(
+          recordFailure(
+            new MultipartUploadError(
+              "unexpected-multipart-part",
+              `multipart field ${options.fieldName} must be a file`,
+            ),
+          ),
+        );
+      }
       parserDone.resolve();
     });
-    parser.once("partsLimit", () => unexpectedPart("multipart upload must contain exactly one part"));
-    parser.once("filesLimit", () => unexpectedPart("multipart upload must contain exactly one file"));
-    parser.once("fieldsLimit", missingFile);
-    parser.on("file", (fieldName, stream, uploadedFilename, _encoding, mimeType) => {
-      if (fileSeen || fieldName !== options.fieldName) {
-        stream.resume();
-        return unexpectedPart(`unexpected multipart file field ${fieldName}`);
-      }
-      if (typeof uploadedFilename !== "string") {
-        stream.resume();
-        return unexpectedPart(`multipart field ${options.fieldName} must include a filename`);
-      }
-
-      fileSeen = true;
-      filename = uploadedFilename;
-      mediaType = mimeType;
-      if (uploadedFilename.toLowerCase().endsWith(".apk")) {
-        // Recent adb versions reject local install paths without an APK
-        // suffix, even when the uploaded filename itself is valid.
-        stagedPath = join(directory!, "upload.apk");
-      }
-      activeFile = stream;
-      stream.once("limit", () => oversizedFile(options.maxFileBytes));
-
-      try {
-        activeWriter = options.writerFactory
-          ? options.writerFactory(stagedPath)
-          : createWriteStream(stagedPath, { flags: "wx", mode: 0o600 });
-        filePipeline = pipeline(stream, activeWriter, {
-          signal: processing.signal,
-        }).then(
-          () => {
-            if (stream.truncated) return oversizedFile(stream.bytesRead);
-            size = stream.bytesRead;
-            activeFile = null;
-            activeWriter = null;
-            fileDone.resolve();
-          },
-          (cause) => rejectFile(primaryFailure ?? new MultipartUploadError(
-            "upload-write-failed", "failed to write multipart upload", { cause },
-          )),
-        );
-      } catch (cause) {
-        stream.resume();
-        rejectFile(new MultipartUploadError(
-          "upload-write-failed", "failed to create multipart upload file", { cause },
-        ));
-      }
+    parser.once("partsLimit", () => {
+      fileDone.reject(
+        recordFailure(
+          new MultipartUploadError(
+            "unexpected-multipart-part",
+            "multipart upload must contain exactly one part",
+          ),
+        ),
+      );
     });
+    parser.once("filesLimit", () => {
+      fileDone.reject(
+        recordFailure(
+          new MultipartUploadError(
+            "unexpected-multipart-part",
+            "multipart upload must contain exactly one file",
+          ),
+        ),
+      );
+    });
+    parser.once("fieldsLimit", () => {
+      fileDone.reject(
+        recordFailure(
+          new MultipartUploadError(
+            "unexpected-multipart-part",
+            `multipart field ${options.fieldName} must be a file`,
+          ),
+        ),
+      );
+    });
+    parser.on(
+      "file",
+      (
+        fieldName,
+        stream,
+        uploadedFilename,
+        _transferEncoding,
+        mimeType,
+      ) => {
+        if (fileSeen || fieldName !== options.fieldName) {
+          stream.resume();
+          fileDone.reject(
+            recordFailure(
+              new MultipartUploadError(
+                "unexpected-multipart-part",
+                `unexpected multipart file field ${fieldName}`,
+              ),
+            ),
+          );
+          return;
+        }
+        if (typeof uploadedFilename !== "string") {
+          stream.resume();
+          fileDone.reject(
+            recordFailure(
+              new MultipartUploadError(
+                "unexpected-multipart-part",
+                `multipart field ${options.fieldName} must include a filename`,
+              ),
+            ),
+          );
+          return;
+        }
+
+        fileSeen = true;
+        filename = uploadedFilename;
+        mediaType = mimeType;
+        if (uploadedFilename.toLowerCase().endsWith(".apk")) {
+          // Recent adb versions reject local install paths without an APK
+          // suffix, even when the uploaded filename itself is valid.
+          stagedPath = join(directory!, "upload.apk");
+        }
+        activeFile = stream;
+        stream.once("limit", () => {
+          fileDone.reject(
+            recordFailure(
+              bodyTooLargeError(
+                options.maxFileBytes,
+                options.maxFileBytes + 1,
+                `multipart file exceeds ${options.maxFileBytes} bytes`,
+              ),
+            ),
+          );
+        });
+
+        try {
+          activeWriter = options.writerFactory
+            ? options.writerFactory(stagedPath)
+            : createWriteStream(stagedPath, { flags: "wx", mode: 0o600 });
+          filePipeline = pipeline(stream, activeWriter, {
+            signal: processing.signal,
+          }).then(
+            () => {
+              if (stream.truncated) {
+                fileDone.reject(
+                  recordFailure(
+                    bodyTooLargeError(
+                      options.maxFileBytes,
+                      stream.bytesRead + 1,
+                      `multipart file exceeds ${options.maxFileBytes} bytes`,
+                    ),
+                  ),
+                );
+                return;
+              }
+              size = stream.bytesRead;
+              activeFile = null;
+              activeWriter = null;
+              fileDone.resolve();
+            },
+            (error) => {
+              const failure =
+                primaryFailure ??
+                new MultipartUploadError(
+                  "upload-write-failed",
+                  "failed to write multipart upload",
+                  { cause: error },
+                );
+              fileDone.reject(recordFailure(failure));
+            },
+          );
+        } catch (error) {
+          stream.resume();
+          fileDone.reject(
+            recordFailure(
+              new MultipartUploadError(
+                "upload-write-failed",
+                "failed to create multipart upload file",
+                { cause: error },
+              ),
+            ),
+          );
+        }
+      },
+    );
 
     if (!request.body) {
       throw parserFailure("multipart request body is missing");
     }
     reader = request.body.getReader();
-    ingestion = feedParser(parser, reader, options.maxBodyBytes, processing.signal);
+    const input = parser;
+    ingestion = (async () => {
+      let received = 0;
+      let chunksRead = 0;
+      let batch = Buffer.allocUnsafe(PARSER_FEED_BYTES);
+      let buffered = 0;
+      while (true) {
+        const next = await reader!.read();
+        if (processing.signal.aborted) throw processing.signal.reason;
+        if (next.done) break;
+        chunksRead++;
+        if (chunksRead > MAX_REQUEST_BODY_CHUNKS) {
+          throw tooManyBodyChunksError(chunksRead);
+        }
+        if (next.value.byteLength > options.maxBodyBytes - received) {
+          throw bodyTooLargeError(
+            options.maxBodyBytes,
+            received + next.value.byteLength,
+          );
+        }
+        received += next.value.byteLength;
+        // Count the entire body, but stop feeding the parser at the boundary.
+        let offset = 0;
+        while (!input.writableEnded && offset < next.value.byteLength) {
+          const count = Math.min(
+            batch.byteLength - buffered,
+            next.value.byteLength - offset,
+          );
+          batch.set(next.value.subarray(offset, offset + count), buffered);
+          buffered += count;
+          offset += count;
+          if (buffered === batch.byteLength) {
+            await writer.write(batch, processing.signal);
+            // File streams can retain slices after the write callback.
+            batch = Buffer.allocUnsafe(PARSER_FEED_BYTES);
+            buffered = 0;
+          }
+        }
+        if (chunksRead % REQUEST_BODY_YIELD_INTERVAL === 0) {
+          await yieldToMacrotask();
+          if (processing.signal.aborted) throw processing.signal.reason;
+        }
+      }
+      if (!input.writableEnded && buffered > 0) {
+        await writer.write(
+          batch.subarray(0, buffered),
+          processing.signal,
+        );
+      }
+      if (!input.writableEnded) input.end();
+    })();
+
     await Promise.all([ingestion, parserDone.promise, fileDone.promise]);
     if (processing.signal.aborted) throw processing.signal.reason;
     if (primaryFailure) throw primaryFailure;
@@ -374,7 +489,11 @@ export async function stageMultipartUpload(
   } catch (error) {
     const failure = recordFailure(normalizeFailure(error));
     stop(failure);
-    await Promise.allSettled([ingestion, filePipeline]);
+    await Promise.allSettled(
+      [ingestion, filePipeline].filter(
+        (promise): promise is Promise<void> => promise !== null,
+      ),
+    );
     try {
       await cleanup();
     } catch (cleanupError) {

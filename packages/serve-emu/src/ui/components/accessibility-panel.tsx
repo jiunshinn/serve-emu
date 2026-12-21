@@ -4,7 +4,7 @@ import { selectorForNode } from "../../shared/accessibility-selector";
 import { apiErrorMessage, apiRequest } from "../lib/api-client";
 import { useDevicePoll } from "../lib/use-poll";
 import { AccessibilityNodeList } from "./accessibility-node-list";
-import { PanelHeading } from "./panel-fields";
+import { PanelHeading } from "./panel-heading";
 
 type Props = {
   enabled: boolean;
@@ -62,7 +62,7 @@ export function AccessibilityPanel({
 
   return (
     <section className="tool-panel accessibility-panel">
-      <PanelHeading title="Accessibility">{status}</PanelHeading>
+      <PanelHeading title="Accessibility" status={status} />
       <div className="panel-actions ax-actions">
         <button onClick={() => onEnabledChange(!enabled)}>{enabled ? "Hide" : "Show"}</button>
         <button onClick={() => void refresh()} disabled={!enabled}>

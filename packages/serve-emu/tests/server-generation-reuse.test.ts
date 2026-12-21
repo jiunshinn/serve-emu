@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { StagedMultipartFile } from "../src/multipart-upload.ts";
 import type { RecoveryWatchdogClock } from "../src/session-recovery-watchdog.ts";
-import { createHarness, fakeScrcpy, response } from "./helpers/server-harness.ts";
+import { createHarness, fakeScrcpy, postJson, response } from "./helpers/server-harness.ts";
 
 const stagedApk: StagedMultipartFile = {
   path: "/tmp/app.apk",
@@ -43,13 +43,7 @@ test("uploads keep working on a device switched to after a failed activation (#1
     },
   );
   const select = (serial: string) =>
-    response(
-      harness.request("/api/devices/select", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ serial }),
-      }),
-    );
+    postJson(harness, "/api/devices/select", { serial });
   const install = () =>
     response(
       harness.request("/api/apps/install", {

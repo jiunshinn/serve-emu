@@ -65,7 +65,7 @@ describe("SessionRecorder retention", () => {
 
     const exported = recorder.export();
     expect(exported.events.map((event) => event.id)).toEqual([6, 7, 8]);
-    expect(exported.events.map((event) => event.delayMs)).toEqual([10, 10, 10]);
+    expect(exported.events.map((event) => event.delayMs)).toEqual([0, 10, 10]);
     expect(exported.session).toMatchObject({
       eventCount: 3,
       droppedEvents: 5,
@@ -75,6 +75,18 @@ describe("SessionRecorder retention", () => {
       newestEventAt: new Date(70).toISOString(),
     });
     expect(exported.session.retainedBytes).toBe(arrayBytes(exported.events));
+  });
+
+  test("eviction in a history copy preserves the original delays and byte count", () => {
+    const recorder = new SessionRecorder({ maxEvents: 2, now: clock() });
+    recordTaps(recorder, 2);
+    const original = recorder.export();
+    const copy = recorder.copyHistory();
+
+    recordTaps(copy, 1);
+
+    expect(copy.export().events.map((event) => event.delayMs)).toEqual([0, 10]);
+    expect(recorder.export()).toEqual(original);
   });
 
   test("evicts by exact serialized JSON byte size including brackets and commas", () => {
@@ -88,7 +100,10 @@ describe("SessionRecorder retention", () => {
       probe.recordGesture({ type: "text", text }, "rest:text");
     }
     const probeEvents = probe.export().events;
-    const lastTwoBytes = arrayBytes(probeEvents.slice(1));
+    const lastTwoBytes = arrayBytes([
+      { ...probeEvents[1]!, delayMs: 0 },
+      probeEvents[2]!,
+    ]);
     expect(arrayBytes(probeEvents)).toBeGreaterThan(lastTwoBytes);
 
     const recorder = new SessionRecorder({
@@ -102,9 +117,27 @@ describe("SessionRecorder retention", () => {
 
     const exported = recorder.export();
     expect(exported.events.map((event) => event.id)).toEqual([2, 3]);
+    expect(exported.events.map((event) => event.delayMs)).toEqual([0, 25]);
     expect(exported.session.retainedBytes).toBe(lastTwoBytes);
     expect(exported.session.retainedBytes).toBe(arrayBytes(exported.events));
     expect(exported.session.droppedEvents).toBe(1);
+  });
+
+  test("keeps an event that fits the byte limit with a zero initial delay", () => {
+    const probe = new SessionRecorder({ now: () => 0 });
+    probe.recordGesture({ type: "home" }, "test");
+    const maxBytes = probe.summary().retainedBytes;
+    const recorder = new SessionRecorder({ maxBytes, now: clock(0, 3_600_000) });
+
+    recorder.recordGesture({ type: "back" }, "x".repeat(maxBytes));
+    recorder.recordGesture({ type: "home" }, "test");
+    expect(recorder.export().events).toMatchObject([{ id: 2, delayMs: 0 }]);
+    recorder.recordGesture({ type: "home" }, "test");
+
+    const exported = recorder.export();
+    expect(exported.events).toMatchObject([{ id: 3, delayMs: 0 }]);
+    expect(exported.session.retainedBytes).toBe(maxBytes);
+    expect(exported.session.retainedBytes).toBe(arrayBytes(exported.events));
   });
 
   test("rejects an oversized singleton without evicting retained history", () => {

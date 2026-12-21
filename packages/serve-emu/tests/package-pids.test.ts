@@ -6,18 +6,7 @@ import {
   PackagePidLookupError,
   packagePids,
 } from "../src/package-pids.ts";
-
-function result(overrides: Partial<ExecResult<string>> = {}): ExecResult<string> {
-  return {
-    status: 0,
-    signal: null,
-    stdout: "",
-    stderr: "",
-    timedOut: false,
-    error: null,
-    ...overrides,
-  };
-}
+import { execResult as result } from "./helpers/exec-fake.ts";
 
 function fakeExec(response: ExecResult<string>) {
   const calls: Array<{ cmd: string; args: string[]; opts: ExecOpts }> = [];
@@ -31,7 +20,7 @@ function fakeExec(response: ExecResult<string>) {
 describe("packagePids", () => {
   test("runs a quoted pidof through the executor with its bounds", async () => {
     const controller = new AbortController();
-    const exec = fakeExec(result({ stdout: "4321 987\n" }));
+    const exec = fakeExec(result("4321 987\n"));
     await expect(
       packagePids("emulator-5554", "com.example.app:remote", {
         execText: exec.run,
@@ -57,12 +46,12 @@ describe("packagePids", () => {
 
   test("reports a package that is not running as no PIDs", async () => {
     // pidof exits 1 with no output when nothing matches.
-    const exec = fakeExec(result({ status: 1 }));
+    const exec = fakeExec(result("", { status: 1 }));
     await expect(packagePids("device-a", "com.example.app", { execText: exec.run })).resolves.toEqual([]);
   });
 
   test("ignores non-numeric output", async () => {
-    const exec = fakeExec(result({ stdout: "not-a-pid\n" }));
+    const exec = fakeExec(result("not-a-pid\n"));
     await expect(packagePids("device-a", "com.example.app", { execText: exec.run })).resolves.toEqual([]);
   });
 
@@ -79,14 +68,14 @@ describe("packagePids", () => {
     ["an abort", new ExecError("aborted", "command aborted")],
     ["an output overflow", new ExecError("output-limit", "command output exceeded 65536 bytes")],
   ])("reports %s as a failed lookup, not as no PIDs", async (_name, error) => {
-    const exec = fakeExec(result({ status: null, error }));
+    const exec = fakeExec(result("", { status: null, error }));
     const lookup = packagePids("device-a", "com.example.app", { execText: exec.run });
     await expect(lookup).rejects.toBeInstanceOf(PackagePidLookupError);
     await expect(lookup).rejects.toMatchObject({ cause: error });
   });
 
   test("reports an adb failure with stderr as a failed lookup", async () => {
-    const exec = fakeExec(result({ status: 1, stderr: "adb: device 'emulator-9999' not found\n" }));
+    const exec = fakeExec(result("", { status: 1, stderr: "adb: device 'emulator-9999' not found\n" }));
     await expect(packagePids("emulator-9999", "com.example.app", { execText: exec.run })).rejects.toThrow(
       "pidof com.example.app failed: adb: device 'emulator-9999' not found",
     );

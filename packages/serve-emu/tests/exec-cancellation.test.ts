@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { ProcessExecutor, execText } from "../src/exec.ts";
+import { ManualClock } from "./helpers/manual-clock.ts";
 
 const CHILD_START_TIMEOUT_MS = 5_000;
 const BOUNDED_COMPLETION_MS = 2_500;
@@ -111,6 +112,41 @@ test("execText enforces a deadline and leaves the executor usable", async () => 
   expect(result.signal).toBe("SIGKILL");
 
   await expectExecutorStillWorks();
+});
+
+test("inherited pipes do not delay a deadline or the next queued command", async () => {
+  const clock = new ManualClock();
+  const executor = new ProcessExecutor({ maxActive: 1, clock });
+  const dir = await mkdtemp(join(tmpdir(), "serve-emu-exec-pipes-"));
+  const readyPath = join(dir, "ready");
+  // The descendant holds both pipes until cleanup, with a fallback exit.
+  const descendant = `
+    import { existsSync, writeFileSync } from "node:fs";
+    const path = ${JSON.stringify(readyPath)};
+    writeFileSync(path, "ready");
+    setInterval(() => { if (!existsSync(path)) process.exit(0); }, 50);
+    setTimeout(() => process.exit(1), 10_000);
+  `;
+  const parent = `
+    Bun.spawn([process.execPath, "-e", ${JSON.stringify(descendant)}], {
+      stdout: "inherit", stderr: "inherit",
+    });
+    setInterval(() => {}, 1_000);
+  `;
+  const running = executor.execText(process.execPath, ["-e", parent], { timeout: 200 });
+  const next = executor.execText(process.execPath, ["-e", 'console.log("ok")']);
+  try {
+    await waitForPath(readyPath);
+    clock.tick(200);
+    const [result, probe] = await within(Promise.all([running, next]), BOUNDED_COMPLETION_MS);
+    expect(result.timedOut).toBe(true);
+    expect(result.error).toMatchObject({ code: "deadline-exceeded" });
+    expect(probe.stdout).toBe("ok\n");
+    expect(executor.snapshot()).toMatchObject({ active: 0, queued: 0 });
+  } finally {
+    clock.runTimeouts();
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("execText reaps a child that exceeds maxBuffer before releasing its slot", async () => {

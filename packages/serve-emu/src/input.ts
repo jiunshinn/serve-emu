@@ -1,5 +1,7 @@
-import { parseGesture as parseControlGesture, type Gesture } from "./shared/control-contracts.ts";
-export type { Gesture } from "./shared/control-contracts.ts";
+import {
+  parseGesture as parseSharedGesture,
+  type Gesture,
+} from "./shared/control-contracts.ts";
 
 // Canonical control-message layout and upgrade checklist: ../docs/protocol.md
 // ControlMessage type codes validated against the pinned scrcpy server.
@@ -30,24 +32,33 @@ const PRESSURE_FULL = 0xffff;
 const BUTTON_PRIMARY = 1;
 const RESET_VIDEO_PACKET = Buffer.from([TYPE_RESET_VIDEO]);
 
+export type { Gesture };
+
 export type Screen = { width: number; height: number };
 
 export const MAX_TEXT_BYTES = 300;
 
-const encoder = new TextEncoder();
+function truncateTextUtf8(text: string): string {
+  // Encoding first also canonicalizes lone surrogates to the U+FFFD bytes
+  // scrcpy receives, so the truncated string and packet always agree.
+  const bytes = Buffer.from(text, "utf8");
+  if (bytes.length <= MAX_TEXT_BYTES) return bytes.toString("utf8");
+  let end = MAX_TEXT_BYTES;
+  while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--;
+  return bytes.subarray(0, end).toString("utf8");
+}
 
 export function normalizeTextForControl(text: string): string {
-  if (text.length <= MAX_TEXT_BYTES && !/[^\x00-\x7f]/.test(text)) return text;
-  // encodeInto stops before a partial UTF-8 character and replaces lone surrogates.
-  const buffer = Buffer.allocUnsafe(MAX_TEXT_BYTES);
-  const { written } = encoder.encodeInto(text, buffer);
-  return buffer.toString("utf8", 0, written);
+  return truncateTextUtf8(text);
 }
 
 export function parseGesture(value: unknown): Gesture {
-  const gesture = parseControlGesture(value);
-  if (gesture.type === "text") gesture.text = normalizeTextForControl(gesture.text);
-  return gesture;
+  const gesture = parseSharedGesture(value);
+  // The shared parser bounds every field but leaves text untruncated; the
+  // control side additionally clamps text to MAX_TEXT_BYTES before recording.
+  return gesture.type === "text"
+    ? { type: "text", text: truncateTextUtf8(gesture.text) }
+    : gesture;
 }
 
 function touchPacket(
@@ -55,47 +66,60 @@ function touchPacket(
   x: number,
   y: number,
   screen: Screen,
-  pointerId = PRIMARY_POINTER_ID,
+  pointerId: number | bigint = PRIMARY_POINTER_ID,
 ): Buffer {
   const buf = Buffer.allocUnsafe(32);
-  let o = 0;
-  buf.writeUInt8(TYPE_INJECT_TOUCH, o); o += 1;
-  buf.writeUInt8(action, o); o += 1;
-  buf.writeBigUInt64BE(pointerId, o); o += 8;
-  buf.writeInt32BE(Math.round(x), o); o += 4;
-  buf.writeInt32BE(Math.round(y), o); o += 4;
-  buf.writeUInt16BE(screen.width, o); o += 2;
-  buf.writeUInt16BE(screen.height, o); o += 2;
-  buf.writeUInt16BE(action === ACTION_UP ? 0 : PRESSURE_FULL, o); o += 2;
-  buf.writeUInt32BE(BUTTON_PRIMARY, o); o += 4;
-  buf.writeUInt32BE(action === ACTION_UP ? 0 : BUTTON_PRIMARY, o); o += 4;
+  buf[0] = TYPE_INJECT_TOUCH;
+  buf[1] = action;
+  if (typeof pointerId === "number") {
+    if (pointerId >= 0 && pointerId <= 0xffffffff) {
+      buf.writeUInt32BE(0, 2);
+      buf.writeUInt32BE(pointerId, 6);
+    } else {
+      buf.writeBigUInt64BE(BigInt(pointerId), 2);
+    }
+  } else if (pointerId >= 0n && pointerId <= 0xffffffffn) {
+    buf.writeUInt32BE(0, 2);
+    buf.writeUInt32BE(Number(pointerId), 6);
+  } else {
+    buf.writeBigUInt64BE(pointerId, 2);
+  }
+  // Rounding the last half pixel can produce the display width or height.
+  buf.writeInt32BE(Math.min(Math.round(x), screen.width - 1), 10);
+  buf.writeInt32BE(Math.min(Math.round(y), screen.height - 1), 14);
+  buf.writeUInt16BE(screen.width, 18);
+  buf.writeUInt16BE(screen.height, 20);
+  buf.writeUInt16BE(action === ACTION_UP ? 0 : PRESSURE_FULL, 22);
+  buf.writeUInt32BE(BUTTON_PRIMARY, 24);
+  buf.writeUInt32BE(action === ACTION_UP ? 0 : BUTTON_PRIMARY, 28);
   return buf;
 }
 
 function keyPacket(action: number, keycode: number, metaState = 0): Buffer {
   const buf = Buffer.allocUnsafe(14);
-  let o = 0;
-  buf.writeUInt8(TYPE_INJECT_KEYCODE, o); o += 1;
-  buf.writeUInt8(action, o); o += 1;
-  buf.writeInt32BE(keycode, o); o += 4;
-  buf.writeInt32BE(0, o); o += 4; // repeat
-  buf.writeInt32BE(metaState, o); o += 4;
+  buf[0] = TYPE_INJECT_KEYCODE;
+  buf[1] = action;
+  buf.writeInt32BE(keycode, 2);
+  buf.writeInt32BE(0, 6); // repeat
+  buf.writeInt32BE(metaState, 10);
   return buf;
 }
 
 function textPacket(text: string): Buffer {
-  const len = Buffer.byteLength(text);
+  // Callers pass text already normalized by parseGesture/compileGesture.
+  const bytes = Buffer.from(text, "utf8");
+  const len = bytes.length;
   const buf = Buffer.allocUnsafe(5 + len);
-  buf.writeUInt8(TYPE_INJECT_TEXT, 0);
+  buf[0] = TYPE_INJECT_TEXT;
   buf.writeUInt32BE(len, 1);
-  buf.write(text, 5, len, "utf8");
+  bytes.copy(buf, 5);
   return buf;
 }
 
 function backOrScreenOnPacket(action: number): Buffer {
   const buf = Buffer.allocUnsafe(2);
-  buf.writeUInt8(TYPE_BACK_OR_SCREEN_ON, 0);
-  buf.writeUInt8(action, 1);
+  buf[0] = TYPE_BACK_OR_SCREEN_ON;
+  buf[1] = action;
   return buf;
 }
 
@@ -139,8 +163,12 @@ export function compileGesture(
   const steps: ControlStep[] = [];
   let bytes = 0;
   const append = (packet: Buffer, delayMs = 0) => {
-    bytes += packet.length;
     steps.push({ delayMs, packet });
+    bytes += packet.length;
+  };
+  const pressKey = (code: number) => {
+    append(keyPacket(ACTION_DOWN, code));
+    append(keyPacket(ACTION_UP, code));
   };
 
   switch (normalized.type) {
@@ -152,35 +180,45 @@ export function compileGesture(
       break;
     }
     case "swipe": {
+      const { x1, y1, x2, y2 } = normalized;
       const dur = Math.max(80, normalized.durationMs ?? 250);
       const stepCount = Math.max(8, Math.round(dur / 16));
       const stepDelayMs = dur / stepCount;
-      append(touchPacket(ACTION_DOWN, px(normalized.x1), py(normalized.y1), screen));
+      append(touchPacket(ACTION_DOWN, px(x1), py(y1), screen));
       for (let i = 1; i < stepCount; i++) {
         const t = i / stepCount;
-        const x = px(normalized.x1 + (normalized.x2 - normalized.x1) * t);
-        const y = py(normalized.y1 + (normalized.y2 - normalized.y1) * t);
-        append(touchPacket(ACTION_MOVE, x, y, screen), stepDelayMs);
+        append(
+          touchPacket(
+            ACTION_MOVE,
+            px(x1 + (x2 - x1) * t),
+            py(y1 + (y2 - y1) * t),
+            screen,
+          ),
+          stepDelayMs,
+        );
       }
-      append(touchPacket(ACTION_UP, px(normalized.x2), py(normalized.y2), screen), stepDelayMs);
+      append(touchPacket(ACTION_UP, px(x2), py(y2), screen), stepDelayMs);
       break;
     }
-    case "touch": {
+    case "touch":
       append(
         touchPacket(
           actionCode(normalized.action),
           px(normalized.x),
           py(normalized.y),
           screen,
-          BigInt(normalized.pointerId ?? 0),
+          normalized.pointerId ?? 0,
         ),
       );
       break;
-    }
     case "key": {
-      const { action, keycode, metaState } = normalized;
-      if (action !== "up") append(keyPacket(ACTION_DOWN, keycode, metaState));
-      if (action !== "down") append(keyPacket(ACTION_UP, keycode, metaState));
+      const metaState = normalized.metaState ?? 0;
+      if (normalized.action !== "up") {
+        append(keyPacket(ACTION_DOWN, normalized.keycode, metaState));
+      }
+      if (normalized.action !== "down") {
+        append(keyPacket(ACTION_UP, normalized.keycode, metaState));
+      }
       break;
     }
     case "text":
@@ -193,10 +231,13 @@ export function compileGesture(
     case "home":
     case "recents":
     case "power":
-      append(keyPacket(ACTION_DOWN, KEY[normalized.type]));
-      append(keyPacket(ACTION_UP, KEY[normalized.type]));
+      pressKey(KEY[normalized.type]);
       break;
   }
 
-  return { gesture: normalized, steps, bytes };
+  return {
+    gesture: normalized,
+    steps,
+    bytes,
+  };
 }

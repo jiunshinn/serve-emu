@@ -1,19 +1,16 @@
 import { expect, test } from "bun:test";
 import { createDeviceService } from "../src/device-service.ts";
-import type { ExecOpts, ExecResult } from "../src/exec.ts";
+import type { ExecOpts } from "../src/exec.ts";
+import { execResult as result } from "./helpers/exec-fake.ts";
 
 type Call = { args: string[]; opts: ExecOpts };
-
-function result<T extends string | Buffer>(stdout: T): ExecResult<T> {
-  return { status: 0, signal: null, stdout, stderr: "", timedOut: false, error: null };
-}
 
 test("every device command runs its adb processes with the caller's signal", async () => {
   const calls: Call[] = [];
   const execText = (async (_cmd: string, args: string[], opts: ExecOpts = {}) => {
     calls.push({ args, opts });
     const shell = args.slice(3).join(" ");
-    if (shell.includes("user-rotation")) return result("lock 1\n");
+    if (shell.includes("user-rotation")) return result("lock 0\n");
     if (shell.includes("font_scale")) return result("1.0\n");
     if (shell.includes("uimode night")) return result("Night mode: yes\n");
     if (shell.includes("settings get global")) return result("1\n");
@@ -39,11 +36,12 @@ test("every device command runs its adb processes with the caller's signal", asy
   await device.network(serial, signal);
   await device.setNetwork(serial, true, signal);
   await device.launchApp(serial, "com.example.app", undefined, signal);
+  await device.openDeepLink(serial, "myapp://home", "com.example.app", signal);
   await device.clearAppData(serial, "com.example.app", signal);
   await device.forceStopApp(serial, "com.example.app", signal);
   await device.grantPermission(serial, "com.example.app", "android.permission.CAMERA", signal);
 
-  expect(calls.length).toBeGreaterThanOrEqual(14);
+  expect(calls.length).toBeGreaterThanOrEqual(15);
   expect(calls.every((call) => call.args[1] === serial)).toBe(true);
   // The point of the service: no adb process runs without the session signal.
   expect(calls.filter((call) => call.opts.signal !== signal)).toEqual([]);

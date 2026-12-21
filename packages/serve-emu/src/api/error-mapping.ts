@@ -1,9 +1,12 @@
 import { AvdManagerError } from "../avd-manager.ts";
-import { commandFailureOf } from "../command-failure.ts";
+import { CameraImageError } from "../camera-images.ts";
+import { commandFailureOf, logApiFailure } from "../command-failure.ts";
 import { ControlInputError } from "../control-input-queue.ts";
 import { SessionChangedError } from "../device-session-context.ts";
 import { FoldableError } from "../foldable.ts";
+import { EmulatorCameraConflictError } from "../emulator.ts";
 import { MultipartUploadError } from "../multipart-upload.ts";
+import { DeviceInUseError } from "../server/contention.ts";
 import { HttpBodyError } from "../request-body.ts";
 import {
   RoutePlaybackApplyError,
@@ -17,6 +20,7 @@ import { UploadManagerError } from "../upload-manager.ts";
 import {
   API_ERROR_STATUS,
   ApiError,
+  apiErrorResponse,
   internalApiError,
   type ApiErrorCode,
 } from "./api-error.ts";
@@ -54,6 +58,12 @@ const FOLDABLE_ERRORS: Record<FoldableError["code"], ApiErrorCode> = {
   unconfirmed: "downstream_failure",
 };
 
+const HTTP_BODY_ERRORS: Partial<Record<HttpBodyError["code"], readonly [ApiErrorCode, string?]>> = {
+  "payload-too-large": ["payload_too_large"],
+  "too-many-body-chunks": ["payload_too_large", "too-many-body-chunks"],
+  "invalid-json": ["invalid_json"],
+};
+
 const message = (err: unknown) =>
   err instanceof Error && err.message ? err.message : String(err);
 
@@ -81,20 +91,19 @@ export function toApiError(
   fallback: ApiErrorFallback = "invalid_request",
 ): ApiError {
   if (err instanceof ApiError) return err;
+  if (err instanceof CameraImageError) return api(err.code === "unavailable" ? "conflict" : "invalid_request", message(err), err, `camera-image-${err.code}`);
+  if (err instanceof EmulatorCameraConflictError) {
+    return api("conflict", "The AVD is already running. Stop it first, then start it again with the requested cameras.", err, "emulator-camera-restart-required");
+  }
   if (err instanceof SessionChangedError) {
     return api("conflict", message(err), err, err.code);
   }
+  if (err instanceof DeviceInUseError) {
+    return api("conflict", message(err), err, "device-in-use");
+  }
   if (err instanceof HttpBodyError) {
-    switch (err.code) {
-      case "payload-too-large":
-        return api("payload_too_large", message(err), err);
-      case "too-many-body-chunks":
-        return api("payload_too_large", message(err), err, err.code);
-      case "invalid-json":
-        return api("invalid_json", message(err), err);
-      default:
-        return api("invalid_request", message(err), err, err.code);
-    }
+    const [code, reason] = HTTP_BODY_ERRORS[err.code] ?? ["invalid_request", err.code];
+    return api(code, message(err), err, reason);
   }
   if (err instanceof MultipartUploadError) {
     return err.code === "upload-write-failed" || err.code === "upload-cleanup-failed"
@@ -153,4 +162,22 @@ export function toApiError(
   return fallback === "internal_error"
     ? internalApiError(err)
     : api("invalid_request", message(err), err);
+}
+
+/**
+ * The documented failure response for any caught error. Server failures are
+ * logged with the request's method and path when given, otherwise with the
+ * public message; the response body carries neither.
+ */
+export function apiFailureResponse(
+  err: unknown,
+  fallback: ApiErrorFallback = "invalid_request",
+  request?: Pick<Request, "method" | "url">,
+): Response {
+  const error = toApiError(err, fallback);
+  if (error.status >= 500) {
+    if (request) logApiFailure(request, error.status, error.message, err);
+    else console.error(`[api] ${error.message}:`, err);
+  }
+  return apiErrorResponse(error);
 }

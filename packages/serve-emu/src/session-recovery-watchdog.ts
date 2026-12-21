@@ -16,6 +16,7 @@ export type SessionRecoveryWatchdogOptions<
   clock?: RecoveryWatchdogClock;
   clients: () => Iterable<TClient>;
   requestReset: (reason: string, nowMs: number) => boolean;
+  shouldRetryAwaiting?: (client: TClient, sourceQuiet: boolean) => boolean;
   startedMs?: number;
 };
 
@@ -27,23 +28,20 @@ export type SourceState = "starting" | "streaming" | "idle" | "stalled";
 
 export type SessionRecoverySnapshot = ReturnType<SessionRecoveryWatchdog<RecoveryClientState>["snapshot"]>;
 
-export const DEFAULT_SESSION_RESET_COOLDOWN_MS = 500;
-export const DEFAULT_SOURCE_STALL_RESET_MS = 2_500;
-export const DEFAULT_RESET_SETTLE_MS = 2_500;
 const FRAME_RUN_GAP_MS = 1_000;
 
 const RECOVERY_DEFAULTS = {
   intervalMs: 1_000,
-  sessionResetCooldownMs: DEFAULT_SESSION_RESET_COOLDOWN_MS,
+  sessionResetCooldownMs: 500,
   firstFrameResetMs: 5_000,
-  sourceStallResetMs: DEFAULT_SOURCE_STALL_RESET_MS,
+  sourceStallResetMs: 2_500,
   /** Cap for the stall threshold when resets keep finding an idle screen. */
   maxSourceStallResetMs: 30_000,
   // Android repeats a static frame up to ten times after a reset. Only a
   // longer burst indicates sustained changes and clears the idle backoff.
   resetBurstFrames: 16,
   awaitingKeyFrameResetMs: 2_500,
-  resetSettleMs: DEFAULT_RESET_SETTLE_MS,
+  resetSettleMs: 2_500,
   maxResetSettleMs: 30_000,
 };
 
@@ -67,6 +65,7 @@ export class SessionRecoveryWatchdog<TClient extends RecoveryClientState> {
   #clock: RecoveryWatchdogClock;
   #clients: () => Iterable<TClient>;
   #requestReset: (reason: string, nowMs: number) => boolean;
+  #shouldRetryAwaiting: SessionRecoveryWatchdogOptions<TClient>["shouldRetryAwaiting"];
   readonly #timing: typeof RECOVERY_DEFAULTS;
   #timer: unknown | null = null;
   #runEpoch = 0;
@@ -86,6 +85,7 @@ export class SessionRecoveryWatchdog<TClient extends RecoveryClientState> {
     this.#clock = options.clock ?? SYSTEM_RECOVERY_WATCHDOG_CLOCK;
     this.#clients = options.clients;
     this.#requestReset = options.requestReset;
+    this.#shouldRetryAwaiting = options.shouldRetryAwaiting;
     this.startedMs = options.startedMs ?? this.#clock.now();
     this.#lastFpsSampleMs = this.startedMs;
     this.#timing = numericOptions(RECOVERY_DEFAULTS, options);
@@ -268,17 +268,27 @@ export class SessionRecoveryWatchdog<TClient extends RecoveryClientState> {
       }
     }
 
-    const awaitingRetry = clients.some((client) => {
+    const sourceQuiet =
+      this.#lastFrameMs === null ||
+      now - this.#lastFrameMs >= this.#timing.sourceStallResetMs;
+    let awaitingRetry = false;
+    for (const client of clients) {
       if (
         !client.awaitingKeyFrame ||
         client.awaitingKeyFrameSinceMs === null
       ) {
-        return false;
+        continue;
       }
       const retryFrom =
         client.lastKeyFrameRequestMs ?? client.awaitingKeyFrameSinceMs;
-      return now - retryFrom >= this.#timing.awaitingKeyFrameResetMs;
-    });
+      if (
+        now - retryFrom >= this.#timing.awaitingKeyFrameResetMs &&
+        (this.#shouldRetryAwaiting?.(client, sourceQuiet) ?? true)
+      ) {
+        awaitingRetry = true;
+        break;
+      }
+    }
     if (awaitingRetry) {
       this.requestVideoReset("client awaiting keyframe");
     }

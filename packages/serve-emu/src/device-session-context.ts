@@ -45,6 +45,7 @@ type ActiveDeviceSessionOpts<TClient extends SessionClient> = {
   applyLocation: (serial: string, fix: GeoFix, signal: AbortSignal) => Promise<void>;
   closeClient?: (client: TClient, code: number, reason: string) => void;
   inputQueue?: ControlInputQueue;
+  recorder?: SessionRecorder;
   now?: () => number;
 };
 
@@ -69,7 +70,7 @@ export class ActiveDeviceSession<
   readonly generation: number;
   readonly scrcpy: ScrcpySession;
   readonly screen: Screen;
-  readonly recorder = new SessionRecorder();
+  readonly recorder: SessionRecorder;
   readonly logcat: LogcatHub;
   readonly inputQueue: ControlInputQueue;
   readonly route: RoutePlayback;
@@ -108,9 +109,11 @@ export class ActiveDeviceSession<
 
   #accessibilitySnapshotCache: {
     snapshot: AccessibilitySnapshot;
-    expiresMs: number;
+    loadedMs: number;
   } | null = null;
   #accessibilitySnapshotInFlight: Promise<AccessibilitySnapshot> | null = null;
+  #captureRevision = 0;
+  #screenRevision = 0;
   #closeClient: (client: TClient, code: number, reason: string) => void;
   #cleanup = new Set<Cleanup>();
   #cleanupTasks = new Set<Promise<unknown>>();
@@ -120,6 +123,7 @@ export class ActiveDeviceSession<
 
   constructor(opts: ActiveDeviceSessionOpts<TClient>) {
     this.serial = opts.serial;
+    this.recorder = opts.recorder ?? new SessionRecorder();
     this.logcat = new LogcatHub(opts.serial);
     this.generation = opts.generation;
     this.scrcpy = opts.scrcpy;
@@ -158,7 +162,6 @@ export class ActiveDeviceSession<
     });
   }
 
-  /** Records a video reset request accepted for `reason` at `nowMs`. */
   noteVideoReset(reason: string, nowMs: number): void {
     this.videoResetRequests++;
     this.lastVideoResetMs = nowMs;
@@ -171,7 +174,6 @@ export class ActiveDeviceSession<
     }
   }
 
-  /** Video resets in the {@link VIDEO_RESET_RATE_WINDOW_MS} before `nowMs`. */
   recentVideoResets(nowMs: number): number {
     const since = nowMs - VIDEO_RESET_RATE_WINDOW_MS;
     return this.#recentVideoResetMs.filter((at) => at > since).length;
@@ -189,6 +191,15 @@ export class ActiveDeviceSession<
     return this.#accessibilitySnapshotInFlight !== null;
   }
 
+  get screenRevision(): number {
+    return this.#screenRevision;
+  }
+
+  invalidateScreen(): void {
+    this.#screenRevision++;
+    this.#accessibilitySnapshotCache = null;
+  }
+
   assertUsable(activeGeneration: number | null = this.generation): void {
     if (this.signal.aborted || activeGeneration !== this.generation) {
       throw new SessionChangedError(this.generation, activeGeneration);
@@ -198,26 +209,35 @@ export class ActiveDeviceSession<
   readAccessibilitySnapshot(
     load: (serial: string, signal: AbortSignal) => Promise<AccessibilitySnapshot>,
     cacheMs = 2_500,
+    afterPending = false,
+    waiter?: AbortSignal,
   ): Promise<AccessibilitySnapshot> {
     this.assertUsable();
-    const now = this.#now();
-    if (
-      this.#accessibilitySnapshotCache &&
-      this.#accessibilitySnapshotCache.expiresMs > now
-    ) {
-      return Promise.resolve(this.#accessibilitySnapshotCache.snapshot);
+    waiter?.throwIfAborted();
+    const cached = this.#accessibilitySnapshotCache;
+    if (cached) {
+      const age = this.#now() - cached.loadedMs;
+      if (age >= 0 && age < cacheMs) {
+        return Promise.resolve(cached.snapshot);
+      }
     }
     if (this.#accessibilitySnapshotInFlight) {
-      return this.#accessibilitySnapshotInFlight;
+      if (!afterPending && this.#captureRevision === this.#screenRevision) {
+        return this.#accessibilitySnapshotInFlight;
+      }
+      // Android permits only one UI automation reader at a time. Wait for the
+      // previous read to drain, then share the next read with other callers.
+      const retry = () => this.readAccessibilitySnapshot(load, cacheMs, false, waiter);
+      return this.#accessibilitySnapshotInFlight.then(retry, retry);
     }
 
+    this.#captureRevision = this.#screenRevision;
     const request = load(this.serial, this.signal)
       .then((snapshot) => {
         this.assertUsable();
-        this.#accessibilitySnapshotCache = {
-          snapshot,
-          expiresMs: this.#now() + cacheMs,
-        };
+        if (this.#captureRevision === this.#screenRevision) {
+          this.#accessibilitySnapshotCache = { snapshot, loadedMs: this.#now() };
+        }
         return snapshot;
       })
       .finally(() => {
@@ -318,6 +338,7 @@ export type ManagedDeviceSession = {
   readonly serial: string;
   readonly generation: number;
   readonly signal: AbortSignal;
+  readonly stoppedByClient?: boolean;
   dispose(reason: string, opts?: DisposeDeviceSessionOpts): Promise<void>;
 };
 
@@ -331,12 +352,20 @@ export class DeviceSessionManager<TContext extends ManagedDeviceSession> {
   #lastGeneration: number;
   #tail: Promise<void> = Promise.resolve();
   #transitionController: AbortController | null = null;
+  #recoveryController: AbortController | null = null;
   #closing = false;
   #closed = false;
+  #allocateGeneration: () => number;
 
-  constructor(initial: TContext) {
+  /**
+   * `allocateGeneration` lets managers that share an upload service draw
+   * from one sequence, so a generation never names two sessions.
+   */
+  constructor(initial: TContext, allocateGeneration?: () => number) {
     this.#current = initial;
     this.#lastGeneration = initial.generation;
+    this.#allocateGeneration =
+      allocateGeneration ?? (() => ++this.#lastGeneration);
   }
 
   get current(): TContext {
@@ -380,19 +409,36 @@ export class DeviceSessionManager<TContext extends ManagedDeviceSession> {
       signal: AbortSignal,
     ) => Promise<TContext>,
     activate?: (context: TContext) => void,
+    recover?: TContext,
+    /** Reopen this context's device if needed; fails once the context is replaced. */
+    restart?: { context: TContext; when: () => boolean },
   ): Promise<TContext> {
-    return this.#enqueue(async () => {
+    // Explicit selection or stop takes precedence over an automatic reopen,
+    // even if scrcpy is still preparing the replacement.
+    this.#cancelRecovery();
+    const recovery = recover ? new AbortController() : null;
+    if (recovery) this.#recoveryController = recovery;
+    const operation = this.#enqueue(async () => {
       if (this.#closing) throw new Error("device session manager is closed");
       const previous = this.#current;
-      if (previous.serial === serial && !previous.signal.aborted) return previous;
+      recovery?.signal.throwIfAborted();
+      if (recover && (previous !== recover || recover.stoppedByClient)) {
+        throw new SessionChangedError(recover.generation, previous.generation);
+      }
+      if (restart && previous !== restart.context) {
+        throw new SessionChangedError(restart.context.generation, previous.generation);
+      }
+      if (previous.serial === serial && !previous.signal.aborted && !restart?.when()) {
+        return previous;
+      }
 
       // Candidate startup happens while the old context remains published. A
       // failed preparation therefore leaves the working device untouched.
-      const transition = new AbortController();
+      const transition = recovery ?? new AbortController();
       this.#transitionController = transition;
       let next: TContext;
       try {
-        next = await prepare(serial, ++this.#lastGeneration, transition.signal);
+        next = await prepare(serial, this.#allocateGeneration(), transition.signal);
       } finally {
         if (this.#transitionController === transition) {
           this.#transitionController = null;
@@ -401,6 +447,10 @@ export class DeviceSessionManager<TContext extends ManagedDeviceSession> {
       if (this.#closing) {
         await next.dispose("server stopped during device switch");
         throw new Error("device session manager is closed");
+      }
+      if (recovery?.signal.aborted) {
+        await next.dispose("automatic recovery superseded");
+        recovery.signal.throwIfAborted();
       }
 
       // Publication is one synchronous assignment. From here on every health
@@ -416,6 +466,11 @@ export class DeviceSessionManager<TContext extends ManagedDeviceSession> {
       await previous.dispose("device switched", { clientCode: 1012 });
       return next;
     });
+    return recovery
+      ? operation.finally(() => {
+          if (this.#recoveryController === recovery) this.#recoveryController = null;
+        })
+      : operation;
   }
 
   stop(
@@ -423,6 +478,7 @@ export class DeviceSessionManager<TContext extends ManagedDeviceSession> {
     reason: string,
     opts: DisposeDeviceSessionOpts = {},
   ): Promise<void> {
+    if (this.isPublished(context)) this.#cancelRecovery();
     return this.#enqueue(async () => {
       this.assertPublished(context);
       await context.dispose(reason, opts);
@@ -431,6 +487,7 @@ export class DeviceSessionManager<TContext extends ManagedDeviceSession> {
 
   close(reason: string): Promise<void> {
     this.#closing = true;
+    this.#cancelRecovery();
     this.#transitionController?.abort(
       new SessionChangedError(this.#current.generation, null),
     );
@@ -449,6 +506,13 @@ export class DeviceSessionManager<TContext extends ManagedDeviceSession> {
         await this.#current.dispose(reason, { clientCode: 1001 });
       }
     });
+  }
+
+  #cancelRecovery(): void {
+    this.#recoveryController?.abort(
+      new SessionChangedError(this.#current.generation, null),
+    );
+    this.#recoveryController = null;
   }
 
   #enqueue<TResult>(operation: () => Promise<TResult>): Promise<TResult> {

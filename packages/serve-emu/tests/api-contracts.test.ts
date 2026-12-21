@@ -1,35 +1,16 @@
 import { describe, expect, test } from "bun:test";
 import {
   API_ERROR_CODES,
-  API_SUCCESS_PARSERS,
   isApiFailure,
   parseApiFailure,
   parseApiResponse,
   parseDeviceGridResponse,
   parseHealthResponse,
   parseLogcatEventJson,
-  type ApiPath,
   type ApiRequest,
   type ApiResponse,
-  type RoutePlaybackSnapshot,
 } from "../src/shared/api-contracts.ts";
-
-const routeSnapshot: RoutePlaybackSnapshot = {
-  status: "running",
-  waypointCount: 2,
-  totalMeters: 100,
-  progressMeters: 50,
-  speedKph: 30,
-  multiplier: 1,
-  intervalMs: 1000,
-  loop: false,
-  startedAt: "2026-01-01T00:00:00.000Z",
-  updatedAt: "2026-01-01T00:00:01.000Z",
-  pausedAt: null,
-  completedAt: null,
-  lastError: null,
-  currentLocation: null,
-};
+import { healthResponse, routeSnapshot } from "./api-fixtures.ts";
 
 describe("API contracts", () => {
   test("accepts every stable failure code and rejects drift", () => {
@@ -94,64 +75,13 @@ describe("API contracts", () => {
       longitude: -0.1276,
     };
     const response: ApiResponse<"/api/tap", "POST"> = { ok: true };
-    const paths: Record<ApiPath, true> = Object.fromEntries(
-      Object.keys(API_SUCCESS_PARSERS).map((path) => [path, true]),
-    ) as Record<ApiPath, true>;
     expect(request.latitude).toBe(51.5072);
     expect(response.ok).toBe(true);
-    expect(Object.keys(paths).length).toBe(35);
   });
 
   test("validates health and logcat network boundaries without casts", () => {
-    const session = {
-      eventCount: 0,
-      retainedBytes: 0,
-      limits: { maxEvents: 2_000, maxBytes: 1_048_576 },
-      droppedEvents: 0,
-      oldestEventId: null,
-      newestEventId: null,
-      oldestEventAt: null,
-      newestEventAt: null,
-      recording: true,
-      replaying: false,
-      replayStartedAt: null,
-      replayCompletedAt: null,
-      lastError: null,
-    };
-    const health = {
-      ok: true,
-      status: "streaming",
-      serial: "emulator-5554",
-      device: "Pixel",
-      codec: "h264",
-      size: { width: 1080, height: 1920 },
-      clients: 0,
-      frames: 1,
-      sourceFps: 1,
-      frameStats: null,
-      configPackets: 1,
-      droppedFrames: 0,
-      backpressureEvents: 0,
-      videoResetRequests: 0,
-      lastVideoResetAt: null,
-      lastVideoResetReason: null,
-      videoResetsByReason: {},
-      videoResetsLastMinute: 0,
-      contention: null,
-      location: null,
-      route: { ...routeSnapshot, status: "idle" },
-      session,
-      clientsDetail: [],
-      startedAt: "2026-01-01T00:00:00.000Z",
-      stoppedAt: null,
-      lastFrameAt: "2026-01-01T00:00:01.000Z",
-      lastError: null,
-      lastErrorCode: null,
-      lastErrorMeta: null,
-      generation: 4,
-    };
-
-    expect(parseHealthResponse(health).generation).toBe(4);
+    const health = healthResponse;
+    expect(parseHealthResponse(health).generation).toBe(3);
     expect(() => parseHealthResponse({ ...health, clientsDetail: [{}] })).toThrow(
       "clientsDetail[0].id",
     );

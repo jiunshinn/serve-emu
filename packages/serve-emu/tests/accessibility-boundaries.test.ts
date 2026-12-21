@@ -45,6 +45,34 @@ describe("accessibility selector boundaries", () => {
     expect(selectorForNode(anonymous, [anonymous])).toEqual({ id: node.id });
   });
 
+  test("skips empty slots when counting matches", () => {
+    const sparse = [node, node, { ...node, id: "9" }];
+    delete sparse[1];
+    expect(findAccessibilityNode(sparse, { text: node.text, index: 1 })).toBe(sparse[2]!);
+  });
+
+  test("requires at least one matcher", () => {
+    expect(() => parseAccessibilitySelector({ index: 0 })).toThrow(
+      "at least one matcher",
+    );
+  });
+
+  test("finds unique, ambiguous, and boolean-narrowed matches", () => {
+    const second = { ...node, id: "8", clickable: false };
+    expect(findAccessibilityNode([node], { resourceId: node.resourceId })).toBe(
+      node,
+    );
+    expect(() => findAccessibilityNode([node, second], { text: node.text })).toThrow(
+      "provide index",
+    );
+    expect(
+      findAccessibilityNode([node, second], { text: node.text, index: 1 }),
+    ).toBe(second);
+    expect(
+      findAccessibilityNode([node, second], { text: node.text, clickable: true }),
+    ).toBe(node);
+  });
+
   test("trims and retains every supported matcher", () => {
     expect(
       parseAccessibilitySelector({

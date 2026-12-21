@@ -59,8 +59,18 @@ export class AppManagementError extends CommandFailureError {
   }
 }
 
-const QUALIFIED_NAME_RE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
+const PACKAGE_RE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
+const PERMISSION_RE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
 const ACTIVITY_RE = /^([A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+|\.?[A-Za-z][A-Za-z0-9_.$]*)(\/[A-Za-z0-9_.$]+)?$/;
+// An RFC 3986 scheme and a non-empty rest. Control characters are rejected so
+// a link stays one argument on the device shell line.
+const DEEP_LINK_RE = /^[A-Za-z][A-Za-z0-9+.-]*:[^\x00-\x1f\x7f]+$/;
+const MAX_DEEP_LINK_LENGTH = 4096;
+const UNRESOLVED_INTENT_RE = /unable to resolve Intent/;
+
+function output(stdout: string, stderr: string): string {
+  return `${stdout}${stderr}`.trim();
+}
 
 async function adb(
   serial: string,
@@ -76,7 +86,7 @@ async function adb(
     execText: deps.execText,
   });
   throwIfAdbAborted(deps.signal, "The operation was aborted");
-  const text = `${result.stdout}${result.stderr}`.trim();
+  const text = output(result.stdout, result.stderr);
   if (!adbSucceeded(result)) {
     const failure = adbCommandFailure(adbOperation(args), result);
     const fallback = result.timedOut
@@ -91,7 +101,12 @@ async function adb(
   return { ok: true, output: text };
 }
 
-function shell(serial: string, deps: AdbDeps, ...args: string[]) {
+/** Runs one device shell command with the standard 30 s action timeout. */
+function shellAdb(
+  serial: string,
+  args: string[],
+  deps: AdbDeps,
+): Promise<AppActionResult> {
   return adb(serial, ["shell", ...args], 30_000, deps);
 }
 
@@ -103,7 +118,7 @@ function validate(value: unknown, name: string, pattern: RegExp): string {
 }
 
 export function packageName(value: unknown): string {
-  return validate(value, "packageName", QUALIFIED_NAME_RE);
+  return validate(value, "packageName", PACKAGE_RE);
 }
 
 export function activityName(value: unknown): string {
@@ -111,7 +126,14 @@ export function activityName(value: unknown): string {
 }
 
 export function permissionName(value: unknown): string {
-  return validate(value, "permission", QUALIFIED_NAME_RE);
+  return validate(value, "permission", PERMISSION_RE);
+}
+
+function deepLinkUrl(value: unknown): string {
+  if (typeof value === "string" && value.trim().length > MAX_DEEP_LINK_LENGTH) {
+    throw new Error(`url must be at most ${MAX_DEEP_LINK_LENGTH} characters`);
+  }
+  return validate(value, "url", DEEP_LINK_RE);
 }
 
 export async function installApk(
@@ -152,41 +174,53 @@ export async function importMediaFile(
     kind === "image" ? "/sdcard/Pictures" : kind === "video" ? "/sdcard/Movies" : "/sdcard/Download";
   const remotePath = `${remoteDir}/${filename}`;
   const partialPath = `${remoteDir}/.serve-emu-${uploadId}-${filename}.part`;
+  let committed = false;
+  let operationFailure: unknown;
   try {
-    await shell(serial, dependencies, "mkdir", "-p", shellQuote(remoteDir));
+    await shellAdb(serial, ["mkdir", "-p", shellQuote(remoteDir)], dependencies);
     await adb(serial, ["push", file.path, partialPath], 120_000, dependencies);
-    await shell(serial, dependencies, "mv", "-f", shellQuote(partialPath), shellQuote(remotePath));
-  } catch (operationFailure) {
-    // Cleanup must run even when the caller cancelled the transfer.
-    try {
-      await adb(serial, ["shell", "rm", "-f", shellQuote(partialPath)], 5_000, {
-        ...dependencies,
-        signal: undefined,
-      });
-    } catch (cleanupError) {
-      const errors = [operationFailure, cleanupError].filter((error) => error !== undefined);
-      throw new AppManagementError(
-        "adb-cleanup-failed",
-        `failed to remove partial upload ${partialPath}`,
-        { cause: new AggregateError(errors) },
-      );
+    await shellAdb(
+      serial, ["mv", "-f", shellQuote(partialPath), shellQuote(remotePath)], dependencies);
+    committed = true;
+    await shellAdb(serial, [
+      "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
+      "-d", shellQuote(`file://${remotePath}`),
+    ], dependencies);
+    return {
+      ok: true,
+      output: `Imported ${file.filename} to ${remotePath}`,
+      path: remotePath,
+      kind,
+    };
+  } catch (error) {
+    operationFailure = error;
+    throw error;
+  } finally {
+    if (!committed) {
+      try {
+        // Without the call's signal: an aborted import still removes its
+        // partial file.
+        await adb(
+          serial,
+          ["shell", "rm", "-f", shellQuote(partialPath)],
+          5_000,
+          { ...dependencies, signal: undefined },
+        );
+      } catch (cleanupError) {
+        throw new AppManagementError(
+          "adb-cleanup-failed",
+          `failed to remove partial upload ${partialPath}`,
+          {
+            cause: new AggregateError(
+              [operationFailure, cleanupError].filter(
+                (error) => error !== undefined,
+              ),
+            ),
+          },
+        );
+      }
     }
-    throw operationFailure;
   }
-
-  // The rename committed the file. A failed broadcast must not remove it.
-  await shell(
-    serial,
-    dependencies,
-    "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE",
-    "-d", shellQuote(`file://${remotePath}`),
-  );
-  return {
-    ok: true,
-    output: `Imported ${file.filename} to ${remotePath}`,
-    path: remotePath,
-    kind,
-  };
 }
 
 export function launchApp(
@@ -199,13 +233,67 @@ export function launchApp(
   if (activity) {
     const act = activityName(activity);
     const component = act.includes("/") ? act : `${pkg}/${act}`;
-    return shell(serial, dependencies, "am", "start", "-n", shellQuote(component));
+    return shellAdb(
+      serial, ["am", "start", "-n", shellQuote(component)], dependencies);
   }
-  return shell(
-    serial,
-    dependencies,
+  return shellAdb(serial, [
     "monkey", "-p", shellQuote(pkg), "-c", "android.intent.category.LAUNCHER", "1",
-  );
+  ], dependencies);
+}
+
+/** A failed VIEW intent; a link no activity takes gets its own public message. */
+function deepLinkFailure(output: string, cause?: unknown): AppManagementError {
+  return new AppManagementError("adb-failed", output, {
+    cause,
+    publicMessage: UNRESOLVED_INTENT_RE.test(output)
+      ? "no app on the device handles the link"
+      : "adb shell am failed",
+  });
+}
+
+/**
+ * Opens `url` with a VIEW intent, the command Android's deep-link testing docs
+ * use. `-W` waits for the launch, so `output` names the activity that took the
+ * link and a following screenshot shows it. With `packageName`, only that app
+ * can take the link and the app chooser does not open.
+ */
+export async function openDeepLink(
+  serial: string,
+  urlValue: string,
+  packageNameValue?: string,
+  dependencies: AppManagementDependencies = {},
+): Promise<AppActionResult> {
+  const url = deepLinkUrl(urlValue);
+  const pkg =
+    packageNameValue === undefined ? undefined : packageName(packageNameValue);
+  const args = [
+    "shell",
+    "am",
+    "start",
+    "-W",
+    "-a",
+    "android.intent.action.VIEW",
+    "-d",
+    shellQuote(url),
+    ...(pkg ? [shellQuote(pkg)] : []),
+  ];
+  let result: AppActionResult;
+  try {
+    result = await adb(serial, args, 30_000, dependencies);
+  } catch (error) {
+    if (
+      error instanceof AppManagementError &&
+      error.code === "adb-failed" &&
+      UNRESOLVED_INTENT_RE.test(error.message)
+    ) {
+      throw deepLinkFailure(error.message, error);
+    }
+    throw error;
+  }
+  // Devices without adb's shell protocol always exit 0, so the activity
+  // manager's own error line also means the launch failed.
+  if (/^Error:/m.test(result.output)) throw deepLinkFailure(result.output);
+  return result;
 }
 
 export function clearAppData(
@@ -213,7 +301,8 @@ export function clearAppData(
   packageNameValue: string,
   dependencies: AppManagementDependencies = {},
 ): Promise<AppActionResult> {
-  return shell(serial, dependencies, "pm", "clear", shellQuote(packageName(packageNameValue)));
+  return shellAdb(
+    serial, ["pm", "clear", shellQuote(packageName(packageNameValue))], dependencies);
 }
 
 export function forceStopApp(
@@ -221,7 +310,8 @@ export function forceStopApp(
   packageNameValue: string,
   dependencies: AppManagementDependencies = {},
 ): Promise<AppActionResult> {
-  return shell(serial, dependencies, "am", "force-stop", shellQuote(packageName(packageNameValue)));
+  return shellAdb(
+    serial, ["am", "force-stop", shellQuote(packageName(packageNameValue))], dependencies);
 }
 
 export function grantPermission(
@@ -230,11 +320,8 @@ export function grantPermission(
   permissionValue: string,
   dependencies: AppManagementDependencies = {},
 ): Promise<AppActionResult> {
-  return shell(
-    serial,
-    dependencies,
-    "pm", "grant",
-    shellQuote(packageName(packageNameValue)),
+  return shellAdb(serial, [
+    "pm", "grant", shellQuote(packageName(packageNameValue)),
     shellQuote(permissionName(permissionValue)),
-  );
+  ], dependencies);
 }

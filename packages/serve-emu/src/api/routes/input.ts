@@ -1,6 +1,6 @@
 import { parseGesture, type Gesture } from "../../input.ts";
 import { shouldRecordPayload } from "../../session-api.ts";
-import { isRecord } from "../../shared/validation.ts";
+import { isRecord } from "../../shared/validate.ts";
 import { objectPayload, postJson, type Route } from "./helpers.ts";
 
 function requestGesture(type: Gesture["type"], payload: unknown): Gesture {

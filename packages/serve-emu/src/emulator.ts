@@ -1,11 +1,11 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { constants, existsSync } from "node:fs";
+import { access, stat } from "node:fs/promises";
+import { createServer } from "node:net";
+import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { listAllDevices } from "./adb.ts";
 import {
-  abortError,
-  watchAbort,
   adbCommandFailure,
   adbSucceeded,
   runAdb,
@@ -13,6 +13,7 @@ import {
   type AdbDeps,
 } from "./adb-command.ts";
 import { CommandFailureError } from "./command-failure.ts";
+import { createCameraImages, type CameraImages } from "./camera-images.ts";
 import type { Device } from "./shared/api-contracts.ts";
 import { execText, type ExecResult } from "./exec.ts";
 
@@ -20,6 +21,7 @@ export type EmulatorLaunch = {
   serial: string;
   proc: ChildProcess | null;
   ownsProcess: boolean;
+  cameras?: CameraImages;
   /**
    * Stops an emulator this launch started (`emu kill`, then SIGTERM, then
    * SIGKILL after a grace period) and resolves once the process has exited.
@@ -42,6 +44,7 @@ export type StartEmulatorOpts = {
   emulatorPath?: string;
   port?: number;
   restartAvd?: boolean;
+  hostCapture?: boolean;
   bootTimeoutMs?: number;
   /**
    * Emulator `-gpu` mode. Defaults to `host` because the AVD's own `auto`
@@ -114,18 +117,11 @@ export type EmulatorRuntimeDependencies = EmulatorResolverDependencies & {
   now?: () => number;
 };
 
-function execSucceeded(result: ExecResult<string>): boolean {
-  return result.status === 0 && result.error === null;
-}
-
-function execFailure(result: ExecResult<string>): string {
-  return (
-    result.stderr.trim() ||
-    result.error?.message ||
-    result.stdout.trim() ||
-    "unknown error"
-  );
-}
+const execFailure = (result: ExecResult<string>): string =>
+  result.stderr.trim() ||
+  result.error?.message ||
+  result.stdout.trim() ||
+  "unknown error";
 
 let emulatorResolutionCache: {
   key: string;
@@ -172,35 +168,36 @@ export async function resolveEmulator(
   const runExec = dependencies.execText ?? execText;
   const pathExists = dependencies.existsSync ?? existsSync;
   const resolution = (async () => {
-    const pathProbe = await runExec("emulator", ["-version"], {
+    const probe = await runExec("emulator", ["-version"], {
       timeout: 5_000,
       maxBuffer: 64 * 1024,
     });
-    if (
-      (pathProbe.status === 0 && !pathProbe.error) ||
-      pathProbe.error?.message.includes("EPIPE")
-    ) {
+    if ((probe.status === 0 && !probe.error) || probe.error?.message.includes("EPIPE")) {
       return "emulator";
     }
-
     for (const candidate of sdkEmulatorCandidates(env)) {
       if (pathExists(candidate)) return candidate;
     }
-
     throw new Error(
       "Could not find Android Emulator. Put `emulator` on PATH or set ANDROID_HOME / ANDROID_SDK_ROOT.",
-      { cause: pathProbe.error ?? undefined },
+      { cause: probe.error ?? undefined },
     );
   })();
   emulatorResolutionCache = { key: cacheKey, resolution };
-  try {
-    return await resolution;
-  } catch (error) {
-    if (emulatorResolutionCache?.resolution === resolution) {
-      emulatorResolutionCache = null;
-    }
+  return resolution.catch((error: unknown) => {
+    if (emulatorResolutionCache?.resolution === resolution) emulatorResolutionCache = null;
     throw error;
-  }
+  });
+}
+
+/** The failure of one `emulator` command, named by that command. */
+function emulatorFailure(command: string, r: ExecResult<string>): CommandFailureError {
+  return new CommandFailureError(
+    "emulator-failed",
+    `emulator ${command} failed`,
+    execFailure(r),
+    { cause: r.error ?? undefined },
+  );
 }
 
 async function listAvdsWithEmulator(
@@ -211,18 +208,8 @@ async function listAvdsWithEmulator(
     timeout: 5_000,
     maxBuffer: 1024 * 1024,
   });
-  if (!execSucceeded(r)) {
-    throw new CommandFailureError(
-      "emulator-failed",
-      "emulator -list-avds failed",
-      execFailure(r),
-      { cause: r.error ?? undefined },
-    );
-  }
-  return r.stdout
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
+  if (!adbSucceeded(r)) throw emulatorFailure("-list-avds", r);
+  return r.stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 }
 
 export async function listAvds(
@@ -243,62 +230,66 @@ const WEBCAM_LIST_LINE = /Camera '(webcam\d+)' is connected to device '(.*)' on 
 async function listWebcamsWithEmulator(
   emulator: string,
   runExec: typeof execText = execText,
+  signal?: AbortSignal,
 ): Promise<HostWebcam[]> {
   const r = await runExec(emulator, ["-webcam-list"], {
     timeout: 10_000,
     maxBuffer: 64 * 1024,
+    signal,
   });
-  if (!execSucceeded(r)) {
-    throw new Error(
-      `emulator -webcam-list failed: ${execFailure(r)}`,
-      { cause: r.error ?? undefined },
-    );
-  }
+  if (!adbSucceeded(r)) throw emulatorFailure("-webcam-list", r);
   return r.stdout.split(/\r?\n/).flatMap((line) => {
     const match = line.match(WEBCAM_LIST_LINE);
     return match ? [{ name: match[1], device: match[2] }] : [];
   });
 }
 
-/** Host webcams the emulator can assign to `-camera-back` or `-camera-front`. */
 export async function listWebcams(
   emulatorPath?: string,
   dependencies: EmulatorResolverDependencies = {},
+  signal?: AbortSignal,
 ): Promise<HostWebcam[]> {
+  const runExec = dependencies.execText ?? execText;
+  const exec = signal
+    ? ((command, args, options) => runExec(command, args, { ...options, signal })) as typeof execText
+    : runExec;
   return listWebcamsWithEmulator(
-    await resolveEmulator(emulatorPath, dependencies),
-    dependencies.execText,
+    await resolveEmulator(emulatorPath, { ...dependencies, execText: exec }),
+    exec,
+    signal,
   );
 }
 
+const CAMERA_MODES: Record<CameraDirection, string> = {
+  back: "webcam<N>, emulated, uploaded, virtualscene, environment, none",
+  front: "webcam<N>, emulated, uploaded, environment, none",
+};
+
 function validateCameraMode(direction: CameraDirection, mode: string): void {
   if (
-    NAMED_CAMERA_MODES.has(mode) ||
+    mode === "uploaded" || NAMED_CAMERA_MODES.has(mode) ||
     (direction === "back" && mode === "virtualscene") ||
     WEBCAM_MODE.test(mode) ||
     FILE_CAMERA_MODE.test(mode)
   ) {
     return;
   }
-  const modes =
-    direction === "back"
-      ? "webcam<N>, emulated, virtualscene, environment, none"
-      : "webcam<N>, emulated, environment, none";
   throw new Error(
-    `--camera-${direction} must be one of ${modes}, or videofile:/imagefile:/image360:<path> (got "${mode}").`,
+    `--camera-${direction} must be one of ${CAMERA_MODES[direction]}, or videofile:/imagefile:/image360:<path> (got "${mode}").`,
   );
 }
 
 /** Validate camera modes before anything boots or restarts. */
-function cameraArgs(opts: StartEmulatorOpts): string[] {
+export function cameraArgs(opts: Pick<StartEmulatorOpts, "cameraBack" | "cameraFront">, allowFiles = true): string[] {
   const args: string[] = [];
-  if (opts.cameraBack !== undefined) {
-    validateCameraMode("back", opts.cameraBack);
-    args.push("-camera-back", opts.cameraBack);
+  if (!allowFiles && [opts.cameraBack, opts.cameraFront].some((mode) => mode !== undefined && FILE_CAMERA_MODE.test(mode))) {
+    throw new Error("File camera modes are only available from the CLI.");
   }
-  if (opts.cameraFront !== undefined) {
-    validateCameraMode("front", opts.cameraFront);
-    args.push("-camera-front", opts.cameraFront);
+  for (const direction of ["back", "front"] as const) {
+    const mode = direction === "back" ? opts.cameraBack : opts.cameraFront;
+    if (mode === undefined) continue;
+    validateCameraMode(direction, mode);
+    args.push(`-camera-${direction}`, mode);
   }
   // The emulator hands each webcam to one camera and leaves the other empty.
   if (opts.cameraBack === opts.cameraFront && WEBCAM_MODE.test(opts.cameraBack ?? "")) {
@@ -307,6 +298,23 @@ function cameraArgs(opts: StartEmulatorOpts): string[] {
     );
   }
   return args;
+}
+
+async function resolveCameraFiles(args: string[]): Promise<void> {
+  for (let i = 0; i < args.length; i += 2) {
+    const mode = args[i + 1]!;
+    if (!FILE_CAMERA_MODE.test(mode)) continue;
+    const separator = mode.indexOf(":");
+    const path = mode.slice(separator + 1);
+    const absolute = resolve(path);
+    try {
+      if (!(await stat(absolute)).isFile()) throw new Error("not a regular file");
+      await access(absolute, constants.R_OK);
+    } catch (cause) {
+      throw new Error(`-${args[i]} file "${path}" must exist and be a readable regular file.`, { cause });
+    }
+    args[i + 1] = `${mode.slice(0, separator + 1)}${absolute}`;
+  }
 }
 
 /**
@@ -332,14 +340,6 @@ async function assertWebcamsConnected(
   }
 }
 
-function avdName(avd: string): string {
-  return avd.startsWith("@") ? avd.slice(1) : avd;
-}
-
-function emulatorAvdArg(avd: string): string {
-  return avd.startsWith("@") ? avd : `@${avd}`;
-}
-
 async function usedEmulatorPorts(
   readDevices: typeof listAllDevices = listAllDevices,
 ): Promise<Set<number>> {
@@ -351,52 +351,52 @@ async function usedEmulatorPorts(
   return ports;
 }
 
-// A launch holds the port until adb lists it. Check and reserve without an
-// intervening await, even when the caller requested a specific port.
+// Ports picked by launches in this process that have not registered with adb
+// yet. Two concurrent launches would otherwise both pick the first free port.
 const reservedPorts = new Set<number>();
 
-async function reserveEmulatorPort(
-  requested: number | undefined,
-  dependencies: EmulatorRuntimeDependencies,
+/** Claims `port`, or the first free even port when it is undefined. */
+async function reservePort(
+  port: number | undefined,
+  dependencies: Pick<EmulatorRuntimeDependencies, "execText" | "listAllDevices">,
 ): Promise<number> {
+  if (port !== undefined) validateEmulatorPort(port);
   const used = await usedEmulatorPorts(dependencies.listAllDevices);
-  for (let port = requested ?? 5554; port <= (requested ?? 5682); port += 2) {
-    if (used.has(port) || reservedPorts.has(port)) continue;
+  const free = (candidate: number) => !used.has(candidate) && !reservedPorts.has(candidate);
+  if (port === undefined) {
+    for (let candidate = 5554; candidate <= 5682; candidate += 2) {
+      if (free(candidate)) {
+        reservedPorts.add(candidate);
+        return candidate;
+      }
+    }
+    throw new Error("No available emulator console ports in the 5554-5682 range.");
+  }
+  if (free(port)) {
     reservedPorts.add(port);
     return port;
   }
-  if (requested === undefined) {
-    throw new Error("No available emulator console ports in the 5554-5682 range.");
-  }
-  const serial = `emulator-${requested}`;
-  const owner = used.has(requested) ? await runningAvdName(serial, dependencies) : null;
+  const owner = used.has(port) ? await runningAvdName(`emulator-${port}`, dependencies) : null;
   throw new Error(
-    `--emulator-port ${requested} is already in use by ${serial}` +
+    `--emulator-port ${port} is already in use by emulator-${port}` +
       (owner ? ` (AVD "${owner}")` : "") +
       ". Pick another port or omit --emulator-port.",
   );
 }
 
-function adb(
-  serial: string,
-  args: string[],
-  deps: AdbDeps,
-): Promise<ExecResult<string>> {
-  return runAdb(serial, args, {
+function validateEmulatorPort(port: number): void {
+  if (!Number.isInteger(port) || port < 5554 || port > 5682 || port % 2 !== 0) {
+    throw new Error("--emulator-port must be an even integer from 5554 through 5682.");
+  }
+}
+
+/** A short adb command for an emulator console or device property. */
+const adb = (serial: string, args: string[], deps: AdbDeps) =>
+  runAdb(serial, args, {
     timeout: 5_000,
     signal: deps.signal,
     execText: deps.execText,
   });
-}
-
-function parseEmuAvdName(stdout: string): string | null {
-  return (
-    stdout
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .find((line) => line && line !== "OK" && !line.startsWith("KO:")) ?? null
-  );
-}
 
 async function runningAvdName(
   serial: string,
@@ -404,7 +404,8 @@ async function runningAvdName(
 ): Promise<string | null> {
   const fromConsole = await adb(serial, ["emu", "avd", "name"], deps);
   if (adbSucceeded(fromConsole)) {
-    const name = parseEmuAvdName(fromConsole.stdout);
+    const lines = fromConsole.stdout.split(/\r?\n/).map((line) => line.trim());
+    const name = lines.find((line) => line && line !== "OK" && !line.startsWith("KO:"));
     if (name) return name;
   }
 
@@ -413,7 +414,12 @@ async function runningAvdName(
     ["shell", "getprop", "ro.boot.qemu.avd_name"],
     deps,
   );
-  return adbSucceeded(fromProp) ? fromProp.stdout.trim() || null : null;
+  if (adbSucceeded(fromProp)) {
+    const name = fromProp.stdout.trim();
+    if (name) return name;
+  }
+
+  return null;
 }
 
 export async function resolveRunningAvds(
@@ -440,15 +446,6 @@ export async function listRunningAvds(
   return resolveRunningAvds(snapshot, dependencies);
 }
 
-async function findRunningAvd(
-  name: string,
-  dependencies: Pick<EmulatorRuntimeDependencies, "execText" | "listAllDevices"> = {},
-): Promise<RunningAvd | null> {
-  return (await listRunningAvds(undefined, dependencies)).find(
-    (running) => running.avd === name,
-  ) ?? null;
-}
-
 export async function stopEmulator(
   serial: string,
   deps: AdbDeps = {},
@@ -457,32 +454,45 @@ export async function stopEmulator(
   if (!adbSucceeded(r)) throw adbCommandFailure("adb emu kill", r);
 }
 
+/** Polls `step` until it returns true, the deadline passes, or `signal` aborts. */
+async function pollUntil(
+  timeoutMs: number,
+  dependencies: Pick<EmulatorRuntimeDependencies, "sleep" | "now">,
+  signal: AbortSignal | undefined,
+  intervalMs: number,
+  step: () => Promise<boolean>,
+): Promise<boolean> {
+  const now = dependencies.now ?? Date.now;
+  const pause = dependencies.sleep ?? sleep;
+  const startedAt = now();
+  while (now() - startedAt < timeoutMs) {
+    throwIfAborted(signal);
+    if (await step()) return true;
+    await pause(intervalMs);
+  }
+  return false;
+}
+
 async function waitForEmulatorExit(
   serial: string,
   timeoutMs = 30_000,
   dependencies: Pick<EmulatorRuntimeDependencies, "listAllDevices" | "sleep" | "now"> = {},
   signal?: AbortSignal,
 ): Promise<void> {
-  const now = dependencies.now ?? Date.now;
-  const pause = dependencies.sleep ?? sleep;
   const readDevices = dependencies.listAllDevices ?? listAllDevices;
-  const startedAt = now();
-  while (now() - startedAt < timeoutMs) {
-    // Shutdown waits for a launch to settle, so do not sit out the timeout.
-    throwIfAborted(signal);
-    if (!(await readDevices()).some((device) => device.serial === serial)) return;
-    await pause(500);
-  }
-  throw new CommandFailureError(
-    "emulator-failed",
-    `Timed out waiting for ${serial} to stop.`,
+  const stopped = await pollUntil(timeoutMs, dependencies, signal, 500, async () =>
+    !(await readDevices()).some((device) => device.serial === serial),
   );
+  if (!stopped) {
+    throw new CommandFailureError("emulator-failed", `Timed out waiting for ${serial} to stop.`);
+  }
 }
 
-const LAUNCH_ABORTED = "emulator launch aborted";
-
 function throwIfAborted(signal: AbortSignal | undefined): void {
-  if (signal?.aborted) throw abortError(signal, LAUNCH_ABORTED);
+  if (!signal?.aborted) return;
+  throw signal.reason instanceof Error
+    ? signal.reason
+    : new Error("emulator launch aborted");
 }
 
 async function waitForBoot(
@@ -493,40 +503,29 @@ async function waitForBoot(
   dependencies: Pick<EmulatorRuntimeDependencies, "execText" | "sleep" | "now"> = {},
   signal?: AbortSignal,
 ): Promise<void> {
-  const now = dependencies.now ?? Date.now;
-  const pause = dependencies.sleep ?? sleep;
-  const startedAt = now();
   let nameUnreadable = false;
-  while (now() - startedAt < timeoutMs) {
-    throwIfAborted(signal);
+  const booted = await pollUntil(timeoutMs, dependencies, signal, 1_000, async () => {
     if (hasExited(proc)) {
       throw new CommandFailureError(
         "emulator-failed",
         `emulator exited before boot completed (code ${proc.exitCode ?? "null"})`,
       );
     }
-
     const state = await adb(serial, ["get-state"], dependencies);
-    if (adbSucceeded(state) && state.stdout.trim() === "device") {
-      const boot = await adb(
-        serial,
-        ["shell", "getprop", "sys.boot_completed"],
-        dependencies,
-      );
-      if (adbSucceeded(boot) && boot.stdout.trim() === "1") {
-        // Another emulator that was already booted on this port also answers
-        // here; only the requested AVD counts as ours. An unreadable name
-        // (an adb timeout while the device settles) is not a verdict either
-        // way, so keep polling until the boot timeout.
-        const running = await runningAvdName(serial, dependencies);
-        if (running === avd) return;
-        if (running !== null) throw new EmulatorIdentityError(serial, avd, running);
-        nameUnreadable = true;
-      }
-    }
-
-    await pause(1_000);
-  }
+    if (!adbSucceeded(state) || state.stdout.trim() !== "device") return false;
+    const boot = await adb(serial, ["shell", "getprop", "sys.boot_completed"], dependencies);
+    if (!adbSucceeded(boot) || boot.stdout.trim() !== "1") return false;
+    // Another emulator that was already booted on this port also answers here;
+    // only the requested AVD counts as ours. An unreadable name (an adb
+    // timeout while the device settles) is not a verdict either way, so keep
+    // polling until the boot timeout.
+    const running = await runningAvdName(serial, dependencies);
+    if (running === avd) return true;
+    if (running !== null) throw new EmulatorIdentityError(serial, avd, running);
+    nameUnreadable = true;
+    return false;
+  });
+  if (booted) return;
 
   throw new CommandFailureError(
     "emulator-failed",
@@ -535,6 +534,8 @@ async function waitForBoot(
       : `Timed out waiting for ${serial} to boot.`,
   );
 }
+
+export class EmulatorCameraConflictError extends Error {}
 
 /** The booted emulator on the launch's port is another AVD, which is left running. */
 class EmulatorIdentityError extends Error {
@@ -554,19 +555,22 @@ export async function startEmulator(
   const runExec = dependencies.execText ?? execText;
   const camera = cameraArgs(opts);
   const emulator = await resolveEmulator(opts.emulatorPath, dependencies);
-  const name = avdName(opts.avd);
+  const name = opts.avd.startsWith("@") ? opts.avd.slice(1) : opts.avd;
   const avds = await listAvdsWithEmulator(emulator, runExec);
   if (!avds.includes(name)) {
     const available = avds.length ? avds.join(", ") : "(none)";
     throw new Error(`Unknown AVD "${name}". Available AVDs: ${available}`);
   }
   await assertWebcamsConnected(emulator, opts, runExec);
+  await resolveCameraFiles(camera);
 
-  const running = await findRunningAvd(name, dependencies);
+  const running = (await listRunningAvds(undefined, dependencies)).find(
+    (entry) => entry.avd === name,
+  );
   if (running) {
     if (!opts.restartAvd) {
       if (camera.length) {
-        throw new Error(
+        throw new EmulatorCameraConflictError(
           `AVD "${name}" is already running as ${running.serial}, and the emulator picks cameras at boot. Add --restart-avd to relaunch it with the requested camera.`,
         );
       }
@@ -581,15 +585,18 @@ export async function startEmulator(
     await waitForEmulatorExit(running.serial, 30_000, dependencies, opts.signal);
   }
 
-  const requested = opts.port;
-  if (requested !== undefined && (
-    !Number.isInteger(requested) || requested < 5554 || requested > 5682 || requested % 2 !== 0
-  )) {
-    throw new Error("--emulator-port must be an even integer from 5554 through 5682.");
-  }
-  const port = await reserveEmulatorPort(requested, dependencies);
+  const port = await reservePort(opts.port, dependencies);
+  let cameras: CameraImages | undefined;
   try {
-    return await launchOnPort(port, name, emulator, camera, opts, dependencies);
+    cameras = await createCameraImages(name, opts.cameraBack, opts.cameraFront);
+    const owned = cameras;
+    const launch = await launchOnPort(port, name, emulator, owned.args(camera), opts, dependencies);
+    const stop = async () => { try { await launch.stop(); } finally { await owned.cleanup(); } };
+    launch.proc?.once("exit", () => { void owned.cleanup().catch(() => {}); });
+    return { ...launch, cameras: owned, stop };
+  } catch (error) {
+    await cameras?.cleanup();
+    throw error;
   } finally {
     // Booted emulators are listed by adb, so the reservation is no longer needed.
     reservedPorts.delete(port);
@@ -604,10 +611,25 @@ async function launchOnPort(
   opts: StartEmulatorOpts,
   dependencies: EmulatorRuntimeDependencies,
 ): Promise<EmulatorLaunch> {
-  const args = [emulatorAvdArg(name), "-port", String(port)];
+  const args = [name.startsWith("@") ? name : `@${name}`, "-port", String(port)];
   if (opts.gpu) args.push("-gpu", opts.gpu);
   if (opts.window === false) args.push("-no-window");
   args.push(...camera);
+  if (opts.hostCapture && process.platform === "darwin") {
+    const grpcPort = await new Promise<number>((resolve, reject) => {
+      const listener = createServer();
+      listener.once("error", reject);
+      listener.listen(0, "127.0.0.1", () => {
+        const address = listener.address();
+        listener.close((error) => {
+          if (error) reject(error);
+          else if (address && typeof address !== "string") resolve(address.port);
+          else reject(new Error("Could not allocate emulator gRPC port"));
+        });
+      });
+    });
+    args.push("-grpc", String(grpcPort), "-grpc-use-token");
+  }
 
   throwIfAborted(opts.signal);
   const proc = (dependencies.spawn ?? spawn)(emulator, args, {
@@ -651,17 +673,40 @@ async function launchOnPort(
   };
 
   const { signal } = opts;
-  const abort = signal && watchAbort(signal, LAUNCH_ABORTED);
+  let onAbort: (() => void) | undefined;
+  const aborted = new Promise<never>((_, reject) => {
+    if (!signal) return;
+    onAbort = () =>
+      reject(
+        signal.reason instanceof Error
+          ? signal.reason
+          : new Error("emulator launch aborted"),
+      );
+    if (signal.aborted) onAbort();
+    else signal.addEventListener("abort", onAbort, { once: true });
+  });
+  void aborted.catch(() => {});
+
   try {
-    const boot = waitForBoot(serial, name, proc, opts.bootTimeoutMs ?? 120_000, dependencies, signal);
-    await Promise.race(abort ? [boot, spawnError, abort.promise] : [boot, spawnError]);
+    await Promise.race([
+      waitForBoot(
+        serial,
+        name,
+        proc,
+        opts.bootTimeoutMs ?? 120_000,
+        dependencies,
+        signal,
+      ),
+      spawnError,
+      aborted,
+    ]);
     confirmed = true;
     return { serial, proc, ownsProcess: true, stop };
   } catch (err) {
     await stop();
     throw err;
   } finally {
-    abort?.dispose();
+    if (onAbort) signal?.removeEventListener("abort", onAbort);
   }
 }
 

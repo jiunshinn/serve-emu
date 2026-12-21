@@ -1,6 +1,6 @@
+import { StreamWriter } from "./stream-writer.ts";
 import type { Socket } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
-import { StreamWriter } from "./stream-writer.ts";
 import {
   compileGesture,
   type ControlStep,
@@ -10,6 +10,10 @@ import {
 
 const DEFAULT_CONTROL_QUEUE_MAX_DEPTH = 128;
 const DEFAULT_CONTROL_QUEUE_MAX_BYTES = 1024 * 1024;
+// Bound release reservations separately so held keys cannot block touches.
+const MAX_HELD_KEYS = 16;
+// Leave one of scrcpy's ten pointer slots for a tap or swipe.
+export const MAX_HELD_POINTERS = 9;
 // Priority packets coalesce by key, so this only bounds distinct keys.
 const MAX_PRIORITY_ENTRIES = 8;
 
@@ -76,7 +80,8 @@ function closedError(code: "control-queue-closed" | "control-writer-closed", rea
 }
 
 export class SocketControlWriter extends StreamWriter implements ControlBinaryWriter {
-  constructor(readonly socket: Socket) {
+  constructor(readonly socket: Socket, private readonly writeTimeoutMs = 5000) {
+    positiveInteger(writeTimeoutMs, "writeTimeoutMs");
     super(
       socket,
       (err) => controlFailure("control-writer-error", "scrcpy control write failed", err),
@@ -93,17 +98,40 @@ export class SocketControlWriter extends StreamWriter implements ControlBinaryWr
     }
   }
 
+  override async write(packet: Buffer, signal: AbortSignal): Promise<void> {
+    const timer = setTimeout(() => {
+      const error = new ControlInputError(
+        "control-writer-error",
+        "scrcpy control write timed out. Input delivery is uncertain.",
+      );
+      // Retire the socket so a late write cannot overlap the next gesture.
+      this.fail(error);
+      this.socket.destroy(error);
+    }, this.writeTimeoutMs);
+    try {
+      await super.write(packet, signal);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
   close(reason: Error): void {
     this.fail(closedError("control-writer-closed", reason));
   }
 }
 
+type CompletionWaiter = {
+  status: ControlInputCompletion["status"];
+  resolve: (result: ControlInputCompletion) => void;
+  reject: (reason: unknown) => void;
+};
+
 type QueueEntry = {
   steps: ControlStep[];
   bytes: number;
-  // Numeric pointer IDs and caller-supplied packet names cannot collide.
-  key: number | string | null;
-  waiters: ReturnType<typeof Promise.withResolvers<ControlInputCompletion>>[];
+  moveKey: number | null;
+  coalesceKey: string | null;
+  waiters: CompletionWaiter[];
 };
 
 export type ControlInputQueueSnapshot = {
@@ -136,13 +164,21 @@ export class ControlInputQueue {
   readonly #maxBytes: number;
   readonly #controller = new AbortController();
   #pending: QueueEntry[] = [];
+  #pendingHead = 0;
   #priority: QueueEntry[] = [];
+  #priorityHead = 0;
   #active: QueueEntry | null = null;
   #depth = 0;
   #bytes = 0;
   #running = false;
+  #scheduled = false;
   #closedError: Error | null = null;
-  #openPointers = new Set<number>();
+  #heldKeys = new Set<number>();
+  #heldPointers = new Set<number>();
+
+  get #reservedReleases(): number {
+    return this.#heldKeys.size + this.#heldPointers.size;
+  }
 
   constructor(options: ControlInputQueueOptions) {
     if (Boolean(options.writer) === Boolean(options.socket)) {
@@ -162,21 +198,38 @@ export class ControlInputQueue {
   }
 
   enqueue(gesture: Gesture, screen: Screen): ControlInputHandle {
-    this.assertOpen();
-    const { gesture: parsed, steps, bytes } = compileGesture(gesture, { ...screen });
-    const touch = parsed.type === "touch" ? parsed : null;
-    const pointer = touch ? touch.pointerId ?? 0 : null;
-    const pressed = pointer !== null && this.#openPointers.has(pointer);
-    const key = touch?.action === "move" ? pointer : null;
-    const tail = this.#pending.at(-1);
-    const match = key !== null && tail?.key === key ? tail : undefined;
-    let releases = this.#openPointers.size;
-    if (touch?.action === "down" && !pressed) releases++;
-    if (touch?.action === "up" && pressed) releases--;
-    this.#reserve(bytes - (match?.bytes ?? 0), releases);
-    if (pointer !== null && touch?.action === "down") this.#openPointers.add(pointer);
-    if (pointer !== null && touch?.action === "up") this.#openPointers.delete(pointer);
-    return { gesture: parsed, completion: this.#add(this.#pending, steps, bytes, key, match) };
+    this.#assertOpen();
+    const compiled = compileGesture(gesture, screen);
+    const input = compiled.gesture;
+    const moveKey = input.type === "touch" && input.action === "move"
+      ? input.pointerId ?? 0
+      : null;
+    const waiter = this.#createWaiter();
+    const tail =
+      this.#pendingHead < this.#pending.length
+        ? this.#pending[this.#pending.length - 1]
+        : undefined;
+
+    if (moveKey !== null && tail?.moveKey === moveKey) {
+      this.#reserve(this.#bytes - tail.bytes + compiled.bytes);
+      const previous = tail.waiters[tail.waiters.length - 1];
+      if (previous) previous.status = "coalesced";
+      tail.steps = compiled.steps;
+      tail.bytes = compiled.bytes;
+      tail.waiters.push(waiter.waiter);
+      return { gesture: compiled.gesture, completion: waiter.promise };
+    }
+
+    this.#reserveGesture(input, this.#bytes + compiled.bytes);
+    this.#pending.push({
+      steps: compiled.steps,
+      bytes: compiled.bytes,
+      moveKey,
+      coalesceKey: null,
+      waiters: [waiter.waiter],
+    });
+    this.#schedule();
+    return { gesture: compiled.gesture, completion: waiter.promise };
   }
 
   /**
@@ -190,47 +243,74 @@ export class ControlInputQueue {
     packet: Buffer,
     options: { coalesceKey?: string; priority?: boolean } = {},
   ): ControlPacketHandle {
-    this.assertOpen();
+    this.#assertOpen();
     if (!Buffer.isBuffer(packet) || packet.length === 0) {
       throw new Error("control packet must be a non-empty Buffer");
     }
     const bytes = packet.length;
     const coalesceKey = options.coalesceKey ?? null;
-    const queue = options.priority ? this.#priority : this.#pending;
-    const queued = options.priority && coalesceKey
-      ? queue.find((entry) => entry.key === coalesceKey)
-      : queue.at(-1);
-    const match = coalesceKey && queued?.key === coalesceKey ? queued : undefined;
-    if (!options.priority) {
-      this.#reserve(bytes - (match?.bytes ?? 0));
-    } else if (!match && queue.length >= MAX_PRIORITY_ENTRIES) {
-      throw new ControlInputError(
-        "control-queue-overloaded",
-        "scrcpy control priority queue is full",
-        { entries: queue.length },
-      );
-    }
-    const steps = [{ delayMs: 0, packet: Buffer.from(packet) }];
-    return { completion: this.#add(queue, steps, bytes, coalesceKey, match) };
-  }
-
-  #add(
-    queue: QueueEntry[], steps: ControlStep[], bytes: number,
-    key: QueueEntry["key"], match?: QueueEntry,
-  ): Promise<ControlInputCompletion> {
-    const waiter = Promise.withResolvers<ControlInputCompletion>();
-    if (match) {
-      match.steps = steps;
-      match.bytes = bytes;
-      match.waiters.push(waiter);
-    } else {
-      queue.push({ steps, bytes, key, waiters: [waiter] });
-      if (!this.#running) {
-        this.#running = true;
-        queueMicrotask(() => void this.#pump());
+    const waiter = this.#createWaiter();
+    if (options.priority) {
+      let queued: QueueEntry | undefined;
+      if (coalesceKey) {
+        for (let i = this.#priorityHead; i < this.#priority.length; i++) {
+          if (this.#priority[i]!.coalesceKey === coalesceKey) {
+            queued = this.#priority[i];
+            break;
+          }
+        }
       }
+      if (queued) {
+        const previous = queued.waiters[queued.waiters.length - 1];
+        if (previous) previous.status = "coalesced";
+        queued.steps = [{ delayMs: 0, packet: Buffer.from(packet) }];
+        queued.bytes = bytes;
+        queued.waiters.push(waiter.waiter);
+        return { completion: waiter.promise };
+      }
+      const priorityCount = this.#priority.length - this.#priorityHead;
+      if (priorityCount >= MAX_PRIORITY_ENTRIES) {
+        throw new ControlInputError(
+          "control-queue-overloaded",
+          "scrcpy control priority queue is full",
+          { entries: priorityCount },
+        );
+      }
+      this.#priority.push({
+        steps: [{ delayMs: 0, packet: Buffer.from(packet) }],
+        bytes,
+        moveKey: null,
+        coalesceKey,
+        waiters: [waiter.waiter],
+      });
+      this.#schedule();
+      return { completion: waiter.promise };
     }
-    return waiter.promise;
+    const tail =
+      this.#pendingHead < this.#pending.length
+        ? this.#pending[this.#pending.length - 1]
+        : undefined;
+
+    if (coalesceKey && tail?.coalesceKey === coalesceKey) {
+      this.#reserve(this.#bytes - tail.bytes + bytes);
+      const previous = tail.waiters[tail.waiters.length - 1];
+      if (previous) previous.status = "coalesced";
+      tail.steps = [{ delayMs: 0, packet: Buffer.from(packet) }];
+      tail.bytes = bytes;
+      tail.waiters.push(waiter.waiter);
+      return { completion: waiter.promise };
+    }
+
+    this.#reserve(this.#bytes + bytes);
+    this.#pending.push({
+      steps: [{ delayMs: 0, packet: Buffer.from(packet) }],
+      bytes,
+      moveKey: null,
+      coalesceKey,
+      waiters: [waiter.waiter],
+    });
+    this.#schedule();
+    return { completion: waiter.promise };
   }
 
   close(reason: Error = new Error("control input queue closed")): void {
@@ -238,17 +318,25 @@ export class ControlInputQueue {
     this.#closedError = closedError("control-queue-closed", reason);
     this.#controller.abort(this.#closedError);
     this.#writer.close?.(this.#closedError);
-    this.#openPointers.clear();
+    this.#heldKeys.clear();
+    this.#heldPointers.clear();
 
     const pending = this.#pending;
+    const pendingHead = this.#pendingHead;
     this.#pending = [];
-    for (const entry of pending) {
+    this.#pendingHead = 0;
+    for (let i = pendingHead; i < pending.length; i++) {
+      const entry = pending[i]!;
       this.#rejectEntry(entry, this.#closedError);
       this.#release(entry);
     }
     const priority = this.#priority;
+    const priorityHead = this.#priorityHead;
     this.#priority = [];
-    for (const entry of priority) this.#rejectEntry(entry, this.#closedError);
+    this.#priorityHead = 0;
+    for (let i = priorityHead; i < priority.length; i++) {
+      this.#rejectEntry(priority[i]!, this.#closedError);
+    }
   }
 
   snapshot(): ControlInputQueueSnapshot {
@@ -257,105 +345,239 @@ export class ControlInputQueue {
       depth: this.#depth,
       bytes: this.#bytes,
       entries:
-        this.#pending.length + this.#priority.length + (this.#active ? 1 : 0),
+        this.#pending.length -
+        this.#pendingHead +
+        (this.#priority.length - this.#priorityHead) +
+        (this.#active ? 1 : 0),
       active: this.#active !== null,
-      reservedReleases: this.#openPointers.size,
+      reservedReleases: this.#reservedReleases,
       maxDepth: this.#maxDepth,
       maxBytes: this.#maxBytes,
     };
   }
 
   assertOpen(): void {
+    this.#assertOpen();
+  }
+
+  #assertOpen(): void {
     if (this.#closedError) throw this.#closedError;
   }
 
-  #reserve(deltaBytes: number, releases = this.#openPointers.size): void {
-    const bytes = this.#bytes + deltaBytes;
-    // Each down must leave room for its matching 32-byte release packet.
-    if (this.#depth + 1 + releases > this.#maxDepth || bytes + releases * 32 > this.#maxBytes) {
+  #assertDispatchOpen(): void {
+    if (this.#controller.signal.aborted) {
+      throw signalError(this.#controller.signal, "control input queue closed");
+    }
+  }
+
+  #dispatchFailure(err: unknown): Error {
+    return this.#controller.signal.aborted
+      ? signalError(this.#controller.signal, "control input queue closed")
+      : err instanceof ControlInputError
+        ? err
+        : new ControlInputError(
+            "control-dispatch-failed",
+            `scrcpy control dispatch failed: ${err instanceof Error ? err.message : String(err)}`,
+            undefined,
+            { cause: err },
+          );
+  }
+
+  #createWaiter(): {
+    waiter: CompletionWaiter;
+    promise: Promise<ControlInputCompletion>;
+  } {
+    let resolve!: (result: ControlInputCompletion) => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<ControlInputCompletion>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return {
+      promise,
+      waiter: { status: "completed", resolve, reject },
+    };
+  }
+
+  #reserveGesture(input: Gesture, bytes: number): void {
+    if (input.type !== "key" && input.type !== "touch") {
+      return this.#reserve(bytes);
+    }
+    const isKey = input.type === "key";
+    const held = isKey ? this.#heldKeys : this.#heldPointers;
+    const id = isKey ? input.keycode : input.pointerId ?? 0;
+    const newHold = input.action === "down" && !held.has(id);
+    const release = input.action === "up" && held.has(id);
+    const limit = isKey ? MAX_HELD_KEYS : MAX_HELD_POINTERS;
+    if (newHold && held.size >= limit) {
       throw new ControlInputError(
         "control-queue-overloaded",
-        "scrcpy control input queue is full",
-        { depth: this.#depth, bytes: this.#bytes, maxDepth: this.#maxDepth, maxBytes: this.#maxBytes },
+        isKey ? "too many held keys" : "too many held pointers",
+        { limit },
       );
     }
+    this.#reserve(bytes, this.#reservedReleases + Number(newHold) - Number(release));
+    if (newHold) held.add(id);
+    if (release) held.delete(id);
+  }
+
+  #reserve(
+    bytes: number,
+    reservedReleases = this.#reservedReleases,
+  ): void {
+    this.#assertCapacity(this.#depth + 1, bytes, reservedReleases);
     this.#depth++;
     this.#bytes = bytes;
   }
 
+  #assertCapacity(
+    depth: number,
+    bytes: number,
+    reservedReleases: number,
+  ): void {
+    if (
+      depth + reservedReleases <= this.#maxDepth &&
+      bytes + reservedReleases * 32 <= this.#maxBytes
+    ) {
+      return;
+    }
+    throw new ControlInputError(
+      "control-queue-overloaded",
+      "scrcpy control input queue is full",
+      {
+        depth: this.#depth,
+        bytes: this.#bytes,
+        maxDepth: this.#maxDepth,
+        maxBytes: this.#maxBytes,
+      },
+    );
+  }
+
+  #schedule(): void {
+    if (this.#scheduled || this.#running || this.#closedError) return;
+    this.#scheduled = true;
+    queueMicrotask(() => {
+      this.#scheduled = false;
+      void this.#pump();
+    });
+  }
+
   async #pump(): Promise<void> {
+    if (this.#running || this.#closedError) return;
+    this.#running = true;
     try {
-      while (!this.#closedError && (this.#pending.length || this.#priority.length)) {
-        await this.#writePriority();
-        if (this.#closedError) return;
-        const entry = this.#pending.shift();
-        if (!entry) continue;
+      while (
+        !this.#closedError &&
+        (this.#pendingHead < this.#pending.length ||
+          this.#priorityHead < this.#priority.length)
+      ) {
+        if (this.#priorityHead < this.#priority.length) {
+          try {
+            await this.#writePriority();
+          } catch {
+            return; // #writePriority already closed the queue with the failure.
+          }
+        }
+        if (this.#closedError || this.#pendingHead >= this.#pending.length)
+          continue;
+        const entry = this.#pending[this.#pendingHead]!;
+        this.#pending[this.#pendingHead] = undefined as unknown as QueueEntry;
+        this.#pendingHead++;
+        if (this.#pendingHead === this.#pending.length) {
+          this.#pending.length = 0;
+          this.#pendingHead = 0;
+        } else if (
+          this.#pendingHead >= 64 &&
+          this.#pendingHead * 2 >= this.#pending.length
+        ) {
+          this.#pending = this.#pending.slice(this.#pendingHead);
+          this.#pendingHead = 0;
+        }
         this.#active = entry;
-        await this.#dispatch(entry.steps);
-        this.#complete(entry);
+        try {
+          await this.#dispatch(entry.steps);
+          this.#assertDispatchOpen();
+          for (const waiter of entry.waiters) {
+            waiter.resolve({ status: waiter.status });
+          }
+        } catch (err) {
+          const failure = this.#dispatchFailure(err);
+          this.#rejectEntry(entry, failure);
+          this.#release(entry);
+          this.#active = null;
+          this.close(failure);
+          return;
+        }
         this.#release(entry);
         this.#active = null;
       }
-    } catch (err) {
-      const failure = this.#dispatchFailure(err);
-      if (this.#active) {
-        this.#rejectEntry(this.#active, failure);
-        this.#release(this.#active);
-        this.#active = null;
-      }
-      this.close(failure);
     } finally {
       this.#running = false;
+      if (
+        !this.#closedError &&
+        (this.#pendingHead < this.#pending.length ||
+          this.#priorityHead < this.#priority.length)
+      ) {
+        this.#schedule();
+      }
     }
   }
 
   /** Writes queued priority packets; a failure closes the queue. */
   async #writePriority(): Promise<void> {
-    while (!this.#closedError && this.#priority.length > 0) {
-      const entry = this.#priority.shift()!;
+    while (!this.#closedError && this.#priorityHead < this.#priority.length) {
+      const entry = this.#priority[this.#priorityHead]!;
+      this.#priority[this.#priorityHead] = undefined as unknown as QueueEntry;
+      this.#priorityHead++;
+      if (this.#priorityHead === this.#priority.length) {
+        this.#priority.length = 0;
+        this.#priorityHead = 0;
+      }
       try {
         for (const step of entry.steps) {
           await this.#writer.write(step.packet, this.#controller.signal);
         }
-        this.#complete(entry);
+        this.#assertDispatchOpen();
       } catch (err) {
         const failure = this.#dispatchFailure(err);
         this.#rejectEntry(entry, failure);
         this.close(failure);
         throw failure;
       }
+      for (const waiter of entry.waiters) {
+        waiter.resolve({ status: waiter.status });
+      }
     }
-  }
-
-  #complete(entry: QueueEntry): void {
-    this.assertOpen();
-    const last = entry.waiters.at(-1);
-    for (const waiter of entry.waiters) {
-      waiter.resolve({ status: waiter === last ? "completed" : "coalesced" });
-    }
-  }
-
-  #dispatchFailure(err: unknown): Error {
-    const { signal } = this.#controller;
-    if (signal.aborted) return signalError(signal, "control input queue closed");
-    if (err instanceof ControlInputError) return err;
-    return controlFailure("control-dispatch-failed", "scrcpy control dispatch failed", err);
   }
 
   async #dispatch(steps: ControlStep[]): Promise<void> {
+    let behindMs = 0;
     for (const step of steps) {
-      this.assertOpen();
+      this.#assertDispatchOpen();
       if (step.delayMs > 0) {
-        await this.#clock.sleep(step.delayMs, this.#controller.signal);
-        this.assertOpen();
+        const targetDelayMs = step.delayMs - behindMs;
+        if (targetDelayMs > 0) {
+          const startedAt = performance.now();
+          await this.#clock.sleep(targetDelayMs, this.#controller.signal);
+          const actualMs = performance.now() - startedAt;
+          // Carry real timer overshoot forward so multi-step swipes stay close
+          // to their requested duration. Instant fake clocks report ~0 ms,
+          // which clamps behindMs to 0 and keeps scheduled delays exact.
+          behindMs = Math.max(0, behindMs + actualMs - step.delayMs);
+        } else {
+          behindMs = Math.max(0, behindMs - step.delayMs);
+        }
       }
+      this.#assertDispatchOpen();
       // Between two steps of a long gesture, let a waiting priority packet
       // (a video reset) go out ahead of the next step instead of holding it
       // for the whole gesture. Checking after the step's sleep also sends a
       // reset that arrived during that sleep before the step, not after it.
-      await this.#writePriority();
+      if (this.#priorityHead < this.#priority.length) {
+        await this.#writePriority();
+      }
       await this.#writer.write(step.packet, this.#controller.signal);
-      this.assertOpen();
+      this.#assertDispatchOpen();
     }
   }
 

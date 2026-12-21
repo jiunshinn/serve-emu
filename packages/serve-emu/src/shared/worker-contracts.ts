@@ -1,4 +1,4 @@
-import { isRecord } from "./validation";
+import { isRecord } from "./validate";
 
 // Messages between the UI thread (use-stream.ts) and the stream worker
 // (stream-worker.ts). Both import these types; the worker validates every

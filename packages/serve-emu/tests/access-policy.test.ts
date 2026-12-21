@@ -13,15 +13,16 @@ describe("isLoopbackHost", () => {
   test.each([
     ["127.0.0.1", true],
     ["127.1.2.3", true],
-    ["127.1", true],
     ["localhost", true],
-    ["LOCALHOST", true],
     ["::1", true],
-    ["[::1]", true],
     ["0:0:0:0:0:0:0:1", true],
     ["::ffff:127.0.0.1", true],
     ["::ffff:7f00:1", true],
-    [" 127.0.0.1 ", true],
+    ["0:0:0:0:0:FFFF:7FFF:FFFF", true],
+    ["LOCALHOST", false],
+    ["[::1]", false],
+    [" 127.0.0.1 ", false],
+    ["127.1", false],
     ["0.0.0.0", false],
     ["::", false],
     ["[::]", false],
@@ -74,8 +75,18 @@ describe("resolveAccessPolicy", () => {
     });
   });
 
-  test("a DNS name that only looks like 127.x requires a token", () => {
-    expect(resolveAccessPolicy({ host: "127.example.com", generateToken })).toMatchObject({
+  test.each([
+    "127.example.com",
+    "127.0.0.1.",
+    "::1:",
+    "127%2e0%2e0%2e1",
+    "user@127.0.0.1",
+    "127.1/x",
+    "127.0.0.1#fragment",
+    "0x7f.1",
+    "2130706433.",
+  ])("requires a token for the non-literal bind host %p", (host) => {
+    expect(resolveAccessPolicy({ host, generateToken })).toMatchObject({
       token: "generated",
       loopback: false,
     });

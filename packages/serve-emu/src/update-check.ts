@@ -32,12 +32,10 @@ export type UpdateCheckOptions = {
 };
 
 function parseVersion(version: string): number[] {
-  return version
-    .replace(/^v/, "")
-    .split("-")[0]
-    .split(".")
-    .map((part) => Number(part))
-    .map((part) => (Number.isFinite(part) ? part : 0));
+  return version.replace(/^v/, "").split("-")[0]!.split(".").map((part) => {
+    const n = Number(part);
+    return Number.isFinite(n) ? n : 0;
+  });
 }
 
 export function isNewerVersion(latest: string, current: string): boolean {

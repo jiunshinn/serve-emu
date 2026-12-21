@@ -1,5 +1,5 @@
 import { BoundedHistory } from "./shared/bounded-history.ts";
-import { isRecord } from "./shared/validation.ts";
+import { isRecord } from "./shared/validate.ts";
 import { publicErrorMessage } from "./command-failure.ts";
 import { normalizeTextForControl, type Gesture } from "./input.ts";
 import type { GeoFix } from "./location.ts";
@@ -29,7 +29,7 @@ export type SessionRecorderOptions = {
   sleep?: (ms: number) => Promise<void>;
 };
 
-type TouchGesture = Extract<Gesture, { type: "touch" }>;
+type HeldGesture = Extract<Gesture, { type: "touch" | "key" }>;
 
 export const DEFAULT_MAX_SESSION_EVENTS = 2_000;
 export const DEFAULT_MAX_SESSION_BYTES = 1024 * 1024;
@@ -89,6 +89,13 @@ type ActiveReplay = {
 
 const EMPTY_ARRAY_BYTES = 2;
 
+// A retained event has no delay once its predecessor is evicted.
+// Replace it because a recovered session can share the original event.
+function firstEvent(event: RecordedEvent, bytes: number): [RecordedEvent, number] {
+  if (!event.delayMs) return [event, bytes];
+  return [{ ...event, delayMs: 0 }, bytes - (String(event.delayMs).length - 1)];
+}
+
 function cloneGesture(gesture: Gesture): Gesture {
   return gesture.type === "text"
     ? { type: "text", text: normalizeTextForControl(gesture.text) }
@@ -105,14 +112,15 @@ function cloneEvent(event: RecordedEvent): RecordedEvent {
   return { ...event };
 }
 
-export function replayAbortReason(signal: AbortSignal): Error {
+export function abortReason(signal: AbortSignal): Error {
   return signal.reason instanceof Error
     ? signal.reason
     : new DOMException("session replay cancelled", "AbortError");
 }
 
 function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
-  if (signal.aborted) return Promise.reject(replayAbortReason(signal));
+  if (signal.aborted) return Promise.reject(abortReason(signal));
+  if (ms <= 0) return Promise.resolve();
   return new Promise((resolve, reject) => {
     let settled = false;
     const finish = (fn: () => void) => {
@@ -122,7 +130,7 @@ function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
       signal.removeEventListener("abort", onAbort);
       fn();
     };
-    const onAbort = () => finish(() => reject(replayAbortReason(signal)));
+    const onAbort = () => finish(() => reject(abortReason(signal)));
     const timeout = setTimeout(() => finish(resolve), Math.max(0, ms));
     signal.addEventListener("abort", onAbort, { once: true });
   });
@@ -133,6 +141,19 @@ const SYSTEM_REPLAY_CLOCK: SessionReplayClock = {
   delay: abortableDelay,
 };
 
+function replayClock(options: SessionRecorderOptions): SessionReplayClock {
+  if (options.clock) return options.clock;
+  if (!options.now && !options.sleep) return SYSTEM_REPLAY_CLOCK;
+  return {
+    now: options.now ?? Date.now,
+    delay: async (ms, signal) => {
+      if (signal.aborted) throw abortReason(signal);
+      await (options.sleep ?? ((value) => abortableDelay(value, signal)))(ms);
+      if (signal.aborted) throw abortReason(signal);
+    },
+  };
+}
+
 function validateMultiplier(multiplier: number): void {
   if (!Number.isFinite(multiplier) || multiplier <= 0 || multiplier > 100) {
     throw new SessionReplayValidationError(
@@ -142,7 +163,7 @@ function validateMultiplier(multiplier: number): void {
 }
 
 export class SessionRecorder {
-  readonly #events: BoundedHistory<RecordedEvent>;
+  #events: BoundedHistory<RecordedEvent>;
   #droppedEvents = 0;
   #nextId = 1;
   #lastEventMs: number | null = null;
@@ -164,18 +185,7 @@ export class SessionRecorder {
       "delay" in clockOrOptions
         ? { clock: clockOrOptions }
         : clockOrOptions;
-    this.#clock =
-      options.clock ??
-      (options.now || options.sleep
-        ? {
-            now: options.now ?? Date.now,
-            delay: async (ms, signal) => {
-              if (signal.aborted) throw replayAbortReason(signal);
-              await (options.sleep ?? ((value) => abortableDelay(value, signal)))(ms);
-              if (signal.aborted) throw replayAbortReason(signal);
-            },
-          }
-        : SYSTEM_REPLAY_CLOCK);
+    this.#clock = replayClock(options);
     const maxEvents = options.maxEvents ?? DEFAULT_MAX_SESSION_EVENTS;
     const maxBytes = options.maxBytes ?? DEFAULT_MAX_SESSION_BYTES;
     if (!Number.isSafeInteger(maxEvents) || maxEvents <= 0) {
@@ -184,7 +194,7 @@ export class SessionRecorder {
     if (!Number.isSafeInteger(maxBytes) || maxBytes < 2) {
       throw new Error("maxBytes must be a safe integer of at least 2");
     }
-    this.#events = new BoundedHistory(maxEvents, maxBytes - EMPTY_ARRAY_BYTES, 1);
+    this.#events = new BoundedHistory(maxEvents, maxBytes - EMPTY_ARRAY_BYTES, 1, firstEvent);
   }
 
   get isReplaying(): boolean {
@@ -318,6 +328,16 @@ export class SessionRecorder {
     return { session: this.summary(), events: this.#copyEvents() };
   }
 
+  /** Carry history across a transport failure without resuming replay. */
+  copyHistory(): SessionRecorder {
+    const recorder = new SessionRecorder({ clock: this.#clock });
+    recorder.#events = this.#events.copy();
+    recorder.#droppedEvents = this.#droppedEvents;
+    recorder.#nextId = this.#nextId;
+    recorder.#lastEventMs = this.#lastEventMs;
+    return recorder;
+  }
+
   startReplay(handlers: ReplayHandlers, multiplier = 1): SessionReplayRun {
     if (this.#closed) {
       throw new SessionReplayConflictError("session recorder is closed");
@@ -361,10 +381,8 @@ export class SessionRecorder {
   ): Promise<SessionSnapshot> {
     let outcome: "completed" | "cancelled" | "error" = "completed";
     let targetMs = this.#clock.now();
-    // Touch pointers this replay has pressed, with their last gesture. A move
-    // or up whose down was not replayed (evicted, or recorded unpaired) is
-    // skipped, and anything still pressed is released when replay ends.
-    const pressed = new Map<number, TouchGesture>();
+    // Skip moves and releases whose down is missing from the retained history.
+    const pressed = new Map<string, HeldGesture>();
     try {
       // Recording and clearing are blocked during replay. Copy only the data
       // handed to a handler, which can modify its arguments.
@@ -377,14 +395,16 @@ export class SessionRecorder {
         this.#assertReplayActive(replay);
         if (event.kind === "gesture") {
           const gesture = { ...event.gesture };
-          if (gesture.type === "touch") {
-            const pointer = gesture.pointerId ?? 0;
-            if (gesture.action !== "down" && !pressed.has(pointer)) continue;
+          if (gesture.type === "touch" || (gesture.type === "key" && gesture.action !== undefined)) {
+            const id = gesture.type === "touch"
+              ? `touch:${gesture.pointerId ?? 0}`
+              : `key:${gesture.keycode}`;
+            if (gesture.action !== "down" && !pressed.has(id)) continue;
             // Marked before dispatch: a down interrupted mid-dispatch may
             // already be on the device.
-            if (gesture.action !== "up") pressed.set(pointer, gesture);
+            if (gesture.action !== "up") pressed.set(id, gesture);
             await handlers.dispatchGesture(gesture, signal);
-            if (gesture.action === "up") pressed.delete(pointer);
+            if (gesture.action === "up") pressed.delete(id);
           } else {
             await handlers.dispatchGesture(gesture, signal);
           }
@@ -409,7 +429,7 @@ export class SessionRecorder {
         console.error("[session] replay failed:", err);
       }
     } finally {
-      await this.#releasePointers(pressed, handlers);
+      await this.#releaseInputs(pressed, handlers);
       if (this.#activeReplay === replay) {
         const finishedAt = new Date(this.#clock.now()).toISOString();
         this.#replayStatus = outcome;
@@ -423,21 +443,25 @@ export class SessionRecorder {
     return this.snapshot();
   }
 
-  async #releasePointers(
-    pressed: Map<number, TouchGesture>,
+  async #releaseInputs(
+    pressed: Map<string, HeldGesture>,
     handlers: ReplayHandlers,
   ): Promise<void> {
+    if (pressed.size === 0) return;
     // Runs after cancellation too, so it needs its own (never aborted) signal;
     // the handlers still refuse to touch a different device session.
     const signal = new AbortController().signal;
-    for (const gesture of pressed.values()) {
-      try {
-        await handlers.dispatchGesture({ ...gesture, action: "up" }, signal);
-      } catch {
-        // The session ended or changed; its input state went with it.
-      }
-    }
+    const held = Array.from(pressed.values());
     pressed.clear();
+    await Promise.all(
+      held.map(async (gesture) => {
+        try {
+          await handlers.dispatchGesture({ ...gesture, action: "up" }, signal);
+        } catch {
+          // The session ended or changed; its input state went with it.
+        }
+      }),
+    );
   }
 
   #assertReplayActive(replay: ActiveReplay): void {
@@ -445,7 +469,7 @@ export class SessionRecorder {
       replay.controller.signal.aborted ||
       this.#activeReplay !== replay
     ) {
-      throw replayAbortReason(replay.controller.signal);
+      throw abortReason(replay.controller.signal);
     }
   }
 
@@ -461,7 +485,6 @@ export class SessionRecorder {
       this.#lastEventMs !== null
         ? Math.max(0, now - this.#lastEventMs)
         : 0;
-    this.#lastEventMs = now;
     const base = {
       id: this.#nextId++,
       at: new Date(now).toISOString(),
@@ -476,5 +499,6 @@ export class SessionRecorder {
           : { ...base, kind: "posture", posture: event.posture };
     const bytes = Buffer.byteLength(JSON.stringify(recorded), "utf8");
     this.#droppedEvents += this.#events.push(recorded, bytes);
+    if (this.#events.at(this.#events.length - 1)?.id === recorded.id) this.#lastEventMs = now;
   }
 }

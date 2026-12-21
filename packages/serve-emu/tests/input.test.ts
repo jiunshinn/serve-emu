@@ -38,59 +38,33 @@ async function expectParsedPacketParity(input: string, expected: string) {
 }
 
 describe("normalizeTextForControl", () => {
-  test("preserves ASCII and empty text", () => {
-    expect(normalizeTextForControl("hello")).toBe("hello");
-    expect(normalizeTextForControl("")).toBe("");
-  });
-
-  test("truncates overlong ASCII to the byte limit", () => {
-    const normalized = normalizeTextForControl("a".repeat(MAX_TEXT_BYTES + 1));
-    expect(normalized).toBe("a".repeat(MAX_TEXT_BYTES));
-    expect(Buffer.byteLength(normalized, "utf8")).toBe(MAX_TEXT_BYTES);
-  });
-
-  test("keeps a multibyte code point that exactly fits", () => {
-    const normalized = normalizeTextForControl(`${"a".repeat(298)}éZ`);
-    expect(normalized).toBe(`${"a".repeat(298)}é`);
-    expect(Buffer.byteLength(normalized, "utf8")).toBe(MAX_TEXT_BYTES);
-  });
-
-  test("never splits an emoji code point at the boundary", () => {
-    const normalized = normalizeTextForControl(`${"a".repeat(298)}😀`);
-    expect(normalized).toBe("a".repeat(298));
-    expect(Buffer.byteLength(normalized, "utf8")).toBe(298);
+  test.each<[string, string, number]>([
+    ["hello", "hello", 5],
+    ["", "", 0],
+    ["a".repeat(MAX_TEXT_BYTES + 1), "a".repeat(MAX_TEXT_BYTES), 300],
+    [`${"a".repeat(298)}éZ`, `${"a".repeat(298)}é`, 300],
+    [`${"a".repeat(298)}😀`, "a".repeat(298), 298],
+    ["before\ud800after", "before�after", 14],
+  ])("normalizes %p within the byte limit", (input, expected, bytes) => {
+    const normalized = normalizeTextForControl(input);
+    expect(normalized).toBe(expected);
+    expect(Buffer.byteLength(normalized, "utf8")).toBe(bytes);
+    // The string must round-trip through the bytes scrcpy actually receives.
     expect(Buffer.from(normalized, "utf8").toString("utf8")).toBe(normalized);
-  });
-
-  test("canonicalizes lone surrogates to the bytes scrcpy receives", async () => {
-    const input = `before\ud800after`;
-    const expected = "before�after";
-
-    expect(normalizeTextForControl(input)).toBe(expected);
-    await expectParsedPacketParity(input, expected);
   });
 });
 
 describe("text control packet parity", () => {
-  test("parsed and packet text match for empty and ASCII input", async () => {
-    await expectParsedPacketParity("", "");
-    await expectParsedPacketParity("plain text", "plain text");
-    await expectParsedPacketParity("x".repeat(301), "x".repeat(MAX_TEXT_BYTES));
-  });
-
-  test("parsed and packet text match at multibyte and emoji boundaries", async () => {
-    await expectParsedPacketParity(
-      `${"a".repeat(298)}étail`,
-      `${"a".repeat(298)}é`,
-    );
-    await expectParsedPacketParity(
-      `${"a".repeat(296)}😀tail`,
-      `${"a".repeat(296)}😀`,
-    );
-    await expectParsedPacketParity(
-      `${"a".repeat(298)}😀tail`,
-      "a".repeat(298),
-    );
+  test.each([
+    ["", ""],
+    ["plain text", "plain text"],
+    ["x".repeat(301), "x".repeat(MAX_TEXT_BYTES)],
+    [`${"a".repeat(298)}étail`, `${"a".repeat(298)}é`],
+    [`${"a".repeat(296)}😀tail`, `${"a".repeat(296)}😀`],
+    [`${"a".repeat(298)}😀tail`, "a".repeat(298)],
+    ["before\ud800after", "before�after"],
+  ])("parsed and packet text match for %p", async (input, expected) => {
+    await expectParsedPacketParity(input, expected);
   });
 
   test("compileGesture normalizes callers that bypass parseGesture", async () => {

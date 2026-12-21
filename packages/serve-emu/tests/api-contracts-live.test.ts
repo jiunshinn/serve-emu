@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
+import { createDeviceService } from "../src/device-service.ts";
+import { createCameraImages } from "../src/camera-images.ts";
+import type { ExecResult } from "../src/exec.ts";
 import { LogcatHub } from "../src/logcat.ts";
 import { RoutePlayback } from "../src/route-playback.ts";
 import {
@@ -34,9 +37,20 @@ const node = {
   bounds: { left: 100, top: 200, right: 300, bottom: 260 },
 };
 
+/** What adb prints for the device commands the live tests reach. */
+async function fakeAdb(_cmd: string, args: string[]): Promise<ExecResult<string>> {
+  const shell = args.slice(2).join(" ");
+  const stdout = shell.startsWith("shell am start -W")
+    ? "Starting: Intent { act=android.intent.action.VIEW }\nStatus: ok\n" +
+      "LaunchState: WARM\nActivity: com.example.app/.LinkActivity\nComplete\n"
+    : "";
+  return { status: 0, signal: null, stdout, stderr: "", timedOut: false, error: null };
+}
+
 async function liveHarness() {
   const stopped: string[] = [];
   const h = await createHarness({}, {
+    deviceService: createDeviceService({ execText: fakeAdb as never }),
     openScrcpy: async (serial) => fakeScrcpy(serial),
     listDevices: async () => [
       { serial: "emulator-5554", state: "device" },
@@ -46,7 +60,7 @@ async function liveHarness() {
     listRunningAvds: async () => [
       { serial: "emulator-5558", avd: "Running_AVD", state: "device" },
     ],
-    listAvds: async () => ["Running_AVD", "Stopped_AVD"],
+    listAvds: async () => ["Running_AVD", "Stopped_AVD"],    listWebcams: async () => [{ name: "webcam0", device: "Host camera" }],
     startEmulator: async (opts) => ({
       serial: opts.avd === "Selected_AVD" ? "emulator-5556" : "emulator-5560",
       proc: null,
@@ -84,17 +98,10 @@ async function liveHarness() {
     body?: unknown,
     query = "",
   ) {
-    const res = await response(
-      h.request(`${path}${query}`, {
-        method,
-        ...(body === undefined
-          ? {}
-          : {
-              headers: { "content-type": "application/json" },
-              body: JSON.stringify(body),
-            }),
-      }),
-    );
+    const init = body === undefined
+      ? { method }
+      : { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) };
+    const res = await response(h.request(`${path}${query}`, init));
     const payload = (await res.json()) as unknown;
     expect({ path, method, status: res.status }).toEqual({
       path,
@@ -122,6 +129,20 @@ async function liveHarness() {
 }
 
 describe("shared API contracts against real server responses", () => {
+  test("camera state and raw PNG upload endpoints", async () => {
+    const cameras = await createCameraImages("pixel", "uploaded", "none");
+    const h = await createHarness({ initialEmulatorLaunch: { serial: "emulator-5554", proc: null, ownsProcess: true, cameras, stop: async () => {} } });
+    try {
+      const state = await response(h.request("/api/camera"));
+      expect(state.status).toBe(200);
+      expect(parseApiResponse("/api/camera", "GET", await state.json())).toEqual({ ok: true, back: "uploaded", front: "none" });
+      const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAFklEQVR4nGNsaGhgYGBgYmBgYGBgAAASKgGEzwCOrgAAAABJRU5ErkJggg==", "base64");
+      const upload = await response(h.request("/api/camera/image", { method: "PUT", body: png }));
+      expect(upload.status).toBe(200);
+      expect(parseApiResponse("/api/camera/image", "PUT", await upload.json())).toEqual({ ok: true, camera: "back", width: 2, height: 2, bytes: png.length });
+    } finally { await h.started.stop(); await cameras.cleanup(); }
+  });
+
   test("device, input, accessibility, and upload endpoints", async () => {
     const { h, call, uploadPayload, stopped } = await liveHarness();
 
@@ -150,42 +171,45 @@ describe("shared API contracts against real server responses", () => {
       await call("/api/accessibility/tap", "POST", { selector: { text: "OK" } }),
     ).toMatchObject({ node: { text: "OK" } });
 
-    expect(
-      parseApiResponse(
-        "/api/apps/install",
-        "POST",
-        await uploadPayload("/api/apps/install"),
-      ),
-    ).toEqual({ ok: true, output: "Success" });
-    expect(
-      parseApiResponse(
-        "/api/files/import",
-        "POST",
-        await uploadPayload("/api/files/import"),
-      ),
-    ).toMatchObject({ kind: "image" });
+    expect(parseApiResponse("/api/apps/install", "POST", await uploadPayload("/api/apps/install")))
+      .toEqual({ ok: true, output: "Success" });
+    expect(parseApiResponse("/api/files/import", "POST", await uploadPayload("/api/files/import")))
+      .toMatchObject({ kind: "image" });
 
     expect(
-      await call("/api/avds/start", "POST", { avd: "Background_AVD", select: false }),
-    ).toEqual({ ok: true, serial: "emulator-5560", avd: "Background_AVD" });
+      await call("/api/deep-link", "POST", {
+        url: "myapp://profile/42",
+        packageName: "com.example.app",
+      }),
+    ).toMatchObject({ ok: true, output: expect.stringContaining("Activity: com.example.app/.LinkActivity") });
+
     expect(
-      await call("/api/avds/stop", "POST", { serial: "emulator-5558" }),
-    ).toEqual({ ok: true, serial: "emulator-5558" });
+      await call("/api/avds/start", "POST", { avd: "Background_AVD", select: false, cameraBack: "emulated", cameraFront: "none" }),
+    ).toEqual({ ok: true, serial: "emulator-5560", avd: "Background_AVD" });
+    expect(await call("/api/webcams", "GET")).toEqual({ ok: true, webcams: [{ name: "webcam0", device: "Host camera" }] });
+    expect(await call("/api/avds/stop", "POST", { serial: "emulator-5558" }))
+      .toEqual({ ok: true, serial: "emulator-5558" });
     expect(stopped).toEqual(["emulator-5558"]);
 
-    expect(
-      await call("/api/devices/select", "POST", { serial: "emulator-5556" }),
-    ).toMatchObject({ serial: "emulator-5556", generation: 1 });
-    expect(
-      await call("/api/avds/start", "POST", { avd: "Selected_AVD" }),
-    ).toMatchObject({ serial: "emulator-5556", avd: "Selected_AVD" });
+    expect(await call("/api/devices/select", "POST", { serial: "emulator-5556" }))
+      .toMatchObject({ serial: "emulator-5556", generation: 1 });
+    expect(await call("/api/stream-quality", "GET")).toMatchObject({
+      serial: "emulator-5556", quality: { maxSize: 1280, maxFps: 60 },
+    });
+    expect(await call("/api/stream-quality", "POST", { maxSize: 720, maxFps: 30 }))
+      .toMatchObject({
+        serial: "emulator-5556", generation: 2, quality: { maxSize: 720, maxFps: 30 },
+      });
+    expect(await call("/api/avds/start", "POST", { avd: "Selected_AVD" }))
+      .toMatchObject({ serial: "emulator-5556", avd: "Selected_AVD" });
 
     const health = await response(h.request("/health"));
     expect(health.status).toBe(200);
     expect(parseHealthResponse(await health.json())).toMatchObject({
       serial: "emulator-5556",
-      generation: 1,
+      generation: 2,
       session: { eventCount: 0 },
+      stream: { capture: "scrcpy" },
     });
   });
 
@@ -198,15 +222,11 @@ describe("shared API contracts against real server responses", () => {
       location: fix,
     });
     expect(await call("/api/route", "GET")).toMatchObject({ status: "idle" });
-    expect(
-      await call("/api/route", "POST", {
-        waypoints: [fix, { latitude: 37.57, longitude: 126.98 }],
-        speedKph: 30,
-      }),
-    ).toMatchObject({ route: { waypointCount: 2 } });
-    expect(
-      await call("/api/route/control", "POST", { action: "pause" }),
-    ).toMatchObject({ route: { status: "paused" } });
+    expect(await call("/api/route", "POST", {
+      waypoints: [fix, { latitude: 37.57, longitude: 126.98 }], speedKph: 30,
+    })).toMatchObject({ route: { waypointCount: 2 } });
+    expect(await call("/api/route/control", "POST", { action: "pause" }))
+      .toMatchObject({ route: { status: "paused" } });
     expect(await call("/api/route", "DELETE")).toMatchObject({
       route: { status: "idle" },
     });
@@ -220,9 +240,8 @@ describe("shared API contracts against real server responses", () => {
     expect(await call("/api/session/export", "GET")).toMatchObject({
       events: [{ kind: "location" }, { kind: "gesture" }],
     });
-    expect(
-      await call("/api/session/replay", "POST", { multiplier: 20 }),
-    ).toMatchObject({ session: { replaying: true, replayStatus: "running" } });
+    expect(await call("/api/session/replay", "POST", { multiplier: 20 }))
+      .toMatchObject({ session: { replaying: true, replayStatus: "running" } });
     expect(await call("/api/session/replay/stop", "POST")).toMatchObject({
       session: { replaying: false },
     });

@@ -1,22 +1,34 @@
 # serve-emu
 
-Host your Android emulator or attached Android device for agent workflows like Codex, Cursor, Claude Desktop, and browser-based QA. `serve-emu` streams the screen locally, over your LAN, or through your tunnel of choice, then accepts low-latency input and device-control commands over HTTP and WebSocket.
+[![CI](https://github.com/jiunshinn/serve-emu/actions/workflows/ci.yml/badge.svg)](https://github.com/jiunshinn/serve-emu/actions/workflows/ci.yml)
+[![npm version](https://img.shields.io/npm/v/serve-emu.svg)](https://www.npmjs.com/package/serve-emu)
+[![npm downloads](https://img.shields.io/npm/dm/serve-emu.svg)](https://www.npmjs.com/package/serve-emu)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](https://github.com/jiunshinn/serve-emu/blob/main/LICENSE)
 
+**Run Android app checks across emulators and real devices. Watch live in your browser and drive them from a coding agent.**
 
+Stream your Android devices side by side, run the same app flow on each, and capture what changed. Use the browser UI yourself or let Codex, Claude Code, or Cursor inspect the screen and send input through the HTTP API.
 
-https://github.com/user-attachments/assets/5646d44c-7fd1-4e97-8705-b44b47c7fdc6
+![Illustration of the checkout demo: Continue is off-screen on the phone and visible on the unfolded foldable](examples/phone-foldable/comparison.svg)
 
+### Try it: one checkout, two Android layouts
 
+Open the same deep link on a phone and an unfolded foldable. The demo app has an intentional bug: **Continue** falls outside the checkout card on the phone but fits on the larger display. Watch both devices in the live grid and save one screenshot from each.
+
+**[Run the phone/foldable demo](examples/phone-foldable/README.md)** for the sample APK, step-by-step setup, and a copy-paste agent prompt.
+
+**Downstream use:** [Expo Device Hub](https://expo.dev/blog/xcode-27-device-hub-expo-device-hub) uses a [fork of serve-emu](https://www.npmjs.com/package/expo-device-hub?activeTab=readme) for its Android streaming and input. [Callstack Mobile Dev](https://github.com/callstackincubator/mobile-dev/blob/main/THIRD_PARTY_NOTICES.md) ships a Node.js port of serve-emu v0.0.6.
+
+### Start with one device
+
+With **Bun 1.3.13+**, **adb** on your PATH, and an emulator or device visible in `adb devices`:
 
 ```sh
 bunx serve-emu@latest
-# or: npx serve-emu@latest
-# -> Preview at http://localhost:3300
+# Open http://127.0.0.1:3300
 ```
 
-Use `@latest` for one-off runs so Bun/npm fetches the newest published version instead of reusing a cached or locally installed copy.
-
-`serve-emu` starts the vendored scrcpy server on the device, opens an adb forward tunnel, forwards H.264 frames over WebSockets, and decodes them in the browser with WebCodecs. Input events are written directly to scrcpy's control socket instead of shelling out to `adb shell input`, keeping taps, swipes, text, and key events responsive enough for agents.
+`npx serve-emu@latest` also works, but still needs Bun. For the multi-device demo, use the [v0.2.0 GitHub release](https://github.com/jiunshinn/serve-emu/releases/tag/v0.2.0) as described in the demo guide.
 
 ## Status
 
@@ -24,25 +36,28 @@ Current package version: see [`packages/serve-emu/package.json`](packages/serve-
 
 Working:
 
-- Live H.264 video stream from device to WebCodecs canvas
+- Live H.264 video stream from device to WebCodecs canvas (plus `--host-capture` VideoToolbox encoding for macOS emulators)
 - Tap, swipe, text, keyevent, Back, Home, Recents, and Power input
 - Keyboard passthrough in the browser UI: editing/navigation keys, Ctrl/Cmd shortcuts (select all, copy, paste, cut, undo, redo), and IME composition for CJK text
 - Multi-client streaming, so multiple browser tabs can share one device
+- Multi-device streaming and routing (`/d/<serial>/`) plus a live `/grid` overview
 - SPS/PPS replay and metadata headers for clients joining mid-stream
-- Device discovery, current-device switching, and AVD start/stop controls
-- Screenshot, foreground app, accessibility tree, and logcat APIs for agent inspection
+- Device discovery, current-device switching, and AVD create/start/stop controls
+- Headless emulator launch (`--no-emulator-window`) for servers, SSH sessions, and CI
+- Fold, half-open, and unfold postures for foldable emulator profiles
+- Screenshot, foreground app, accessibility tree, selector-based tapping (`/api/accessibility/tap`), and logcat SSE APIs for agent inspection
 - Orientation, dark/light mode, font scale, and network on/off controls
 - Emulator GPS location control and route playback from GPX, GeoJSON, KML, or waypoint JSON
 - Session recording and replay for REST, WebSocket, and location events
-- APK install, app launch, clear data, force stop, permission grant, and media/file import helpers
+- APK install, app launch, deep links (`/api/deep-link`), clear data, force stop, permission grant, and media/file import helpers
 
 Experimental:
 
-- Host webcam or still image as the emulator's Android camera (`--camera-back`, `--camera-front`). The preview can be slow; see [Camera](#camera)
+- The [Agent panel and flow runner](packages/serve-emu/docs/agent-workflows.md) check the screen before each action. Save verified steps as JSON and replay them with `serve-emu run`.
+- Host webcam, still image, or API-uploaded PNG (`--camera-back uploaded`, `PUT /api/camera/image`) as the emulator's Android camera for scanner/QR testing. The preview can be slow; see [Camera](#camera)
 
 Planned:
 
-- Multi-device routing
 - Embeddable Connect-style middleware (`serve-emu/middleware`)
 - Compiled single binary
 
@@ -90,14 +105,42 @@ bun run packages/serve-emu/src/cli.ts
 
 `setup` downloads the pinned `scrcpy-server-v4.0` into `packages/serve-emu/vendor/`, checks it against the SHA-256 from upstream's `SHA256SUMS.txt`, and builds the browser UI. The CLI also runs the scrcpy setup lazily on first start, so you can skip the setup step for a quick local run. A server file whose SHA-256 does not match is downloaded again and is never pushed to a device. The npm package ships the verified server.
 
+## Use with Coding Agents
+
+Install the reusable [`serve-emu` Agent Skill](skills/serve-emu/SKILL.md) so Claude Code, Codex, Cursor, and other skill-aware agents know how to drive your emulator without shelling out to `adb shell input`:
+
+```sh
+npx skills add jiunshinn/serve-emu
+```
+
+Or copy [`skills/serve-emu/SKILL.md`](skills/serve-emu/SKILL.md) into your project's `.agents/skills/serve-emu/SKILL.md` (or `.claude/skills/serve-emu/SKILL.md`).
+
+If you prefer a minimal `AGENTS.md` / `CLAUDE.md` rule instead of a skill, add:
+
+```markdown
+An Android emulator/device is available via `serve-emu` at `http://127.0.0.1:3300` (start with `bunx serve-emu@latest` if `/health` is unreachable).
+Use `GET /api/agent/observe` and `POST /api/agent/act` for guarded input. Use `GET /api/screenshot` for visual checks. Run `GET /api` for the active device and stream size.
+```
+
+Typical observe → act → verify loop:
+
+```sh
+curl -s http://127.0.0.1:3300/health
+curl -s -X POST http://127.0.0.1:3300/api/accessibility/tap \
+  -H 'Content-Type: application/json' \
+  -d '{"selector":{"textContains":"Continue","clickable":true}}'
+curl -s http://127.0.0.1:3300/api/screenshot --output screen.png
+```
+
 ## CLI
 
 ```text
-serve-emu [-p <port>] [--host <addr>] [--token <secret>] [-s <serial>] [--max-fps N] [--bit-rate N] [--max-size N] [--key-frame-interval sec] [--repeat-frame-ms ms] [--max-apk-upload-bytes N] [--max-media-upload-bytes N]
-serve-emu --avd <name> [--gpu <mode>] [--restart-avd] [--camera-back <mode>] [--camera-front <mode>]
+serve-emu [-p <port>] [--host <addr>] [--token <secret>] [-s <serial>] [--allow-shared-device] [--max-fps N] [--bit-rate N] [--max-size N] [--key-frame-interval sec] [--repeat-frame-ms ms] [--max-devices N] [--max-apk-upload-bytes N] [--max-media-upload-bytes N]
+serve-emu --avd <name> [--gpu <mode>] [--restart-avd] [--no-emulator-window] [--camera-back <mode>] [--camera-front <mode>]
 serve-emu --avd-list
 serve-emu --running-avds
 serve-emu --webcam-list
+serve-emu run <flow.json> [-s <serial>] [--url <origin>]
 ```
 
 | flag | default | meaning |
@@ -108,11 +151,15 @@ serve-emu --webcam-list
 | `--unsafe-no-auth` | false | Allow a non-loopback bind with **no** authentication (dangerous) |
 | `--allowed-host` | none | Without `--token`, also serve requests for this host name (repeatable; no wildcards), e.g. behind a reverse proxy. IP addresses, `localhost`, and `--host` are always served |
 | `-s, --serial` | auto | adb device serial; required when multiple devices are online |
+| `--allow-shared-device` | false | Stream a device even when another scrcpy session (another `serve-emu` or a desktop `scrcpy`) already encodes it. Without it, serve-emu refuses, because every extra session slows every stream |
+| `--agent-bridge <jar>` | off | Use a persistent Android screen reader. Build the experimental JAR from the [observer source](packages/serve-emu/docs/agent-workflows.md). |
 | `--max-fps` | `60` | Cap source frame rate |
 | `--bit-rate` | `8000000` | H.264 bit rate in bps |
 | `--max-size` | `1280` | Downscale the longest edge to N pixels; `0` keeps native size. The emulator's software H.264 encoder sustains 60fps only below ~1 megapixel, hence the 1280 default |
+| `--host-capture` | off | macOS emulators only: capture native RGBA frames over token-authenticated emulator gRPC and encode with host VideoToolbox. Ignores `--max-size`; uses `--max-fps` and `--bit-rate`. Falls back to scrcpy on startup failure |
 | `--key-frame-interval` | `10` | Advisory keyframe interval; `0` omits this codec option, which leaves scrcpy's own 10 s default. The emulator's encoder counts it in frames at a nominal 60fps, so keyframes arrive later at lower frame rates. Clients get keyframes on demand via `reset-video` and never wait for a periodic one |
 | `--repeat-frame-ms` | `0` | Re-encode the previous frame after N ms without screen changes; `0` keeps the encoder default of 100ms. Android repeats a frame at most 10 times, so a static screen still stops sending frames |
+| `--max-devices` | `4` | Devices streamed at once: the selected one plus those opened under [`/d/<serial>/`](#several-devices) |
 | `--max-apk-upload-bytes` | `536870912` | Maximum APK file bytes accepted by the streaming multipart endpoint |
 | `--max-media-upload-bytes` | `1073741824` | Maximum media/file bytes accepted by the streaming multipart endpoint |
 | `--max-active-uploads` | `2` | Maximum upload operations reading, staging, or running through ADB concurrently |
@@ -132,6 +179,8 @@ serve-emu --webcam-list
 
 By default, `serve-emu` attaches to the only online device. If more than one device is online, pass `-s <serial>` or select another running device later through the HTTP API/UI.
 
+`serve-emu` starts scrcpy only after the device finishes booting. adb lists a device as soon as `adbd` runs, seconds before Android starts the system services that scrcpy needs. At startup, on a device switch, and on session recovery, `serve-emu` polls `getprop sys.boot_completed` until it reports `1`, for up to 120 s. A device that adb cannot reach fails at once. A boot that does not finish in time fails with the `adb-timeout` reason, and nothing is pushed to the device.
+
 ## Access control
 
 `serve-emu` grants full control of the connected device — input, screenshots, APK installation, file import, app-data clearing, logcat, and session controls. Treat access to the port as access to the device.
@@ -140,7 +189,7 @@ By default, `serve-emu` attaches to the only online device. If more than one dev
 
 - Cross-origin WebSocket upgrades and state-changing requests are rejected (the `Origin` must match the host).
 - Requests whose `Host` is a DNS name are rejected with `403`, so a page that rebinds its own domain to `127.0.0.1` (DNS rebinding) is turned away. IP addresses, `localhost`, `*.localhost`, the `--host` value, and any `--allowed-host` names are served. Behind a reverse proxy that keeps its public host name, either pass `--allowed-host <name>` or use `--token`.
-- Cross-site subresource requests (images, scripts, `fetch` from another site) are rejected using the browser's `Sec-Fetch-Site` header, and so are cross-site navigations or frames that point at `/api`, `/health`, or `/ws`. Opening the UI from a link or in an IDE's embedded browser still works, and clients that send no such header (CLI, agents) are unaffected.
+- Cross-site subresource requests (images, scripts, `fetch` from another site) are rejected using the browser's `Sec-Fetch-Site` header, and so are cross-site navigations or frames that point at `/api`, `/health`, or `/ws` (with or without a `/d/<serial>` prefix). Opening the UI from a link or in an IDE's embedded browser still works, and clients that send no such header (CLI, agents) are unaffected.
 
 Only `localhost` and literal loopback addresses (`127.0.0.0/8`, `::1`, and IPv4-mapped `::ffff:127.x.x.x`) count as loopback. Any other host name is treated as non-loopback, even one that happens to resolve to `127.x`.
 
@@ -211,6 +260,22 @@ emulator @Pixel_8 -gpu host
 
 You can confirm the mode in the emulator log (`vulkan_mode_selected:host` = good; `lavapipe`/`llvmpipe` = software fallback) or via `adb shell dumpsys gfxinfo <pkg>` (look for a low "Janky frames" percentage while scrolling). For an extra fps margin, lower `--max-size` to stream at a smaller resolution.
 
+On macOS, `serve-emu --host-capture --avd <name>` opts into host-side H.264
+encoding instead of the emulator's software encoder. It requires Xcode Command
+Line Tools (`xcrun swiftc`); the Swift helper is compiled and cached on first
+use. scrcpy still supplies input control. The emulator is launched with a free
+gRPC port and token authentication, including launches through `/api/avds/start`.
+For an already running emulator, enable its token-authenticated gRPC endpoint
+at launch (`-grpc <port> -grpc-use-token`). Discovery uses the emulator's private
+`pid_<pid>.ini` registration; unauthenticated endpoints are never used.
+
+Host capture streams at native display resolution, including rotation and fold
+size changes, and ignores `--max-size` (also in stream-quality updates). The
+encoder uses `--max-fps` and `--bit-rate`. Physical devices and other platforms
+continue using scrcpy. A host-capture startup failure logs a reason and falls
+back to scrcpy. `/health` reports `stream.capture` (`host` or `scrcpy`) and
+`hostCaptureFallbackReason` when applicable; no gRPC tokens are exposed.
+
 ## Camera
 
 **Experimental.** Camera support is new in 0.1.0, and the camera preview can be slow. The camera flags may change in a later release. Please report problems in [GitHub issues](https://github.com/jiunshinn/serve-emu/issues).
@@ -228,25 +293,55 @@ Open a camera app in the stream and its preview shows the webcam. Use `--camera-
 
 The emulator picks its cameras at boot, so the camera flags require `--avd` and don't apply to devices attached with `-s`. If the AVD is already running, add `--restart-avd`; without it, `serve-emu` exits with an error instead of attaching to an emulator that lacks the camera. Changing an AVD's cameras invalidates its Quick Boot snapshot, so that launch cold-boots.
 
-The flags also accept the emulator's other camera modes, listed by `emulator -help-camera-back`: `emulated`, `virtualscene` (back only), `none`, and `imagefile:<path>` to show a still image, such as a QR code for a scanner test.
+The flags also accept the emulator's other camera modes, listed by `emulator -help-camera-back`: `emulated`, `environment`, `virtualscene` (back only), `none`, `imagefile:<path>` to show a still image (such as a QR code for a scanner test), `videofile:<path>` to play a video, and `image360:<path>` to show a panoramic image.
+
+File camera paths must exist and be readable regular files. `serve-emu` checks them before booting or stopping an AVD and resolves relative paths from its working directory to absolute paths before passing them to the emulator.
 
 On macOS, the first time an Android app opens the webcam, macOS asks whether the app that launched `serve-emu` (usually your terminal) may use the camera. If you denied it, turn it back on under **System Settings → Privacy & Security → Camera**. The emulator can't open a webcam that another app is using.
+
+In the browser's device panel, expand **Cameras** on a stopped AVD row to choose the back and front camera before **Start**. **AVD default** keeps that AVD's own setting; CLI camera flags do not override UI launches. The picker offers emulated, none, **Uploaded image**, host webcams, and virtual scene (back only). If webcam discovery fails, the other choices remain available.
+
+Agents can discover host cameras with `GET /api/webcams`, which returns `{ "ok": true, "webcams": [{ "name": "webcam0", "device": "Host camera" }] }`, then send optional `cameraBack` and `cameraFront` strings to `POST /api/avds/start`. API modes are `emulated`, `none`, `uploaded`, `environment`, `webcam<N>`, and `virtualscene` (back only). Omit either field to keep its AVD default. Both cameras cannot use the same webcam. Requesting cameras for an already-running AVD returns a structured `409 conflict`; stop it first.
+
+For QR/scanner tests, launch with `--camera-back uploaded` (or `--camera-front uploaded`), or select **Uploaded image** in the browser. API example:
+
+```sh
+curl -X POST -H 'Content-Type: application/json' \
+  -d '{"avd":"pixel","cameraBack":"uploaded","cameraFront":"none"}' \
+  http://127.0.0.1:3300/api/avds/start
+curl http://127.0.0.1:3300/api/camera
+curl -X PUT --data-binary @qr.png 'http://127.0.0.1:3300/api/camera/image?restartApp=true'
+```
+
+`uploaded` seeds a neutral gray PNG in a private serve-emu-owned temporary directory before boot, then removes it when the launch stops. Clients never choose a host path. `GET /api/camera` reports `{ "ok": true, "back": "uploaded", "front": "none" }` for this example; unknown/not-owned camera modes are `null`, and CLI file modes are reported without paths.
+
+`PUT /api/camera/image?camera=back|front` (default `back`) accepts a raw PNG body up to **8 MiB**, with IHDR dimensions **1–4096** pixels, and replaces the staged image atomically. JPEG is rejected with `400`; a camera not launched with `uploaded` returns `409`. The response includes `camera`, `width`, `height`, and `bytes`. **The emulator reloads the image only when the Android app reopens its camera**, not while its existing preview stays open. Optional `restartApp=true` force-stops and relaunches the foreground app and adds `restartedApp` to the response; this can discard unsaved app state. Camera image uploads, like APK uploads, are not recorded/replayed in session recordings.
+
+The right-side **Camera** panel appears only when the active device has an uploaded camera. Pick a browser image to convert it to PNG (resized to at most 4096 pixels per side) and upload it. **Restart app to apply** defaults on. Both endpoints also support the usual `/d/<serial>/` device routing.
+
+File modes (`imagefile:`, `videofile:`, `image360:`) are **CLI-only**: allowing remote API callers to choose host files would expose their contents through the camera and screenshots.
 
 Known limitations:
 
 - The preview updates no faster than the webcam, usually 30 fps, while the rest of the stream can reach 60 fps.
 - On Apple Silicon, Android Emulator 36.6 slows the preview to a few frames per second about 10 seconds after a camera app opens it, once the rest of the guest goes idle. The whole Android UI slows down too; the camera just makes it obvious. Emulator 37.2.12 holds about 30 fps, so update with `sdkmanager --install emulator`. If you can't update, lower the AVD to 2 CPU cores (`hw.cpu.ncore=2` in its `config.ini`).
 - The webcam is the one on the computer running `serve-emu`. A remote viewer's browser camera can't feed the emulator.
-- AVDs started from the browser UI's device panel keep their own camera settings.
+- Camera choices apply at boot, not to an already-running AVD; stop it before starting with different cameras.
 
 ## Browser UI
 
 Open `http://localhost:3300` after starting the CLI. The UI streams the device into a canvas and exposes controls for:
 
 - Pointer input, keyboard passthrough (typing, navigation keys, shortcuts, IME composition), hardware buttons, and screenshots
-- Device selection plus AVD start/stop
-- Orientation, night mode, font scale, network, GPS location, and route playback
+- Device selection plus AVD create/start/stop
+- Foldable postures, orientation, night mode, font scale, network, GPS location, and route playback
+- An accessibility tree browser
+- An Agent panel for named targets, result checks, and portable JSON flows
 - Logcat filtering, pause/copy controls, app management, file import, and session replay
+
+A screen recording of the browser UI:
+
+https://github.com/user-attachments/assets/5646d44c-7fd1-4e97-8705-b44b47c7fdc6
 
 The browser decoder treats every WebSocket reconnect, device video session, and
 hard decoder recovery as a new stream generation. Codec, latency, frame counts,
@@ -305,6 +400,7 @@ and path. Its `reason` says why it failed:
 | `adb-output-limit` | `downstream_failure` | the command printed more output than allowed |
 | `adb-cleanup-failed` | `downstream_failure` | a temporary file on the device could not be removed |
 | `emulator-failed` | `downstream_failure` | the emulator binary failed |
+
 An `internal_error` has a fixed message, such as `Internal server error`.
 
 ### Health And Discovery
@@ -325,7 +421,7 @@ refreshes reuse one `adb devices` snapshot while resolving running AVD names.
 The executor starts queued commands in priority order. It checks interactive
 commands first, then default commands, then background commands such as installs
 and imports. Commands in the same lane start in arrival order.
-By default, background commands can use up to three of four active slots.
+By default, background commands can use up to seven of eight active slots.
 The executor reserves eight queue positions for interactive commands such as GPS updates.
 
 `sourceState` says whether video is `streaming` (a frame in the last 2.5 s),
@@ -358,6 +454,56 @@ device's `/proc/net/unix` 2 s after it starts and every 10 s after that, with
 one bounded `adb shell` call. `/health` reports the last answer and never
 waits for a probe. `contention` is `null` until the first probe answers. The
 UI shows a warning in the status bar while the count is above zero.
+
+Before it opens a stream (at startup, on a device switch, or under
+`/d/<serial>/`), serve-emu reads the same table and refuses a device that
+another scrcpy session already encodes. At startup the CLI exits with an
+error; through the API the request gets `409` with reason `device-in-use`.
+The server's own sessions never count, so recovery and quality changes
+reopen as usual. If adb cannot read the table, the stream opens anyway.
+`--allow-shared-device` turns the check off; the `/health` count and warning
+stay.
+
+### Several Devices
+
+One server can stream several devices at once. Prefix `/api/...`, `/health`,
+or `/ws` with `/d/<serial>` (the serial URL-encoded) to reach that device
+without changing the selected one:
+
+```sh
+curl "$BASE/d/emulator-5556/health"
+curl -X POST "$BASE/d/emulator-5556/api/tap" \
+  -H 'Content-Type: application/json' -d '{"x":0.5,"y":0.5}'
+```
+
+The first request opens the device's stream. It closes after 60 s with no
+WebSocket viewer, request in progress, logcat subscriber, route playback, or
+session replay. At most `--max-devices` devices stream at once; past that a new
+serial gets `503` with reason `device-limit`, and an unknown serial gets `404`.
+A prefixed stream stays on its device, so `/api/devices/select` and
+`/api/avds/start` under the prefix return `409` with reason `device-pinned`.
+Selecting a device that already streams under a prefix closes the prefixed
+stream; its URLs then reach the selected stream. Unprefixed URLs always reach
+the selected device.
+
+Open `/grid` for live tiles of every online device. Tiles run at low quality
+(480 px, 15 fps by default; switch with the Tile quality menu) so the emulators
+keep CPU for the device in use, and each device's quality is restored when you
+open it or leave the grid. **Open** loads that device's full UI at
+`/d/<serial>/`, where every panel acts on that device.
+
+Each device has its own stream quality. `GET /api/stream-quality` reads it and
+`POST` sets any of `maxSize` (0–8192, 0 = native), `maxFps` (1–120), and
+`bitRate` (100000–100000000), then restarts only that device's scrcpy (its
+viewers reconnect). It starts from `--max-size`, `--max-fps`, and `--bit-rate`,
+and a newly selected device starts from them again:
+
+```sh
+curl -X POST "$BASE/d/emulator-5556/api/stream-quality" \
+  -H 'Content-Type: application/json' -d '{"maxSize":720,"maxFps":30}'
+```
+
+### Emulators
 
 Create an emulator from **Add emulator** in the Devices panel. Choose a name,
 SDK hardware profile (including Fold-in, Flip-style and
@@ -392,6 +538,7 @@ missing SDK tools return HTTP 503 and a failing SDK command returns HTTP 502,
 both with setup guidance.
 
 ```sh
+curl "$BASE/api/webcams" # host webcam names for optional cameraBack/cameraFront
 curl -X POST "$BASE/api/avds/start" \
   -H 'Content-Type: application/json' \
   -d '{"avd":"Pixel_8","select":true}'
@@ -426,6 +573,10 @@ sidebar. **Fold**, **Half-open**, and **Unfold** use the emulator’s native
 hinge/posture controls, so Android receives actual device-state changes. The
 panel reads Android’s committed posture; non-foldable and physical devices show
 setup guidance. Video and touch coordinates follow the active display size.
+After **Fold**, the response's `displayChanged` says
+whether the screen size changed. Some emulator images keep one display when
+folded: Android reports the posture, but apps keep the inner screen. The panel
+then shows a warning.
 Half-open selects a hinge posture; the app decides whether to show a tabletop
 or two-pane layout.
 
@@ -483,6 +634,21 @@ curl -X POST "$BASE/api/key" -H 'Content-Type: application/json' -d '{"keycode":
 curl -X POST "$BASE/api/key" -H 'Content-Type: application/json' -d '{"keycode":20,"action":"up"}'
 ```
 
+### Agent actions
+
+Open **Agent** and select **Read screen**. Select **Record flow** to save verified taps and Back actions.
+Use `serve-emu run agent-flow.json` with a running server to repeat the flow.
+The [agent guide](packages/serve-emu/docs/agent-workflows.md) includes the file format, observer setup, and benchmark.
+
+| Endpoint | Result |
+| --- | --- |
+| `GET /api/agent/observe` | A fresh screen with a snapshot ID and short element references |
+| `POST /api/agent/act` | One guarded action, its verification result, and the latest observation when available |
+| `POST /api/agent/wait` | A bounded wait for an accessibility selector without device input |
+
+Use a reference and snapshot ID from the same response. A stale snapshot returns `409` before dispatch.
+After dispatch, check `verification`. A timeout can follow a successful tap. Read the screen before you decide what to do next.
+
 ### Inspection
 
 ```sh
@@ -498,6 +664,9 @@ curl -X POST "$BASE/api/accessibility/tap" \
   -d '{"selector":{"textContains":"Continue","clickable":true}}'
 curl -N "$BASE/api/logcat?package=com.example.app&search=error"
 ```
+
+`POST /api/screenshot` accepts the same query as `GET` and returns the same
+image, for clients that send only `POST`.
 
 Logcat subscriptions share one `adb logcat` child for the active device.
 New children start at the live tail. The server sends matching lines in short
@@ -517,6 +686,9 @@ curl "$BASE/api/orientation"
 curl -X POST "$BASE/api/orientation" \
   -H 'Content-Type: application/json' \
   -d '{"orientation":"landscape"}'
+
+`portrait` and `landscape` follow the natural orientation of the display from
+`wm size`, so they stay correct on tablets whose rotation 0 is landscape.
 
 curl "$BASE/api/night-mode"
 curl -X POST "$BASE/api/night-mode" \
@@ -586,7 +758,7 @@ lifts any pointer still pressed when it completes or is cancelled.
 By default, the recorder keeps up to 2,000 events and 1 MiB of UTF-8 JSON.
 The byte count includes the array brackets and commas. The recorder removes
 the oldest events first. It skips an event that cannot fit on its own.
-`/health` reports only the event count, byte count, and replay status.
+`/health` reports a session summary that includes event counts, byte limits, and replay status.
 The server applies scrcpy's 300-byte UTF-8 text limit before dispatch and recording.
 
 ```sh
@@ -622,6 +794,14 @@ curl -X POST "$BASE/api/apps/launch" \
   -H 'Content-Type: application/json' \
   -d '{"packageName":"com.example.app","activity":".MainActivity"}'
 
+curl -X POST "$BASE/api/deep-link" \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"myapp://profile/42?tab=posts"}'
+
+curl -X POST "$BASE/api/deep-link" \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"https://example.com/products/7","packageName":"com.example.app"}'
+
 curl -X POST "$BASE/api/apps/clear" \
   -H 'Content-Type: application/json' \
   -d '{"packageName":"com.example.app"}'
@@ -637,6 +817,13 @@ curl -X POST "$BASE/api/apps/grant" \
 curl -X POST "$BASE/api/files/import" \
   -F file=@/path/to/image.png
 ```
+
+`/api/deep-link` opens a `scheme:` URL (at most 4096 characters) with an
+`android.intent.action.VIEW` intent and waits for the launch, so `output`
+names the activity that took the link. Add `packageName` to send the link to
+that app only, without the app chooser. A link that no app on the device takes
+returns `502` with `reason: "adb-failed"` and the message `no app on the
+device handles the link`.
 
 Uploads stream to private asynchronous temporary files and are removed after
 ADB completes. Actual bytes are enforced even without `Content-Length`; a
@@ -682,7 +869,7 @@ See the [protocol reference](packages/serve-emu/docs/protocol.md) for the comple
 
 ## Development
 
-`bun run check` enforces executed-line coverage floors, type checks, build, and package validation. Browser streaming tests separately exercise the built UI and production WebSocket handlers in Chromium, including real H.264 decoding, refresh, multi-tab device switching, input failure delivery, and slow-decoder recovery. See [the browser test guide](https://github.com/jiunshinn/serve-emu/blob/main/packages/serve-emu/tests/browser/README.md).
+`bun run check` enforces executed-line coverage floors, type checks, build, and package validation. Browser streaming tests separately exercise the built UI and production WebSocket handlers in Chromium, including real H.264 decoding, refresh, multi-tab device switching, input failure delivery, and slow-decoder recovery.
 
 ```sh
 bun install
@@ -694,7 +881,14 @@ bun run --filter serve-emu build
 bun run check
 (cd packages/serve-emu && bunx playwright install chromium)
 bun run --filter serve-emu test:browser
+bun run --filter serve-emu bench:stream
 ```
+
+The streaming benchmark runs a 30 fps H.264 fixture over loopback WebSockets
+with 1, 4, and 10 steady viewers. Its JSON reports FPS, aggregate bandwidth,
+receive age, frame gaps, join-to-keyframe latency, and video-session events
+seen by existing viewers during six joins per run. This measures server
+delivery. Use the browser suite to verify rendering.
 
 `dev:ui` proxies `/api`, `/health`, and `/ws` to
 `http://localhost:3300` by default. To run the backend on another port while
@@ -729,6 +923,37 @@ bun run packages/serve-emu/src/cli.ts
 ```
 
 Useful manual checks include first video frame, browser refresh recovery, multiple tabs, tap/swipe/text/key input, screenshots, logcat SSE, app management, location, route playback, and session replay.
+
+### Server-cost benchmark
+
+`bench:server` measures what the server costs as clients and devices grow. It
+starts one serve-emu per serial on consecutive ports from `--base-port`
+(default `3400`), opens `--clients` headless `/ws?frame-meta=1` clients per
+server for each step, and scrolls each device with `/api/swipe` (`--motion
+none` to skip). For each server it reports CPU and peak RSS of the process tree,
+source fps, per-client fps, frame-interval and transit percentiles, `/health`
+latency (a proxy for event-loop lag), drops, backpressure events, and video
+resets, plus host CPU for adb and the emulators.
+Process CPU and RSS sampling supports Linux and macOS.
+
+```sh
+bun run --filter serve-emu bench:server -- \
+  --serials emulator-5554,emulator-5556 --clients 1,10,25 \
+  --duration 15 --warmup 4 --out bench.json
+# pass serve-emu flags to every server
+bun run --filter serve-emu bench:server -- --serials emulator-5554 "--server-args=--max-size 720"
+# use = when the value starts with --, otherwise argument parsing is ambiguous
+bun run --filter serve-emu bench:server -- --serials emulator-5554 --server-args=--host-capture
+```
+
+`--single-server` starts one server for all `--serials` (with `--max-devices`
+set to their count) and streams each device under `/d/<serial>/`, so you can
+compare it with one server per device:
+
+```sh
+bun run --filter serve-emu bench:server -- \
+  --serials emulator-5554,emulator-5556,emulator-5558 --clients 1,5 --single-server
+```
 
 ## Package Rename
 

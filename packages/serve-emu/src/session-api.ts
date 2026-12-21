@@ -1,4 +1,4 @@
-import { isRecord } from "./shared/validation.ts";
+import { isRecord } from "./shared/validate.ts";
 export const DEFAULT_SESSION_PAGE_LIMIT = 50;
 export const MAX_SESSION_PAGE_LIMIT = 200;
 

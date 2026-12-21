@@ -1,4 +1,4 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { AccessibilitySnapshot } from "../src/accessibility.ts";
 import {
   ActiveDeviceSession,
@@ -6,10 +6,13 @@ import {
   SessionChangedError,
   type DisposeDeviceSessionOpts,
   type ManagedDeviceSession,
+  type SessionClient,
 } from "../src/device-session-context.ts";
+import type { GeoFix } from "../src/location.ts";
 import type { ScrcpySession } from "../src/scrcpy.ts";
 import { deferred, type Deferred } from "./helpers/deferred.ts";
 import { fakeScrcpy, type FakeScrcpy } from "./helpers/server-harness.ts";
+import { withConsoleSpy } from "./helpers/console.ts";
 
 function snapshot(capturedAt: string): AccessibilitySnapshot {
   return { ok: true, capturedAt, nodes: [] };
@@ -36,12 +39,17 @@ function activeSession(
   serial: string,
   generation: number,
   scrcpy: ScrcpySession = fakeScrcpy(serial),
+  opts: {
+    applyLocation?: (serial: string, fix: GeoFix, signal: AbortSignal) => Promise<void>;
+    closeClient?: (client: SessionClient, code: number, reason: string) => void;
+  } = {},
 ): ActiveDeviceSession {
   return new ActiveDeviceSession({
     serial,
     generation,
     scrcpy,
-    applyLocation: async () => {},
+    applyLocation: opts.applyLocation ?? (async () => {}),
+    closeClient: opts.closeClient,
   });
 }
 
@@ -125,11 +133,7 @@ describe("ActiveDeviceSession disposal", () => {
     const scrcpy = fakeScrcpy("device-a");
     let cleanupCalls = 0;
     let clientCloseCalls = 0;
-    const context = new ActiveDeviceSession({
-      serial: "device-a",
-      generation: 7,
-      scrcpy: closingWith(scrcpy, () => scrcpyClosed.resolve()),
-      applyLocation: async () => {},
+    const context = activeSession("device-a", 7, closingWith(scrcpy, () => scrcpyClosed.resolve()), {
       closeClient: () => {
         clientCloseCalls += 1;
       },
@@ -177,44 +181,42 @@ describe("ActiveDeviceSession disposal", () => {
       [new Error("adb: device unauthorized")],
       "scrcpy cleanup failed",
     );
-    const context = new ActiveDeviceSession({
-      serial: "device-a",
-      generation: 9,
-      scrcpy: closingWith(fakeScrcpy("device-a"), () => closeGate.promise),
-      applyLocation: async () => {},
-    });
+    const context = activeSession(
+      "device-a",
+      9,
+      closingWith(fakeScrcpy("device-a"), () => closeGate.promise),
+    );
     const unhandled: unknown[] = [];
     const onUnhandled = (reason: unknown) => {
       unhandled.push(reason);
     };
     process.on("unhandledRejection", onUnhandled);
-    const errorLog = spyOn(console, "error").mockImplementation(() => {});
     try {
-      const disposed = context.dispose("device switched");
-      const beforeCleanup = await Promise.race([
-        disposed.then(() => "disposed" as const),
-        Bun.sleep(10).then(() => "pending" as const),
-      ]);
-      expect(beforeCleanup).toBe("pending");
+      await withConsoleSpy("error", async (errorLog) => {
+        const disposed = context.dispose("device switched");
+        const beforeCleanup = await Promise.race([
+          disposed.then(() => "disposed" as const),
+          Bun.sleep(10).then(() => "pending" as const),
+        ]);
+        expect(beforeCleanup).toBe("pending");
 
-      closeGate.reject(cleanupError);
-      await disposed;
-      await Bun.sleep(0);
-      expect(unhandled).toEqual([]);
-      expect(errorLog).toHaveBeenCalledTimes(1);
-      expect(errorLog).toHaveBeenCalledWith(
-        "[scrcpy] cleanup failed for device-a:",
-        cleanupError,
-      );
+        closeGate.reject(cleanupError);
+        await disposed;
+        await Bun.sleep(0);
+        expect(unhandled).toEqual([]);
+        expect(errorLog).toHaveBeenCalledTimes(1);
+        expect(errorLog).toHaveBeenCalledWith(
+          "[scrcpy] cleanup failed for device-a:",
+          cleanupError,
+        );
+      });
     } finally {
-      errorLog.mockRestore();
       process.off("unhandledRejection", onUnhandled);
     }
   });
 
   test("survives a scrcpy session whose close throws synchronously", async () => {
-    const errorLog = spyOn(console, "error").mockImplementation(() => {});
-    try {
+    await withConsoleSpy("error", async (errorLog) => {
       const context = activeSession(
         "device-a",
         10,
@@ -224,9 +226,7 @@ describe("ActiveDeviceSession disposal", () => {
       );
       await context.dispose("server stopped");
       expect(errorLog).toHaveBeenCalledTimes(1);
-    } finally {
-      errorLog.mockRestore();
-    }
+    });
   });
 
   test("publishes its dispose promise before abort listeners can re-enter", async () => {
@@ -248,10 +248,7 @@ describe("ActiveDeviceSession route playback", () => {
   test("binds its serial and cannot publish a location after the session ends", async () => {
     const applying = deferred<void>();
     const applied: string[] = [];
-    const session = new ActiveDeviceSession({
-      serial: "emulator-5554",
-      generation: 3,
-      scrcpy: fakeScrcpy("emulator-5554"),
+    const session = activeSession("emulator-5554", 3, fakeScrcpy("emulator-5554"), {
       applyLocation: async (serial) => {
         applied.push(serial);
         await applying.promise;

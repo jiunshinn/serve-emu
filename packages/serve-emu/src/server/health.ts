@@ -16,13 +16,12 @@ export type HealthSources = {
   responseMetrics: Record<string, JsonResponseMetric>;
   uploads: UploadManagerSnapshot;
   executor: ExecSnapshot;
+  recovering?: boolean;
 };
 
-function isoTime(ms: number | null) {
-  return ms === null ? null : new Date(ms).toISOString();
-}
+const iso = (ms: number | null) =>
+  ms === null ? null : new Date(ms).toISOString();
 
-/** The `/health` body for one device session: a pure read of its state. */
 export function buildHealthSnapshot(context: DeviceContext, sources: HealthSources) {
   const now = sources.nowMs;
   const recoverySnapshot: SessionRecoverySnapshot = sources.recovery ?? {
@@ -40,10 +39,13 @@ export function buildHealthSnapshot(context: DeviceContext, sources: HealthSourc
   const snapshot = {
     ok: context.status === "streaming",
     status: context.status,
+    recovering: sources.recovering ?? false,
     generation: context.generation,
     serial: context.serial,
     device: context.scrcpy.meta.deviceName,
     codec: context.scrcpy.meta.codecId,
+    stream: { capture: context.scrcpy.transport === "host-capture" ? "host" as const : "scrcpy" as const },
+    ...(context.scrcpy.hostCaptureFallbackReason ? { hostCaptureFallbackReason: context.scrcpy.hostCaptureFallbackReason } : {}),
     size: { width: context.screen.width, height: context.screen.height },
     clients: context.clients.size,
     frames: context.frameCount,
@@ -53,7 +55,7 @@ export function buildHealthSnapshot(context: DeviceContext, sources: HealthSourc
     keyFrameRecovery: {
       awaitingClients: recoverySnapshot.awaitingClients,
       oldestAwaitingAgeMs: recoverySnapshot.oldestAwaitingAgeMs,
-      lastResetAttemptAt: isoTime(recoverySnapshot.lastResetAttemptMs),
+      lastResetAttemptAt: iso(recoverySnapshot.lastResetAttemptMs),
       pendingResetAgeMs: recoverySnapshot.pendingResetAgeMs,
       resetBackoffMs: recoverySnapshot.resetBackoffMs,
       stallResetAfterMs: recoverySnapshot.stallResetAfterMs,
@@ -83,16 +85,16 @@ export function buildHealthSnapshot(context: DeviceContext, sources: HealthSourc
       backpressureEvents: client.backpressureEvents,
       bufferedBytes: client.ws.getBufferedAmount(),
       awaitingKeyFrame: client.awaitingKeyFrame,
-      awaitingKeyFrameSinceAt: isoTime(client.awaitingKeyFrameSinceMs),
+      awaitingKeyFrameSinceAt: iso(client.awaitingKeyFrameSinceMs),
       awaitingKeyFrameAgeMs:
         client.awaitingKeyFrameSinceMs === null
           ? null
           : Math.max(0, now - client.awaitingKeyFrameSinceMs),
-      lastKeyFrameRequestAt: isoTime(client.lastKeyFrameRequestMs),
+      lastKeyFrameRequestAt: iso(client.lastKeyFrameRequestMs),
     })),
     startedAt: context.startedAt,
     stoppedAt: context.stoppedAt,
-    lastFrameAt: isoTime(recoverySnapshot.lastFrameMs),
+    lastFrameAt: iso(recoverySnapshot.lastFrameMs),
     lastError: context.lastError,
     lastErrorCode: context.lastErrorCode,
     lastErrorMeta: context.lastErrorMeta,

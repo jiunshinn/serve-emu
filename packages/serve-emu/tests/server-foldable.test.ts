@@ -4,13 +4,7 @@ import type { DeviceService } from "../src/device-service.ts";
 import { FoldableError } from "../src/foldable.ts";
 import { parseApiResponse, parseSessionExport } from "../src/shared/api-contracts.ts";
 import type { FoldPosture, FoldableState } from "../src/shared/foldable-contracts.ts";
-import { createHarness, response, waitFor } from "./helpers/server-harness.ts";
-
-const post = (value: unknown): RequestInit => ({
-  method: "POST",
-  headers: { "Content-Type": "application/json" },
-  body: JSON.stringify(value),
-});
+import { createHarness, jsonInit as post, response, waitFor } from "./helpers/server-harness.ts";
 
 function foldableDevice(
   setFoldPosture: DeviceService["setFoldPosture"],

@@ -6,10 +6,10 @@ import {
 } from "../src/control-input-queue.ts";
 import {
   createHarness,
+  postJson as post,
   response,
   waitFor,
   type FakeWebSocket,
-  type Harness,
 } from "./helpers/server-harness.ts";
 
 const IMMEDIATE_CLOCK: ControlInputClock = {
@@ -152,20 +152,6 @@ async function createInputHarness(options: {
   return { harness, writers, queues };
 }
 
-function post(
-  harness: Harness,
-  path: string,
-  body: unknown,
-): Promise<Response> {
-  return response(
-    harness.request(path, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    }),
-  );
-}
-
 async function json(
   value: Response | Promise<Response | undefined>,
 ): Promise<any> {
@@ -242,6 +228,72 @@ describe("server control input integration", () => {
     } finally {
       writer.release();
     }
+  });
+
+  test("REST key holds leave room for touches, repeated keys and releases", async () => {
+    const { harness, queues } = await createInputHarness();
+    const queue = queues.get("device-a")!;
+    const key = (keycode: number, action: "down" | "up") =>
+      post(harness, "/api/key", { keycode, action });
+    for (let code = 1; code <= 16; code++) {
+      expect((await key(code, "down")).status).toBe(200);
+    }
+    const rejected = await key(17, "down");
+    expect(rejected.status).toBe(429);
+    expect(await json(rejected)).toMatchObject({
+      error: { code: "rate_limited", reason: "control-queue-overloaded" },
+    });
+    expect(queue.snapshot()).toMatchObject({ depth: 0, reservedReleases: 16 });
+    expect((await json(harness.request("/api/session"))).events).toHaveLength(16);
+
+    const ws = await harness.openWebSocket();
+    harness.handlers.websocket.message(ws, JSON.stringify({
+      type: "touch", action: "down", x: 0.5, y: 0.5,
+    }));
+    await waitFor(() => ws.sent.length === 1);
+    expect(ws.sent[0]).toMatchObject({ status: "completed" });
+    expect((await key(1, "down")).status).toBe(200);
+    expect(queue.snapshot().reservedReleases).toBe(17);
+    expect((await key(1, "up")).status).toBe(200);
+    expect((await key(17, "down")).status).toBe(200);
+    harness.handlers.websocket.close(ws);
+    expect(queue.snapshot().reservedReleases).toBe(16);
+  });
+
+  test("WebSocket pointer limits leave room for another client and taps", async () => {
+    const { harness, queues, writers } = await createInputHarness();
+    const queue = queues.get("device-a")!;
+    const writer = writers.get("device-a")!;
+    const first = await harness.openWebSocket();
+    const second = await harness.openWebSocket();
+    const down = (ws: FakeWebSocket, pointerId: number) =>
+      harness.handlers.websocket.message(ws, JSON.stringify({
+        type: "touch", action: "down", x: 0.5, y: 0.5, pointerId,
+        requestId: String(pointerId),
+      }));
+    for (let id = 1; id <= 8; id++) down(first, id);
+    down(first, 9);
+    expect(first.sent[0]).toMatchObject({
+      requestId: "9", status: "rejected", code: "control-queue-overloaded",
+    });
+    down(second, 1);
+    down(second, 2);
+    expect(second.sent[0]).toMatchObject({
+      requestId: "2", status: "rejected", code: "control-queue-overloaded",
+    });
+    await waitFor(() => second.sent.length === 2);
+    expect(second.sent[1]).toMatchObject({ requestId: "1", status: "completed" });
+    expect(queue.snapshot().reservedReleases).toBe(9);
+    expect((await post(harness, "/api/tap", { x: 0.5, y: 0.5 })).status).toBe(200);
+    harness.handlers.websocket.close(first);
+    down(second, 2);
+    await waitFor(() => second.sent.length === 3);
+    expect(second.sent[2]).toMatchObject({ requestId: "2", status: "completed" });
+    harness.handlers.websocket.close(second);
+    await waitFor(() => queue.snapshot().depth === 0);
+    expect(queue.snapshot().reservedReleases).toBe(0);
+    // Ten accepted downs and one tap, each with a matching up.
+    expect(writer.packets.filter(p => p[0] === 2)).toHaveLength(22);
   });
 
   test("reports WebSocket completion, coalescing, and failure while honoring ack:false", async () => {
@@ -323,6 +375,19 @@ describe("server control input integration", () => {
       );
       await new Promise((resolve) => setTimeout(resolve, 10));
       expect(ws.sent).toHaveLength(4);
+
+      // A closed queue rejects a reset-video instead of dispatching it later.
+      expect(queue.snapshot().closed).toBe(true);
+      harness.handlers.websocket.message(
+        ws,
+        JSON.stringify({ type: "reset-video" }),
+      );
+      await waitFor(() => ws.sent.length === 5, "reset rejection ACK missing");
+      expect(ws.sent[4]).toMatchObject({
+        ok: false,
+        status: "rejected",
+        code: "control-dispatch-failed",
+      });
     } finally {
       writer.release();
     }
@@ -362,45 +427,6 @@ describe("server control input integration", () => {
       ).toHaveLength(1);
     } finally {
       clock.releaseAll();
-    }
-  });
-
-  test("rejects a reset-video request during cooldown after the input queue fails", async () => {
-    const { harness, writers, queues } = await createInputHarness();
-    const writer = writers.get("device-a")!;
-    const queue = queues.get("device-a")!;
-    try {
-      const ws = await harness.openWebSocket();
-      await waitFor(
-        () => writer.packets.length === 1 && queue.snapshot().depth === 0,
-        "initial reset-video packet did not drain",
-      );
-
-      writer.failNextWrite();
-      harness.handlers.websocket.message(
-        ws,
-        JSON.stringify({ type: "key", keycode: 20, requestId: "failed-key" }),
-      );
-      await waitFor(() => ws.sent.length === 1, "failure ACK missing");
-      expect(ws.sent[0]).toMatchObject({
-        ok: false,
-        status: "failed",
-        code: "control-dispatch-failed",
-      });
-      expect(queue.snapshot().closed).toBe(true);
-
-      harness.handlers.websocket.message(
-        ws,
-        JSON.stringify({ type: "reset-video" }),
-      );
-      await waitFor(() => ws.sent.length === 2, "reset rejection ACK missing");
-      expect(ws.sent[1]).toMatchObject({
-        ok: false,
-        status: "rejected",
-        code: "control-dispatch-failed",
-      });
-    } finally {
-      writer.release();
     }
   });
 
@@ -495,6 +521,49 @@ test("WebSocket disconnect releases only its own pointers even when the queue is
     const session = await json(harness.request("/api/session"));
     const releases = session.events.filter((e: any) => e.source === "ws:disconnect");
     expect(releases).toHaveLength(1);
+  } finally {
+    writer.release();
+  }
+});
+
+test("WebSocket disconnect releases only its own held keys with a full queue", async () => {
+  const { harness, writers, queues } = await createInputHarness({ maxDepth: 4 });
+  const queue = queues.get("device-a")!;
+  const writer = writers.get("device-a")!;
+  const send = (ws: FakeWebSocket, payload: unknown) =>
+    harness.handlers.websocket.message(ws, JSON.stringify(payload));
+  const key = (code: number, action: "down" | "up") =>
+    ({ type: "key", keycode: code, action });
+  const actions = (code: number) => writer.packets
+    .filter((packet) => packet[0] === 0 && packet.readInt32BE(2) === code)
+    .map((packet) => packet[1]);
+  try {
+    const first = await harness.openWebSocket();
+    const second = await harness.openWebSocket();
+    send(first, { ...key(20, "down"), ack: false });
+    send(second, { ...key(21, "down"), record: false, ack: false });
+    await waitFor(() => queue.snapshot().depth === 0);
+    send(second, { ...key(20, "up"), requestId: "other-client" });
+    expect(second.sent).toContainEqual(expect.objectContaining({
+      requestId: "other-client", status: "rejected", error: "key is already held",
+    }));
+
+    writer.blockNextWrite();
+    send(second, { type: "home", ack: false });
+    await waitFor(() => writer.pending !== null);
+    send(second, { type: "home", ack: false });
+    expect(queue.snapshot()).toMatchObject({ depth: 2, reservedReleases: 2 });
+    harness.handlers.websocket.close(first);
+    harness.handlers.websocket.close(first);
+    harness.handlers.websocket.close(second);
+    expect(queue.snapshot()).toMatchObject({ depth: 4, reservedReleases: 0 });
+    writer.release();
+    await waitFor(() => queue.snapshot().depth === 0);
+    expect(actions(20)).toEqual([0, 1]);
+    expect(actions(21)).toEqual([0, 1]);
+    const session = await json(harness.request("/api/session"));
+    expect(session.events.filter((event: any) => event.source === "ws:disconnect")
+      .map((event: any) => event.gesture)).toEqual([key(20, "up")]);
   } finally {
     writer.release();
   }

@@ -6,7 +6,8 @@ type PendingWrite = {
   resolve: () => void;
   reject: (reason: unknown) => void;
   callbackDone: boolean;
-  writable: boolean | undefined;
+  drained: boolean;
+  writeReturned: boolean;
 };
 
 /**
@@ -25,9 +26,8 @@ export class StreamWriter {
   ) {
     stream.on("drain", () => {
       for (const write of this.#pending) {
-        if (write.writable !== false) continue;
-        write.writable = true;
-        if (write.callbackDone) this.#settle(write);
+        write.drained = true;
+        if (write.writeReturned && write.callbackDone) this.#settle(write);
       }
     });
   }
@@ -41,24 +41,32 @@ export class StreamWriter {
         signal, resolve, reject,
         onAbort: () => this.#settle(write, { reason: this.abortError(signal) }),
         callbackDone: false,
-        writable: undefined,
+        drained: false,
+        writeReturned: false,
       };
       this.#pending.add(write);
       signal.addEventListener("abort", write.onAbort, { once: true });
       if (signal.aborted) return write.onAbort();
       if (this.#failure) return this.#settle(write, this.#failure);
       try {
-        write.writable = this.stream.write(chunk, (error) => {
+        const accepted = this.stream.write(chunk, (error) => {
           if (error) return this.fail(this.writeError(error));
           write.callbackDone = true;
-          if (write.writable) this.#settle(write);
+          if (write.writeReturned && write.drained) this.#settle(write);
         });
         // A test double or a stream implementation can call back synchronously.
-        if (write.writable && write.callbackDone) this.#settle(write);
+        write.drained ||= accepted;
+        write.writeReturned = true;
+        if (write.drained && write.callbackDone) this.#settle(write);
       } catch (error) {
         this.fail(this.writeError(error));
       }
     });
+  }
+
+  /** A multipart parser can finish at the closing boundary without emitting drain. */
+  finish(): void {
+    for (const write of this.#pending) this.#settle(write);
   }
 
   fail(reason: unknown): void {

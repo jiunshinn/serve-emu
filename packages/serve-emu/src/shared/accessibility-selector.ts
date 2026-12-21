@@ -12,7 +12,10 @@ export function matchesSelector(node: AccessibilityNode, s: AccessibilitySelecto
     && (s.className === undefined || node.className === s.className)
     && (s.packageName === undefined || node.packageName === s.packageName)
     && (s.clickable === undefined || node.clickable === s.clickable)
-    && (s.enabled === undefined || node.enabled === s.enabled);
+    && (s.enabled === undefined || node.enabled === s.enabled)
+    && (s.checked === undefined || node.checked === s.checked)
+    && (s.focused === undefined || (node.focused ?? false) === s.focused)
+    && (s.selected === undefined || (node.selected ?? false) === s.selected);
 }
 
 function preferredSelectorForNode(node: AccessibilityNode): AccessibilitySelector {
