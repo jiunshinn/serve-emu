@@ -1,8 +1,8 @@
 import { parseAccessibilitySelector } from "../../accessibility.ts";
 import { shouldRecordPayload } from "../../session-api.ts";
 import type { ApiDependencies } from "../dependencies.ts";
-import type { ApiRoute, ApiRouteHandler } from "../router.ts";
-import { deviceGet, jsonHandler, readObject } from "./device-route-helpers.ts";
+import type { ApiRouteHandler } from "../router.ts";
+import { getJson, jsonHandler, readObject, type Route } from "./helpers.ts";
 
 const MAX_LOGCAT_QUERY_BYTES = 200;
 
@@ -43,7 +43,7 @@ const accessibilityTap: ApiRouteHandler<ApiDependencies> = jsonHandler(
   },
 );
 
-export function inspectionRoutes(): ApiRoute<ApiDependencies>[] {
+export function inspectionRoutes(): Route[] {
   return [
     {
       method: "GET",
@@ -66,13 +66,14 @@ export function inspectionRoutes(): ApiRoute<ApiDependencies>[] {
     },
     { method: "GET", path: "/api/screenshot", handler: screenshot },
     { method: "POST", path: "/api/screenshot", handler: screenshot },
-    {
-      method: "GET",
-      path: "/api/foreground",
-      handler: deviceGet("app", (device, serial, signal) =>
-        device.foregroundApp(serial, signal),
+    getJson("/api/foreground", async ({ runForContext, requestContext, device }, request) => ({
+      ok: true,
+      app: await runForContext(
+        requestContext,
+        (context, signal) => device.foregroundApp(context.serial, signal),
+        request.signal,
       ),
-    },
+    })),
     {
       method: "GET",
       path: "/api/accessibility",

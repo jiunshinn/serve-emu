@@ -1,10 +1,9 @@
 import { CameraImageError, cameraImageSize, MAX_CAMERA_IMAGE_BYTES } from "../../camera-images.ts";
 import { readBodyLimited } from "../../request-body.ts";
 import { ApiError } from "../api-error.ts";
-import type { ApiDependencies } from "../dependencies.ts";
-import type { ApiRoute } from "../router.ts";
+import type { Route } from "./helpers.ts";
 
-export function cameraRoutes(): ApiRoute<ApiDependencies>[] {
+export function cameraRoutes(): Route[] {
   return [
     {
       method: "GET", path: "/api/camera",

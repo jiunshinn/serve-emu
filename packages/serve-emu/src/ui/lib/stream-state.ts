@@ -1,3 +1,4 @@
+import { isRecord } from "../../shared/validate";
 import type { DeviceSize } from "../../shared/api-contracts";
 
 // Lenient /health parser for the stream hook. It reads only what the hook
@@ -14,10 +15,6 @@ export type StreamHealth = {
   /** From `contention`; absent until the server's first probe answers. */
   otherScrcpySessions?: number;
 };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 function parseSize(value: unknown): DeviceSize {
   if (!isRecord(value)) throw new Error("health size must be an object");

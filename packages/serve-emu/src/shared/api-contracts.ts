@@ -1,3 +1,4 @@
+import { isRecord, record } from "./validate";
 import type { AvdCatalog } from "./avd-contracts";
 import { FOLD_POSTURES, type FoldPosture, type FoldableState } from "./foldable-contracts";
 import { parseGesture, type Gesture } from "./control-contracts";
@@ -275,16 +276,8 @@ export type ApiSuccessResponse<
   Method extends ApiMethod<Path>,
 > = Exclude<ApiResponse<Path, Method>, ApiFailure>;
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function fail(message: string): never {
   throw new TypeError(message);
-}
-
-function record(value: unknown, name: string): Record<string, unknown> {
-  return isRecord(value) ? value : fail(`${name} must be an object`);
 }
 
 function string(value: unknown, name: string): string {

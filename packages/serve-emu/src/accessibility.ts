@@ -1,3 +1,5 @@
+import { matchesSelector } from "./shared/accessibility-selector.ts";
+export { matchesSelector } from "./shared/accessibility-selector.ts";
 import { setTimeout as sleepFor } from "node:timers/promises";
 import {
   adbCommandFailure,
@@ -83,39 +85,6 @@ export function parseAccessibilitySelector(value: unknown): AccessibilitySelecto
   return selector;
 }
 
-export function matchesSelector(node: AccessibilityNode, selector: AccessibilitySelector): boolean {
-  if (selector.id !== undefined && node.id !== selector.id) return false;
-  if (selector.text !== undefined && node.text !== selector.text) return false;
-  if (selector.textContains !== undefined && !node.text.includes(selector.textContains)) return false;
-  if (
-    selector.contentDescription !== undefined &&
-    node.contentDescription !== selector.contentDescription
-  ) {
-    return false;
-  }
-  if (
-    selector.contentDescriptionContains !== undefined &&
-    !node.contentDescription.includes(selector.contentDescriptionContains)
-  ) {
-    return false;
-  }
-  if (selector.resourceId !== undefined && node.resourceId !== selector.resourceId) return false;
-  if (
-    selector.resourceIdContains !== undefined &&
-    !node.resourceId.includes(selector.resourceIdContains)
-  ) {
-    return false;
-  }
-  if (selector.className !== undefined && node.className !== selector.className) return false;
-  if (selector.packageName !== undefined && node.packageName !== selector.packageName) return false;
-  if (selector.clickable !== undefined && node.clickable !== selector.clickable) return false;
-  if (selector.enabled !== undefined && node.enabled !== selector.enabled) return false;
-  if (selector.checked !== undefined && node.checked !== selector.checked) return false;
-  if (selector.focused !== undefined && (node.focused ?? false) !== selector.focused) return false;
-  if (selector.selected !== undefined && (node.selected ?? false) !== selector.selected) return false;
-  return true;
-}
-
 export function findAccessibilityNode(
   nodes: AccessibilityNode[],
   selector: AccessibilitySelector,
@@ -124,8 +93,8 @@ export function findAccessibilityNode(
   let count = 0;
   let target: AccessibilityNode | undefined;
   for (let i = 0; i < nodes.length; i++) {
-    const node = nodes[i]!;
-    if (!matchesSelector(node, selector)) continue;
+    const node = nodes[i];
+    if (!node || !matchesSelector(node, selector)) continue;
     if (index !== undefined) {
       if (count === index) return node;
     } else if (count === 0) {

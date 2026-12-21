@@ -266,7 +266,7 @@ curl -N --max-time 5 "$BASE/api/logcat?package=com.example.app&search=error"
 ```
 
 - `POST /api/screenshot` accepts the same query parameters as `GET /api/screenshot` and returns the same image (for POST-only clients).
-- Logcat subscribers share one `adb logcat` child starting at the live tail (no buffered replay), delivering bounded `logs` SSE batches with drop counts. `/health` reports logcat metrics under `logcat`. Pausing Logcat in the browser closes its SSE connection.
+- Logcat subscribers share one `adb logcat` child starting at the live tail (no buffered replay), delivering bounded `logs` SSE batches with source and queue drop counts. By default, each subscriber queues up to 256 lines and 256 KiB, evicting the oldest lines first and skipping any single line that exceeds the limit without dropping earlier lines. `/health` reports logcat metrics under `logcat`. Pausing Logcat in the browser closes its SSE connection.
 
 </details>
 
@@ -506,7 +506,7 @@ curl -X POST "$BASE/api/session/replay/stop"
 curl -X DELETE "$BASE/api/session"
 ```
 
-- History uses a 2,000-event / 1 MiB circular retention budget. Pages return chronological events with exclusive `nextBefore` cursor and `hasMore`.
+- History keeps up to 2,000 events and 1 MiB of UTF-8 JSON by default (including array brackets and commas), evicting the oldest events first and skipping any event that cannot fit on its own. Pages return chronological events with an exclusive `nextBefore` cursor and `hasMore` (event IDs can have gaps; each page copies only the requested slice).
 - WebSocket touch pointers are recorded atomically per gesture (decided at `down`); replay skips orphaned moves/`up` events and releases pressed pointers on completion or cancellation.
 - `/health` includes compact session counts and `responseMetrics` (previous `/health`, session page, and export byte/serialization stats).
 
@@ -562,7 +562,7 @@ See the [protocol reference](docs/protocol.md) for full scrcpy v3/v4 framing, co
 
 - **`sourceState`:** `streaming` (frame within 2.5 s), `idle`, `stalled`, or `starting`. With connected viewers, silence >2.5 s triggers an encoder restart liveness check; single-keyframe responses double the backoff up to 30 s (`keyFrameRecovery.stallResetAfterMs`), resetting to 2.5 s after >16 sustained frames (<1 s apart). Input never triggers checks. Reset counts are tracked under `videoResetRequests`, `lastVideoResetReason`, `videoResetsByReason`, and `videoResetsLastMinute`.
 - **Contention (`contention.otherScrcpySessions`):** Reads `/proc/net/unix` at startup, 2 s after stream start, and every 10 s to detect competing scrcpy sessions. Refuses shared devices (`409 device-in-use` / CLI exit) unless `--allow-shared-device` is set.
-- **Executor lanes:** `/health` reports bounded subprocess executor activity; installs/imports use a background lane while interactive calls (e.g. GPS) keep 1 reserved active slot and 8 queue slots.
+- **Executor lanes:** `/health` reports bounded subprocess executor activity. Queued commands start in priority order (`interactive`, then `default`, then `background` such as installs/imports), FIFO within each lane. By default, `background` work can use up to 7 of 8 active slots (reserving 1 for interactive/default work) and 8 queue slots stay reserved for `interactive` calls (e.g. GPS).
 - **Browser decoder & route worker:** Stream reconnects/recoveries advance a stream generation (dropping stale events and disconnected input). Adaptive vsync pacing draws 1 frame per refresh when caught up (≤2 queued frames, older <1.5 refresh intervals old) and jumps to newest otherwise (`skipped` counter). Route import parses GPX/KML/GeoJSON/JSON (≤2 MiB, ≤10,000 waypoints) in a cancellable Web Worker and renders at ≤1,024 simplified screen-space points per 60 Hz frame.
 - **macOS `--host-capture`:** Uses token-authenticated emulator gRPC (`-grpc <port> -grpc-use-token`, discovered via private `pid_<pid>.ini`), ignores `--max-size`, uses `--max-fps` and `--bit-rate`, and reports `stream.capture` (`host` or `scrcpy`) and `hostCaptureFallbackReason` in `/health` without exposing gRPC tokens.
 

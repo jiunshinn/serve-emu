@@ -5,8 +5,7 @@ import type {
   SessionSummary,
 } from "../../shared/api-contracts";
 import { apiErrorMessage, apiRequest } from "../lib/api-client";
-import { useDeviceSessionSnapshot } from "../lib/device-session-store";
-import { usePoll } from "../lib/use-poll";
+import { useDevicePoll } from "../lib/use-poll";
 import { Field } from "./field";
 import { PanelHeading } from "./panel-heading";
 
@@ -31,16 +30,14 @@ export function SessionPanel() {
   const [events, setEvents] = useState<SessionEvent[]>([]);
   const [multiplier, setMultiplier] = useState("1");
   const [status, setStatus] = useState("Ready");
-  // Poll only while the section is on screen; usePoll also pauses while the
+  // Poll only while the section is on screen; useDevicePoll also pauses while the
   // tab is hidden and refreshes as soon as either condition clears.
   const [onScreen, setOnScreen] = useState(false);
-  const deviceSession = useDeviceSessionSnapshot();
 
-  const { refresh } = usePoll<SessionPage, number>({
-    pollKey: deviceSession.revision,
-    enabled: onScreen && !deviceSession.transitioning,
+  const { refresh } = useDevicePoll<SessionPage>({
+    enabled: onScreen,
     intervalMs: POLL_INTERVAL_MS,
-    poll: ({ signal }) =>
+    task: ({ signal }) =>
       apiRequest("/api/session", {
         method: "GET",
         query: { limit: RECENT_EVENT_LIMIT },

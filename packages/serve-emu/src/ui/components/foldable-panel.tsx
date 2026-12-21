@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { apiErrorMessage, apiRequest } from "../lib/api-client";
 import { deviceSessionStore, useDeviceSessionSnapshot } from "../lib/device-session-store";
-import { usePoll } from "../lib/use-poll";
+import { useDevicePoll } from "../lib/use-poll";
 import type { FoldPosture, FoldableState } from "../../shared/foldable-contracts";
 
 const LABELS = { folded: "Folded", "half-open": "Half-open", unfolded: "Unfolded", unknown: "Unknown posture" };
@@ -19,8 +19,8 @@ export function FoldablePanel() {
   const actionMessage = actionError?.revision === session.revision ? actionError.message : null;
   const message = error?.revision === session.revision ? error.message : null;
   const noticeMessage = notice?.revision === session.revision ? notice.message : null;
-  const { refresh } = usePoll({
-    poll: ({ signal }) => apiRequest("/api/foldable", { method: "GET", signal, cache: "no-store" }),
+  const { refresh } = useDevicePoll({
+    task: ({ signal }) => apiRequest("/api/foldable", { method: "GET", signal, cache: "no-store" }),
     onResult: (json, context) => {
       setResult((prev) =>
         prev &&
@@ -35,8 +35,7 @@ export function FoldablePanel() {
     },
     onError: (err, context) => setError({ revision: context.key, message: apiErrorMessage(err) }),
     intervalMs: 2_000,
-    pollKey: session.revision,
-    enabled: !session.transitioning && !busy && state?.supported !== false,
+    enabled: !busy && state?.supported !== false,
   });
 
   async function change(posture: FoldPosture) {

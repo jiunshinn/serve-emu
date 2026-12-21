@@ -7,8 +7,8 @@ import type {
 } from "../../shared/api-contracts";
 import { apiErrorMessage, apiRequest } from "../lib/api-client";
 import { DEVICE_SETTINGS, useDeviceSetting } from "../lib/device-setting";
-import { deviceSessionStore, useDeviceSessionSnapshot } from "../lib/device-session-store";
-import { usePoll } from "../lib/use-poll";
+import { deviceSessionStore } from "../lib/device-session-store";
+import { useDevicePoll } from "../lib/use-poll";
 import { AddEmulator } from "./add-emulator";
 import { PanelHeading } from "./panel-heading";
 
@@ -31,7 +31,6 @@ export function DevicePanel() {
     webcamsRequested.current = true;
     void apiRequest("/api/webcams", { method: "GET" }).then((result) => setWebcams(result.webcams)).catch(() => {});
   };
-  const deviceSession = useDeviceSessionSnapshot();
 
   const loadDevices = useCallback(
     (signal?: AbortSignal) =>
@@ -51,13 +50,11 @@ export function DevicePanel() {
     setStatus(apiErrorMessage(error));
   }, []);
 
-  const { refresh: refreshDevices } = usePoll({
-    poll: ({ signal }) => loadDevices(signal),
+  const { refresh: refreshDevices } = useDevicePoll({
+    task: ({ signal }) => loadDevices(signal),
     onResult: applyDevices,
     onError: applyDevicesError,
     intervalMs: null,
-    pollKey: deviceSession.revision,
-    enabled: !deviceSession.transitioning,
   });
 
   const runDeviceAction = useCallback(

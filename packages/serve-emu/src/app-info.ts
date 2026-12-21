@@ -99,7 +99,7 @@ async function packageDetails(
       dump.match(/application-label(?:-[a-zA-Z]+)?:'([^']+)'/)?.[1] ??
       dump.match(/labelRes=0x[0-9a-fA-F]+ nonLocalizedLabel=([^\n]+)/)?.[1]?.trim() ??
       null;
-    const debuggable = /pkgFlags=\[[^\]]*\bDEBUGGABLE\b/.test(dump) || /\bDEBUGGABLE\b/.test(dump);
+    const debuggable = /\bDEBUGGABLE\b/.test(dump);
     return { label, versionName, versionCode, debuggable };
   } catch {
     return { label: null, versionName: null, versionCode: null, debuggable: null };

@@ -1,3 +1,6 @@
+import { positiveInteger } from "./shared/validate.ts";
+import { SYSTEM_CLOCK, type TimeoutClock } from "./clock.ts";
+
 export type UploadContext = {
   serial: string;
   generation: number;
@@ -22,18 +25,7 @@ export class UploadManagerError extends Error {
   }
 }
 
-export type UploadManagerClock = {
-  now(): number;
-  setTimeout(callback: () => void, delayMs: number): unknown;
-  clearTimeout(timer: unknown): void;
-};
-
-const SYSTEM_UPLOAD_MANAGER_CLOCK: UploadManagerClock = {
-  now: Date.now,
-  setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
-  clearTimeout: (timer) =>
-    clearTimeout(timer as ReturnType<typeof setTimeout>),
-};
+export type UploadManagerClock = TimeoutClock;
 
 // Disposed generations are also rejected through their aborted session
 // signal; this set only closes the window before that signal is observed, so
@@ -58,26 +50,7 @@ export type UploadOperationInput = {
   signal: AbortSignal;
 };
 
-export type UploadManagerSnapshot = {
-  closed: boolean;
-  active: number;
-  queued: number;
-  oldestQueuedAgeMs: number | null;
-  limits: {
-    active: number;
-    queued: number;
-    queueTimeoutMs: number;
-  };
-  totals: {
-    accepted: number;
-    started: number;
-    completed: number;
-    failed: number;
-    cancelled: number;
-    rejected: number;
-    timedOut: number;
-  };
-};
+export type UploadManagerSnapshot = ReturnType<UploadManager["snapshot"]>;
 
 type JobState = "queued" | "active" | "finished";
 
@@ -88,7 +61,6 @@ type Deferred<T> = {
 };
 
 type UploadJob<T> = {
-  id: number;
   context: UploadContext;
   operation: (input: UploadOperationInput) => T | Promise<T>;
   controller: AbortController;
@@ -101,31 +73,14 @@ type UploadJob<T> = {
   cleanup: Promise<void> | null;
 };
 
-const DEFAULT_MAX_ACTIVE = 2;
-const DEFAULT_MAX_QUEUED = 4;
-const DEFAULT_QUEUE_TIMEOUT_MS = 5_000;
+export const DEFAULT_MAX_ACTIVE_UPLOADS = 2;
+export const DEFAULT_MAX_QUEUED_UPLOADS = 4;
+export const DEFAULT_UPLOAD_QUEUE_TIMEOUT_MS = 5_000;
 export const MAX_UPLOAD_QUEUE_TIMEOUT_MS = 2_147_483_647;
-
-function createDeferred<T>(): Deferred<T> {
-  let resolve!: (value: T) => void;
-  let reject!: (reason: unknown) => void;
-  const promise = new Promise<T>((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
 
 function nonNegativeInteger(value: number, name: string): number {
   if (!Number.isSafeInteger(value) || value < 0) {
     throw new TypeError(`${name} must be a non-negative safe integer`);
-  }
-  return value;
-}
-
-function positiveInteger(value: number, name: string): number {
-  if (!Number.isSafeInteger(value) || value < 1) {
-    throw new TypeError(`${name} must be a positive safe integer`);
   }
   return value;
 }
@@ -172,7 +127,7 @@ export class UploadManager {
   readonly #queueTimeoutMs: number;
   readonly #clock: UploadManagerClock;
   readonly #queue: Array<UploadJob<unknown>> = [];
-  readonly #active = new Map<number, UploadJob<unknown>>();
+  readonly #active = new Set<UploadJob<unknown>>();
   readonly #cancelledGenerations = new Set<number>();
   readonly #totals = {
     accepted: 0,
@@ -183,21 +138,19 @@ export class UploadManager {
     rejected: 0,
     timedOut: 0,
   };
-  #nextId = 1;
-  #closed = false;
   #closePromise: Promise<void> | null = null;
 
   constructor(options: UploadManagerOptions = {}) {
     this.#maxActive = positiveInteger(
-      options.maxActive ?? DEFAULT_MAX_ACTIVE,
+      options.maxActive ?? DEFAULT_MAX_ACTIVE_UPLOADS,
       "maxActive",
     );
     this.#maxQueued = nonNegativeInteger(
-      options.maxQueued ?? DEFAULT_MAX_QUEUED,
+      options.maxQueued ?? DEFAULT_MAX_QUEUED_UPLOADS,
       "maxQueued",
     );
     this.#queueTimeoutMs = nonNegativeInteger(
-      options.queueTimeoutMs ?? DEFAULT_QUEUE_TIMEOUT_MS,
+      options.queueTimeoutMs ?? DEFAULT_UPLOAD_QUEUE_TIMEOUT_MS,
       "queueTimeoutMs",
     );
     if (this.#queueTimeoutMs > MAX_UPLOAD_QUEUE_TIMEOUT_MS) {
@@ -205,7 +158,7 @@ export class UploadManager {
         `queueTimeoutMs must be at most ${MAX_UPLOAD_QUEUE_TIMEOUT_MS}`,
       );
     }
-    this.#clock = options.clock ?? SYSTEM_UPLOAD_MANAGER_CLOCK;
+    this.#clock = options.clock ?? SYSTEM_CLOCK;
   }
 
   run<T>(
@@ -213,45 +166,22 @@ export class UploadManager {
     operation: (input: UploadOperationInput) => T | Promise<T>,
   ): Promise<T> {
     const context = this.#copyContext(options.context);
-    if (this.#closed) {
-      return this.#rejectImmediately<T>(contextError("closed", context));
-    }
+    const { sessionSignal, requestSignal } = options;
+    if (this.#closePromise) return this.#reject(context, "closed");
     if (this.#cancelledGenerations.has(context.generation)) {
-      return this.#rejectImmediately<T>(
-        contextError("device-session-changed", context),
-      );
+      return this.#reject(context, "device-session-changed");
     }
-    if (options.sessionSignal?.aborted) {
-      return this.#rejectImmediately<T>(
-        contextError(
-          "device-session-changed",
-          context,
-          options.sessionSignal.reason,
-        ),
-      );
-    }
-    if (options.requestSignal?.aborted) {
-      return this.#rejectImmediately<T>(
-        contextError(
-          "upload-cancelled",
-          context,
-          options.requestSignal.reason,
-        ),
-      );
-    }
-    if (
-      this.#active.size >= this.#maxActive &&
-      this.#queue.length >= this.#maxQueued
-    ) {
-      return this.#rejectImmediately<T>(contextError("queue-full", context));
+    if (sessionSignal?.aborted) return this.#reject(context, "device-session-changed", sessionSignal.reason);
+    if (requestSignal?.aborted) return this.#reject(context, "upload-cancelled", requestSignal.reason);
+    if (this.#active.size >= this.#maxActive && this.#queue.length >= this.#maxQueued) {
+      return this.#reject(context, "queue-full");
     }
 
     const job: UploadJob<T> = {
-      id: this.#nextId++,
       context,
       operation,
       controller: new AbortController(),
-      deferred: createDeferred<T>(),
+      deferred: Promise.withResolvers<T>(),
       enqueuedMs: this.#clock.now(),
       state: "queued",
       queueTimer: null,
@@ -260,31 +190,16 @@ export class UploadManager {
       cleanup: null,
     };
     this.#totals.accepted++;
-    this.#listenForAbort(
-      job,
-      options.requestSignal,
-      "upload-cancelled",
-    );
-    this.#listenForAbort(
-      job,
-      options.sessionSignal,
-      "device-session-changed",
-    );
-
-    if (job.cancellation) {
-      this.#finishQueuedCancellation(job);
-      return job.deferred.promise;
-    }
+    this.#listenForAbort(job, requestSignal, "upload-cancelled");
+    this.#listenForAbort(job, sessionSignal, "device-session-changed");
+    if (job.cancellation) return job.deferred.promise;
     if (this.#active.size < this.#maxActive) {
       this.#start(job);
     } else {
-      this.#queue.push(job as UploadJob<unknown>);
+      this.#queue.push(job);
       const timer = this.#clock.setTimeout(() => {
         if (job.state !== "queued") return;
-        this.#cancel(
-          job,
-          contextError("queue-timeout", job.context),
-        );
+        this.#cancel(job, contextError("queue-timeout", job.context));
       }, this.#queueTimeoutMs);
       if (job.state === "queued") job.queueTimer = timer;
       else this.#clock.clearTimeout(timer);
@@ -302,34 +217,36 @@ export class UploadManager {
       const [oldest] = this.#cancelledGenerations;
       this.#cancelledGenerations.delete(oldest!);
     }
-    const cleanups = this.#cancelJobs(
-      (job) => job.context.generation === generation,
-      (job) => contextError("device-session-changed", job.context, cause),
-    );
-    await Promise.allSettled(cleanups);
+    await Promise.allSettled(this.#cancelJobs("device-session-changed", cause, generation));
   }
 
   close(cause?: unknown): Promise<void> {
     if (this.#closePromise) return this.#closePromise;
-
-    let finish!: () => void;
-    this.#closePromise = new Promise<void>((resolve) => {
-      finish = resolve;
-    });
-    this.#closed = true;
-
-    const cleanups = this.#cancelJobs(
-      () => true,
-      (job) => contextError("closed", job.context, cause),
-    );
-    void Promise.allSettled(cleanups).then(() => finish());
-    return this.#closePromise;
+    // An operation's abort listener can call close() again synchronously.
+    const { promise, resolve } = Promise.withResolvers<void>();
+    this.#closePromise = promise;
+    void Promise.allSettled(this.#cancelJobs("closed", cause)).then(() => resolve());
+    return promise;
   }
 
-  snapshot(): UploadManagerSnapshot {
+  #cancelJobs(
+    code: "closed" | "device-session-changed",
+    cause: unknown,
+    generation?: number,
+  ): Promise<void>[] {
+    const cleanups: Promise<void>[] = [];
+    for (const job of [...this.#queue, ...this.#active]) {
+      if (generation !== undefined && job.context.generation !== generation) continue;
+      this.#cancel(job, contextError(code, job.context, cause));
+      if (job.cleanup) cleanups.push(job.cleanup);
+    }
+    return cleanups;
+  }
+
+  snapshot() {
     const now = this.#clock.now();
     return {
-      closed: this.#closed,
+      closed: this.#closePromise !== null,
       active: this.#active.size,
       queued: this.#queue.length,
       oldestQueuedAgeMs:
@@ -353,9 +270,9 @@ export class UploadManager {
     return { serial: context.serial, generation: context.generation };
   }
 
-  #rejectImmediately<T>(error: UploadManagerError): Promise<T> {
+  #reject(context: UploadContext, code: UploadManagerErrorCode, cause?: unknown): Promise<never> {
     this.#totals.rejected++;
-    return Promise.reject(error);
+    return Promise.reject(contextError(code, context, cause));
   }
 
   #listenForAbort<T>(
@@ -363,7 +280,7 @@ export class UploadManager {
     signal: AbortSignal | undefined,
     code: "upload-cancelled" | "device-session-changed",
   ): void {
-    if (!signal) return;
+    if (!signal || job.cancellation) return;
     const onAbort = () => {
       this.#cancel(job, contextError(code, job.context, signal.reason));
     };
@@ -377,107 +294,53 @@ export class UploadManager {
   #start<T>(job: UploadJob<T>): void {
     if (job.state !== "queued") return;
     job.state = "active";
-    this.#active.set(job.id, job as UploadJob<unknown>);
+    this.#active.add(job);
     this.#totals.started++;
 
-    let value: T | undefined;
-    let operationError: unknown;
-    let operationFailed = false;
-    const cleanup = Promise.resolve()
+    job.cleanup = Promise.resolve()
       .then(() => {
         if (job.cancellation) throw job.cancellation;
-        return job.operation({
-          context: job.context,
-          signal: job.controller.signal,
-        });
+        return job.operation({ context: job.context, signal: job.controller.signal });
       })
       .then(
-        (result) => {
-          value = result;
-        },
-        (error) => {
-          operationFailed = true;
-          operationError = error;
-        },
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
       )
-      .then(() => {
-        this.#finishActive(job, value as T, operationFailed, operationError);
-      });
-    job.cleanup = cleanup;
+      .then((result) => this.#finish(job, result));
     this.#clearQueueTimer(job);
   }
 
-  #finishActive<T>(
-    job: UploadJob<T>,
-    value: T,
-    operationFailed: boolean,
-    operationError: unknown,
-  ): void {
-    if (job.state !== "active") return;
+  #finish<T>(job: UploadJob<T>, result: { value: T } | { error: unknown }): void {
+    if (job.state === "finished") return;
+    if (job.state === "active") this.#active.delete(job);
+    else {
+      const index = this.#queue.indexOf(job);
+      if (index >= 0) this.#queue.splice(index, 1);
+    }
     job.state = "finished";
-    this.#active.delete(job.id);
-    this.#disposeJob(job);
+    this.#clearQueueTimer(job);
+    for (const cleanup of job.listenerCleanup) cleanup();
 
-    if (operationFailed && isUploadCleanupFailure(operationError)) {
-      // Cancellation normally wins races, but hiding a cleanup failure would
-      // make a leaked staging directory invisible to the caller.
-      this.#totals.failed++;
-      job.deferred.reject(operationError);
-    } else if (job.cancellation) {
-      this.#recordCancellation(job.cancellation);
+    // Cancellation wins completion races, but never hide a failed cleanup.
+    if (job.cancellation && !("error" in result && isUploadCleanupFailure(result.error))) {
+      if (job.cancellation.code === "queue-timeout") this.#totals.timedOut++;
+      else this.#totals.cancelled++;
       job.deferred.reject(job.cancellation);
-    } else if (operationFailed) {
+    } else if ("error" in result) {
       this.#totals.failed++;
-      job.deferred.reject(operationError);
+      job.deferred.reject(result.error);
     } else {
       this.#totals.completed++;
-      job.deferred.resolve(value);
+      job.deferred.resolve(result.value);
     }
     this.#drain();
-  }
-
-  #cancelJobs(
-    match: (job: UploadJob<unknown>) => boolean,
-    errorOf: (job: UploadJob<unknown>) => UploadManagerError,
-  ): Promise<void>[] {
-    const cleanups: Promise<void>[] = [];
-    for (const job of [...this.#queue]) {
-      if (match(job)) this.#cancel(job, errorOf(job));
-    }
-    for (const job of this.#active.values()) {
-      if (!match(job)) continue;
-      this.#cancel(job, errorOf(job));
-      if (job.cleanup) cleanups.push(job.cleanup);
-    }
-    return cleanups;
   }
 
   #cancel<T>(job: UploadJob<T>, error: UploadManagerError): void {
     if (job.state === "finished" || job.cancellation) return;
     job.cancellation = error;
     job.controller.abort(error);
-    if (job.state === "queued") this.#finishQueuedCancellation(job);
-  }
-
-  #finishQueuedCancellation<T>(job: UploadJob<T>): void {
-    if (job.state !== "queued" || !job.cancellation) return;
-    job.state = "finished";
-    const index = this.#queue.indexOf(job as UploadJob<unknown>);
-    if (index >= 0) this.#queue.splice(index, 1);
-    this.#disposeJob(job);
-    this.#recordCancellation(job.cancellation);
-    job.deferred.reject(job.cancellation);
-    this.#drain();
-  }
-
-  #recordCancellation(error: UploadManagerError): void {
-    if (error.code === "queue-timeout") this.#totals.timedOut++;
-    else this.#totals.cancelled++;
-  }
-
-  #disposeJob<T>(job: UploadJob<T>): void {
-    this.#clearQueueTimer(job);
-    for (const cleanup of job.listenerCleanup.splice(0)) cleanup();
+    if (job.state === "queued") this.#finish(job, { error });
   }
 
   #clearQueueTimer<T>(job: UploadJob<T>): void {
@@ -487,7 +350,7 @@ export class UploadManager {
   }
 
   #drain(): void {
-    if (this.#closed) return;
+    if (this.#closePromise) return;
     while (this.#active.size < this.#maxActive) {
       const job = this.#queue.shift();
       if (!job) return;

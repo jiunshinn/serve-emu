@@ -1,12 +1,11 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import type {
   NetworkStatus,
   NightMode,
   OrientationMode,
 } from "../../shared/api-contracts";
 import { apiErrorMessage, apiRequest } from "./api-client";
-import { useDeviceSessionSnapshot } from "./device-session-store";
-import { usePoll } from "./use-poll";
+import { useDevicePoll } from "./use-poll";
 
 export type DeviceSettingView<Value> = { value: Value; status: string };
 
@@ -54,26 +53,17 @@ export function useDeviceSetting<Value, Next extends Value>(
     value: spec.unknown,
     status: LOADING_STATUS,
   });
-  const deviceSession = useDeviceSessionSnapshot();
   const update = useCallback(
     (patch: Partial<DeviceSettingView<Value>>) =>
       setView((current) => ({ ...current, ...patch })),
     [],
   );
-  const refreshRef = useRef(() => {});
-  const flow = useMemo(
-    () => createDeviceSettingFlow(spec, update, () => refreshRef.current()),
-    [spec, update],
-  );
-  const { refresh } = usePoll({
-    poll: ({ signal }) => spec.load(signal),
-    onResult: flow.loaded,
-    onError: flow.loadFailed,
-    intervalMs: null,
-    pollKey: deviceSession.revision,
-    enabled: !deviceSession.transitioning,
+  const { refresh } = useDevicePoll({
+    task: ({ signal }) => spec.load(signal),
+    onResult: (result) => flow.loaded(result),
+    onError: (error) => flow.loadFailed(error),
   });
-  refreshRef.current = refresh;
+  const flow = useMemo(() => createDeviceSettingFlow(spec, update, refresh), [spec, update, refresh]);
   return { ...view, apply: flow.apply };
 }
 

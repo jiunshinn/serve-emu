@@ -1,3 +1,4 @@
+import { isRecord } from "../../shared/validate";
 import type { RouteWaypoint } from "../../shared/api-contracts";
 import { MAX_ROUTE_FILE_BYTES, MAX_ROUTE_WAYPOINTS } from "../../shared/route-limits";
 
@@ -117,7 +118,7 @@ class ParseBudget {
   readonly yieldEvery: number;
   readonly yieldControl: () => Promise<void>;
   complexity = 0;
-  waypoints = 0;
+  readonly points: RoutePoint[] = [];
   #sinceYield = 0;
 
   constructor(format: RouteFormat, options: RouteParseOptions) {
@@ -138,7 +139,7 @@ class ParseBudget {
       stage: "parsing",
       format: this.format,
       processed: this.complexity,
-      waypoints: this.waypoints,
+      waypoints: this.points.length,
     });
   }
 
@@ -178,21 +179,16 @@ class ParseBudget {
     }
   }
 
-  addPoint(points: RoutePoint[], point: RoutePoint): void {
+  addPoint(point: RoutePoint): void {
     this.throwIfCancelled();
-    if (this.waypoints >= this.limits.maxWaypoints) {
+    if (this.points.length >= this.limits.maxWaypoints) {
       throw new RouteParseError(
         "waypoint-limit",
         `route exceeds the ${this.limits.maxWaypoints} waypoint limit`,
       );
     }
-    points.push(point);
-    this.waypoints += 1;
+    this.points.push(point);
   }
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 function finiteNumber(value: unknown): number | undefined {
@@ -239,22 +235,24 @@ function pointFromRecord(value: unknown): RoutePoint {
 async function parseWaypointArray(
   values: unknown[],
   budget: ParseBudget,
-  points: RoutePoint[],
 ): Promise<void> {
   for (let i = 0; i < values.length; i++) {
     const maybeYield = budget.checkpoint();
     if (maybeYield) await maybeYield;
-    budget.addPoint(points, pointFromRecord(values[i]));
+    budget.addPoint(pointFromRecord(values[i]));
   }
 }
 
 type JsonTask = { kind: "geo" | "coordinates"; value: unknown; depth: number };
 
-async function parseGeoJson(value: unknown, budget: ParseBudget, points: RoutePoint[]): Promise<void> {
+async function parseGeoJson(value: unknown, budget: ParseBudget): Promise<void> {
   const stack: JsonTask[] = [{ kind: "geo", value, depth: 1 }];
   const pushReversed = (kind: JsonTask["kind"], items: unknown[], depth: number) => {
     budget.ensurePending(stack.length, items.length);
     for (let index = items.length - 1; index >= 0; index -= 1) {
+      if (kind === "coordinates" && !Array.isArray(items[index])) {
+        throw new RouteParseError("invalid-route", "GeoJSON coordinate nesting is malformed");
+      }
       stack.push({ kind, value: items[index], depth });
     }
   };
@@ -273,17 +271,10 @@ async function parseGeoJson(value: unknown, budget: ParseBudget, points: RoutePo
         typeof task.value[0] === "number" &&
         typeof task.value[1] === "number"
       ) {
-        budget.addPoint(points, pointFromValues(task.value[1], task.value[0], task.value[2]));
+        budget.addPoint(pointFromValues(task.value[1], task.value[0], task.value[2]));
         continue;
       }
-      if (task.value.length === 0) continue;
-      budget.ensurePending(stack.length, task.value.length);
-      for (let index = task.value.length - 1; index >= 0; index -= 1) {
-        if (!Array.isArray(task.value[index])) {
-          throw new RouteParseError("invalid-route", "GeoJSON coordinate nesting is malformed");
-        }
-        stack.push({ kind: "coordinates", value: task.value[index], depth: task.depth + 1 });
-      }
+      pushReversed("coordinates", task.value, task.depth + 1);
       continue;
     }
 
@@ -323,7 +314,7 @@ async function parseGeoJson(value: unknown, budget: ParseBudget, points: RoutePo
   }
 }
 
-async function parseJson(text: string, budget: ParseBudget): Promise<RoutePoint[]> {
+async function parseJson(text: string, budget: ParseBudget): Promise<void> {
   let value: unknown;
   try {
     const source = text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
@@ -332,16 +323,14 @@ async function parseJson(text: string, budget: ParseBudget): Promise<RoutePoint[
     throw new RouteParseError("invalid-json", "route JSON could not be parsed");
   }
   budget.throwIfCancelled();
-  const points: RoutePoint[] = [];
   await budget.checkpoint();
   if (Array.isArray(value)) {
-    await parseWaypointArray(value, budget, points);
+    await parseWaypointArray(value, budget);
   } else if (isRecord(value) && Array.isArray(value.waypoints)) {
-    await parseWaypointArray(value.waypoints, budget, points);
+    await parseWaypointArray(value.waypoints, budget);
   } else {
-    await parseGeoJson(value, budget, points);
+    await parseGeoJson(value, budget);
   }
-  return points;
 }
 
 function isWsCode(code: number): boolean {
@@ -489,7 +478,7 @@ function parseKmlCoordinateTuple(tuple: string): RoutePoint {
   return pointFromValues(latitude, longitude, altitude);
 }
 
-async function addKmlCoordinates(source: string, budget: ParseBudget, points: RoutePoint[]): Promise<void> {
+async function addKmlCoordinates(source: string, budget: ParseBudget): Promise<void> {
   let index = 0;
   const len = source.length;
   while (index < len) {
@@ -499,23 +488,22 @@ async function addKmlCoordinates(source: string, budget: ParseBudget, points: Ro
     while (index < len && !isWsCode(source.charCodeAt(index))) index += 1;
     const maybeYield = budget.checkpoint();
     if (maybeYield) await maybeYield;
-    budget.addPoint(points, parseKmlCoordinateTuple(source.slice(start, index)));
+    budget.addPoint(parseKmlCoordinateTuple(source.slice(start, index)));
   }
 }
 
-async function addGxCoordinate(source: string, budget: ParseBudget, points: RoutePoint[]): Promise<void> {
+async function addGxCoordinate(source: string, budget: ParseBudget): Promise<void> {
   const values = source.trim().split(/\s+/);
   const maybeYield = budget.checkpoint();
   if (maybeYield) await maybeYield;
   if (values.length < 2 || values.length > 3) {
     throw new RouteParseError("invalid-route", "KML gx:coord value is invalid");
   }
-  budget.addPoint(points, pointFromValues(values[1], values[0], values[2]));
+  budget.addPoint(pointFromValues(values[1], values[0], values[2]));
 }
 
-async function parseXml(text: string, format: "gpx" | "kml", budget: ParseBudget): Promise<RoutePoint[]> {
+async function parseXml(text: string, format: "gpx" | "kml", budget: ParseBudget): Promise<void> {
   rejectDangerousXml(text);
-  const points: RoutePoint[] = [];
   const stack: string[] = [];
   let root: string | undefined;
   let rootClosed = false;
@@ -618,8 +606,8 @@ async function parseXml(text: string, format: "gpx" | "kml", budget: ParseBudget
         const tag = captureTag;
         captureTag = null;
         captureText = "";
-        if (tag === "coordinates") await addKmlCoordinates(coordinateText, budget, points);
-        else await addGxCoordinate(coordinateText, budget, points);
+        if (tag === "coordinates") await addKmlCoordinates(coordinateText, budget);
+        else await addGxCoordinate(coordinateText, budget);
       }
 
       if (format === "gpx" && activeGpxPoint?.tag === closeName) {
@@ -631,7 +619,7 @@ async function parseXml(text: string, format: "gpx" | "kml", budget: ParseBudget
             elevation,
           );
         }
-        budget.addPoint(points, activeGpxPoint.point);
+        budget.addPoint(activeGpxPoint.point);
         activeGpxPoint = undefined;
       }
       if (stack.length === 0) rootClosed = true;
@@ -657,7 +645,7 @@ async function parseXml(text: string, format: "gpx" | "kml", budget: ParseBudget
           elevation: "",
         };
         if (token.selfClosing) {
-          budget.addPoint(points, activeGpxPoint.point);
+          budget.addPoint(activeGpxPoint.point);
           activeGpxPoint = undefined;
         }
       } else if (format === "gpx" && token.localName === "ele" && activeGpxPoint) {
@@ -677,7 +665,7 @@ async function parseXml(text: string, format: "gpx" | "kml", budget: ParseBudget
         const tag = captureTag;
         captureTag = null;
         captureText = "";
-        if (tag === "coordinates") await addKmlCoordinates("", budget, points);
+        if (tag === "coordinates") await addKmlCoordinates("", budget);
         else if (tag === "coord") throw new RouteParseError("invalid-route", "KML gx:coord is empty");
       }
     }
@@ -690,7 +678,6 @@ async function parseXml(text: string, format: "gpx" | "kml", budget: ParseBudget
   if (root !== format) {
     throw new RouteParseError("invalid-xml", `expected a ${format.toUpperCase()} root element`);
   }
-  return points;
 }
 
 function detectFormat(text: string, fileName: string): RouteFormat {
@@ -719,9 +706,9 @@ export async function parseRouteText(
   const budget = new ParseBudget(format, options);
   budget.throwIfCancelled();
   budget.report();
-  const points = format === "json"
-    ? await parseJson(text, budget)
-    : await parseXml(text, format, budget);
+  if (format === "json") await parseJson(text, budget);
+  else await parseXml(text, format, budget);
+  const { points } = budget;
   budget.throwIfCancelled();
   if (points.length === 0) throw new RouteParseError("invalid-route", "route file has no waypoints");
   budget.report();

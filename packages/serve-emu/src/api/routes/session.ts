@@ -12,11 +12,9 @@ import {
   stopSessionReplayResponse,
 } from "../../session-replay-api.ts";
 import { createSessionReplayHandlers } from "../../session-replay-session.ts";
-import type { ApiDependencies } from "../dependencies.ts";
-import type { ApiRoute } from "../router.ts";
-import { jsonHandler } from "./device-route-helpers.ts";
+import { type Route, deleteCurrent, jsonHandler } from "./helpers.ts";
 
-export function sessionRoutes(): ApiRoute<ApiDependencies>[] {
+export function sessionRoutes(): Route[] {
   return [
     {
       method: "GET",
@@ -30,14 +28,7 @@ export function sessionRoutes(): ApiRoute<ApiDependencies>[] {
         ),
       ),
     },
-    {
-      method: "DELETE",
-      path: "/api/session",
-      handler: jsonHandler(async (_req, deps) => {
-        deps.sessions.assertCurrent(deps.requestContext);
-        return clearSessionReplayResponse(deps.requestContext.recorder);
-      }),
-    },
+    deleteCurrent("/api/session", ({ recorder }) => clearSessionReplayResponse(recorder)),
     {
       method: "GET",
       path: "/api/session/export",

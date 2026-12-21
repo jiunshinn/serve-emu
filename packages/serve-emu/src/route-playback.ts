@@ -1,3 +1,4 @@
+import { SYSTEM_CLOCK, type IntervalClock } from "./clock.ts";
 import { publicErrorMessage } from "./command-failure.ts";
 import type { GeoFix } from "./location.ts";
 import { MAX_ROUTE_WAYPOINTS } from "./shared/route-limits.ts";
@@ -24,11 +25,7 @@ export class RoutePlaybackApplyError extends Error {
   override name = "RoutePlaybackApplyError";
 }
 
-export type RoutePlaybackClock = {
-  now: () => number;
-  setInterval: (callback: () => void, intervalMs: number) => unknown;
-  clearInterval: (handle: unknown) => void;
-};
+export type RoutePlaybackClock = IntervalClock;
 
 type RoutePlaybackOpts = {
   applyLocation: (fix: GeoFix, signal: AbortSignal) => void | Promise<void>;
@@ -47,13 +44,6 @@ const DEFAULT_SPEED_KPH = 30;
 const DEFAULT_INTERVAL_MS = 1000;
 const MIN_INTERVAL_MS = 250;
 const MAX_INTERVAL_MS = 60_000;
-
-const SYSTEM_CLOCK: RoutePlaybackClock = {
-  now: Date.now,
-  setInterval: (callback, intervalMs) => setInterval(callback, intervalMs),
-  clearInterval: (handle) =>
-    clearInterval(handle as ReturnType<typeof setInterval>),
-};
 
 function clamp(n: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, n));

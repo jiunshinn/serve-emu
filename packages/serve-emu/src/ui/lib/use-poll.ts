@@ -1,92 +1,55 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
+import { useDeviceSessionSnapshot } from "./device-session-store";
 import {
   bindPollVisibility,
   createPollController,
   shouldApplyPollResult,
-  type PollContext,
-  type VisibilitySource,
+  type PollControllerOptions,
 } from "./polling";
 
-type UsePollOptions<Result, Key> = {
-  poll: (context: PollContext<Key>) => Promise<Result>;
-  onResult: (result: Result, context: PollContext<Key>) => void;
-  onError?: (error: unknown, context: PollContext<Key>) => void;
-  intervalMs: number | null;
-  pollKey: Key;
+type DevicePollOptions<Result> = Pick<PollControllerOptions<Result, number>, "task" | "onResult" | "onError"> & {
+  intervalMs?: number | null;
   enabled?: boolean;
-  pauseWhenHidden?: boolean;
 };
 
-/** Completion-based polling with abortable lifecycle and stale-result guards. */
-export function usePoll<Result, Key>({
-  poll,
-  onResult,
-  onError,
-  intervalMs,
-  pollKey,
-  enabled = true,
-  pauseWhenHidden = true,
-}: UsePollOptions<Result, Key>): { refresh: () => void } {
-  const pollRef = useRef(poll);
-  const onResultRef = useRef(onResult);
-  const onErrorRef = useRef(onError);
-  const desiredKeyRef = useRef(pollKey);
-  const desiredEnabledRef = useRef(enabled);
-  const controllerRef = useRef<ReturnType<typeof createPollController<Result, Key>> | null>(null);
-  pollRef.current = poll;
-  onResultRef.current = onResult;
-  onErrorRef.current = onError;
-  desiredKeyRef.current = pollKey;
-  desiredEnabledRef.current = enabled;
+/** Pause during device switches and restart on each new device revision. */
+export function useDevicePoll<Result>(options: DevicePollOptions<Result>) {
+  const session = useDeviceSessionSnapshot();
+  const { revision } = session;
+  const enabled = !session.transitioning && (options.enabled ?? true);
+  const intervalMs = options.intervalMs ?? null;
 
-  useEffect(() => {
-    if (!controllerRef.current) {
-      controllerRef.current = createPollController<Result, Key>({
-        intervalMs,
-        task: (context) => pollRef.current(context),
-        onResult: (result, context) => {
-          if (shouldApplyPollResult(desiredEnabledRef.current, desiredKeyRef.current, context.key)) {
-            onResultRef.current(result, context);
-          }
-        },
-        onError: (error, context) => {
-          if (shouldApplyPollResult(desiredEnabledRef.current, desiredKeyRef.current, context.key)) {
-            onErrorRef.current?.(error, context);
-          }
-        },
-      });
+  // A response can arrive between render and the restart effect. Check the
+  // latest revision before calling a panel's current callbacks.
+  const current = { options, enabled, revision };
+  const latest = useRef(current);
+  latest.current = current;
+  const [controller] = useState(() => {
+    function currentOptions(key: number) {
+      const { options, enabled, revision } = latest.current;
+      return shouldApplyPollResult(enabled, revision, key) ? options : null;
     }
-    const controller = controllerRef.current;
-
-    return () => controller.stop();
-  }, []);
-
-  useEffect(() => {
-    controllerRef.current?.setIntervalMs(intervalMs);
-  }, [intervalMs]);
-
-  useEffect(() => {
-    const controller = controllerRef.current;
-    if (!controller) return;
-    const visibilitySource =
-      pauseWhenHidden && typeof document !== "undefined"
-        ? document as VisibilitySource
-        : null;
-    const unbindVisibility = visibilitySource
-      ? bindPollVisibility(controller, visibilitySource)
-      : null;
-    if (!visibilitySource) controller.setVisible(true);
-
-    return () => unbindVisibility?.();
-  }, [pauseWhenHidden]);
+    return createPollController<Result, number>({
+      intervalMs,
+      task: (context) => latest.current.options.task(context),
+      onResult: (result, context) => currentOptions(context.key)?.onResult(result, context),
+      onError: (error, context) => currentOptions(context.key)?.onError?.(error, context),
+    });
+  });
 
   useEffect(() => {
-    const controller = controllerRef.current;
-    if (!controller) return;
-    if (enabled) controller.restart(pollKey);
+    const unbind = typeof document !== "undefined" && bindPollVisibility(controller, document);
+    return () => {
+      controller.stop();
+      if (unbind) unbind();
+    };
+  }, [controller]);
+
+  useEffect(() => controller.setIntervalMs(intervalMs), [controller, intervalMs]);
+  useEffect(() => {
+    if (enabled) controller.restart(revision);
     else controller.stop();
-  }, [enabled, pollKey]);
+  }, [controller, enabled, revision]);
 
-  const refresh = useCallback(() => controllerRef.current?.refresh(), []);
-  return { refresh };
+  return { refresh: controller.refresh, session };
 }

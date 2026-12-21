@@ -1,3 +1,4 @@
+import { SYSTEM_CLOCK, type TimeoutClock } from "./clock.ts";
 import {
   spawn,
   type ChildProcessByStdio,
@@ -15,7 +16,7 @@ const DEFAULT_EXEC_INTERACTIVE_ACTIVE_RESERVE = 1;
 const DEFAULT_EXEC_INTERACTIVE_QUEUE_RESERVE = 8;
 export const MAX_EXEC_TIMEOUT_MS = 2_147_483_647;
 
-export type ExecLane = "interactive" | "default" | "background";
+export type ExecLane = (typeof LANES)[number];
 
 export type ExecErrorCode =
   | "queue-full"
@@ -78,11 +79,7 @@ export type ExecSnapshot = {
   };
 };
 
-export type ExecClock = {
-  now(): number;
-  setTimeout(callback: () => void, delayMs: number): unknown;
-  clearTimeout(timer: unknown): void;
-};
+export type ExecClock = TimeoutClock;
 
 export type ExecSpawner = (
   cmd: string,
@@ -99,18 +96,7 @@ export type ProcessExecutorOptions = {
   clock?: ExecClock;
 };
 
-const SYSTEM_CLOCK: ExecClock = {
-  now: Date.now,
-  setTimeout: (callback, delayMs) => setTimeout(callback, delayMs),
-  clearTimeout: (timer) =>
-    clearTimeout(timer as ReturnType<typeof setTimeout>),
-};
-
-const LANE_PRIORITY: Record<ExecLane, number> = {
-  interactive: 0,
-  default: 1,
-  background: 2,
-};
+const LANES = ["interactive", "default", "background"] as const;
 
 type ExecEncoding = "utf8" | "buffer";
 type ExecOutput = string | Buffer;
@@ -125,7 +111,6 @@ type NormalizedExecOpts = {
 };
 
 type ExecJob = {
-  id: number;
   cmd: string;
   args: string[];
   opts: NormalizedExecOpts;
@@ -171,11 +156,7 @@ function normalizedOptions(
   const timeout = integer(options.timeout, 0, "timeout", 0, MAX_EXEC_TIMEOUT_MS);
   const maxBuffer = integer(options.maxBuffer, defaultMaxBuffer, "maxBuffer", 0);
   const lane = options.lane ?? "default";
-  if (
-    lane !== "interactive" &&
-    lane !== "default" &&
-    lane !== "background"
-  ) {
+  if (!LANES.includes(lane)) {
     throw new TypeError("lane must be interactive, default, or background");
   }
   return { timeout, maxBuffer, signal: options.signal, lane };
@@ -216,8 +197,12 @@ export class ProcessExecutor {
   readonly #interactiveQueueReserve: number;
   readonly #spawn: ExecSpawner;
   readonly #clock: ExecClock;
-  readonly #queue: ExecJob[] = [];
-  readonly #active = new Map<number, ExecJob>();
+  readonly #queues = {
+    interactive: new Set<ExecJob>(),
+    default: new Set<ExecJob>(),
+    background: new Set<ExecJob>(),
+  };
+  readonly #active = new Set<ExecJob>();
   #activeInteractive = 0;
   readonly #totals = {
     submitted: 0,
@@ -230,7 +215,6 @@ export class ProcessExecutor {
     aborted: 0,
     outputLimited: 0,
   };
-  #nextId = 1;
 
   constructor(options: ProcessExecutorOptions = {}) {
     const maxActive = integer(options.maxActive, DEFAULT_EXEC_MAX_ACTIVE, "maxActive", 1);
@@ -287,21 +271,24 @@ export class ProcessExecutor {
   }
 
   snapshot(): ExecSnapshot {
-    const lanes = Object.fromEntries(
-      Object.keys(LANE_PRIORITY).map((lane) => [lane, { active: 0, queued: 0 }]),
-    ) as ExecSnapshot["lanes"];
-    for (const job of this.#active.values()) lanes[job.opts.lane].active++;
+    const lanes = {
+      interactive: { active: 0, queued: this.#queues.interactive.size },
+      default: { active: 0, queued: this.#queues.default.size },
+      background: { active: 0, queued: this.#queues.background.size },
+    };
+    for (const job of this.#active) lanes[job.opts.lane].active++;
     let oldestSubmittedAt = Infinity;
-    for (const job of this.#queue) {
-      lanes[job.opts.lane].queued++;
-      if (job.submittedAt < oldestSubmittedAt) oldestSubmittedAt = job.submittedAt;
+    for (const lane of LANES) {
+      for (const job of this.#queues[lane]) {
+        oldestSubmittedAt = Math.min(oldestSubmittedAt, job.submittedAt);
+      }
     }
     const now = this.#clock.now();
     return {
       active: this.#active.size,
-      queued: this.#queue.length,
+      queued: this.#queuedCount,
       oldestQueuedAgeMs:
-        this.#queue.length === 0 ? null : Math.max(0, now - oldestSubmittedAt),
+        this.#queuedCount === 0 ? null : Math.max(0, now - oldestSubmittedAt),
       limits: {
         active: this.#maxActive,
         queued: this.#maxQueued,
@@ -341,12 +328,8 @@ export class ProcessExecutor {
       );
     }
 
-    let resolve!: (result: ExecResult<ExecOutput>) => void;
-    const promise = new Promise<ExecResult<ExecOutput>>((done) => {
-      resolve = done;
-    });
+    const { promise, resolve } = Promise.withResolvers<ExecResult<ExecOutput>>();
     const job: ExecJob = {
-      id: this.#nextId++,
       cmd,
       args: [...args],
       opts,
@@ -393,7 +376,7 @@ export class ProcessExecutor {
     if (isSettled(job)) return promise;
 
     if (this.#canStartLane(job.opts.lane)) this.#start(job);
-    else this.#queue.push(job);
+    else this.#queues[opts.lane].add(job);
     return promise;
   }
 
@@ -411,7 +394,7 @@ export class ProcessExecutor {
   #start(job: ExecJob): void {
     if (job.state !== "queued") return;
     job.state = "active";
-    this.#active.set(job.id, job);
+    this.#active.add(job);
     if (job.opts.lane === "interactive") this.#activeInteractive++;
     this.#totals.started++;
 
@@ -517,8 +500,7 @@ export class ProcessExecutor {
   #finishQueued(job: ExecJob, error: Error, timedOut: boolean): void {
     if (job.state !== "queued") return;
     job.state = "settled";
-    const index = this.#queue.indexOf(job);
-    if (index >= 0) this.#queue.splice(index, 1);
+    this.#queues[job.opts.lane].delete(job);
     this.#settle(job, emptyResult(job.encoding, error, timedOut), false);
   }
 
@@ -527,7 +509,7 @@ export class ProcessExecutor {
     status: number | null,
     signal: NodeJS.Signals | null,
   ): void {
-    if (!this.#active.delete(job.id)) return;
+    if (!this.#active.delete(job)) return;
     if (job.opts.lane === "interactive") this.#activeInteractive--;
     if (isSettled(job)) this.#drain();
     else this.#settleActive(job, status, signal);
@@ -589,6 +571,10 @@ export class ProcessExecutor {
     }
   }
 
+  get #queuedCount(): number {
+    return this.#queues.interactive.size + this.#queues.default.size + this.#queues.background.size;
+  }
+
   #canStartLane(lane: ExecLane): boolean {
     if (this.#active.size >= this.#maxActive) return false;
     if (lane !== "background") return true;
@@ -597,32 +583,20 @@ export class ProcessExecutor {
   }
 
   #queueHasCapacity(lane: ExecLane): boolean {
-    if (this.#queue.length >= this.#maxQueued) return false;
-    if (lane === "interactive") return true;
-    let nonInteractive = 0;
-    for (const job of this.#queue) {
-      if (job.opts.lane !== "interactive") nonInteractive++;
-    }
-    return nonInteractive < this.#maxQueued - this.#interactiveQueueReserve;
+    if (this.#queuedCount >= this.#maxQueued) return false;
+    return lane === "interactive" ||
+      this.#queues.default.size + this.#queues.background.size < this.#maxQueued - this.#interactiveQueueReserve;
   }
 
   #drain(): void {
-    while (this.#active.size < this.#maxActive && this.#queue.length > 0) {
-      let nextIndex = -1;
-      for (let index = 0; index < this.#queue.length; index++) {
-        const candidate = this.#queue[index]!;
-        if (!this.#canStartLane(candidate.opts.lane)) continue;
-        if (
-          nextIndex === -1 ||
-          LANE_PRIORITY[candidate.opts.lane] <
-            LANE_PRIORITY[this.#queue[nextIndex]!.opts.lane]
-        ) {
-          nextIndex = index;
-        }
+    if (!this.#queuedCount) return;
+    for (const lane of LANES) {
+      const queue = this.#queues[lane];
+      while (queue.size && this.#canStartLane(lane)) {
+        const job = queue.values().next().value!;
+        queue.delete(job);
+        this.#start(job);
       }
-      if (nextIndex === -1) return;
-      const [next] = this.#queue.splice(nextIndex, 1);
-      if (next?.state === "queued") this.#start(next);
     }
   }
 }

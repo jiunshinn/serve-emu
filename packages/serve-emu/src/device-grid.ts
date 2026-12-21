@@ -35,21 +35,21 @@ export async function loadDeviceGrid(
     avdsPromise,
   ]);
 
-  const runningBySerial = new Map(
-    runningAvds.map((running) => [running.serial, running]),
-  );
-  const runningByAvd = new Map(
-    runningAvds.map((running) => [running.avd, running]),
-  );
+  const runningBySerial = new Map<string, string>();
+  const runningNames = new Set<string>();
+  for (const { serial, avd } of runningAvds) {
+    runningBySerial.set(serial, avd);
+    runningNames.add(avd);
+  }
   const rows: GridDevice[] = adbDevices.map((device) => {
-    const running = runningBySerial.get(device.serial);
+    const avd = runningBySerial.get(device.serial);
     const isEmulator = /^emulator-\d+$/.test(device.serial);
     return {
       id: device.serial,
       kind: isEmulator ? "emulator" : "physical",
       serial: device.serial,
-      avd: running?.avd ?? null,
-      name: running?.avd ?? device.serial,
+      avd: avd ?? null,
+      name: avd ?? device.serial,
       state: device.state,
       current: device.serial === currentSerial,
       canSelect: device.state === "device",
@@ -59,8 +59,7 @@ export async function loadDeviceGrid(
   });
 
   for (const avd of avds) {
-    const running = runningByAvd.get(avd);
-    if (running) continue;
+    if (runningNames.has(avd)) continue;
     rows.push({
       id: `avd:${avd}`,
       kind: "avd",

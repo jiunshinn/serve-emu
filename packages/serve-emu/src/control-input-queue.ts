@@ -1,3 +1,4 @@
+import { StreamWriter } from "./stream-writer.ts";
 import type { Socket } from "node:net";
 import { setTimeout as sleep } from "node:timers/promises";
 import {
@@ -57,175 +58,65 @@ export type ControlInputClock = {
   sleep(ms: number, signal: AbortSignal): Promise<void>;
 };
 
-type WriteWaiter = {
-  timer: ReturnType<typeof setTimeout>;
-  resolve: () => void;
-  reject: (reason: unknown) => void;
-  signal: AbortSignal;
-  onAbort: () => void;
-  callbackDone: boolean;
-  drained: boolean;
-  writeReturned: boolean;
-};
-
 function signalError(signal: AbortSignal, fallback: string): Error {
   return signal.reason instanceof Error
     ? signal.reason
     : new ControlInputError("control-queue-closed", fallback);
 }
 
-export class SocketControlWriter implements ControlBinaryWriter {
-  #failure: ControlInputError | null = null;
-  #waiters = new Set<WriteWaiter>();
+function controlFailure(
+  code: ControlInputErrorCode,
+  message: string,
+  cause: unknown,
+): ControlInputError {
+  const detail = cause instanceof Error ? cause.message : String(cause);
+  return new ControlInputError(code, `${message}: ${detail}`, undefined, { cause });
+}
 
+function closedError(code: "control-queue-closed" | "control-writer-closed", reason: Error) {
+  return reason instanceof ControlInputError
+    ? reason
+    : new ControlInputError(code, reason.message, undefined, { cause: reason });
+}
+
+export class SocketControlWriter extends StreamWriter implements ControlBinaryWriter {
   constructor(readonly socket: Socket, private readonly writeTimeoutMs = 5000) {
     positiveInteger(writeTimeoutMs, "writeTimeoutMs");
-    socket.on("drain", this.#onDrain);
-    socket.on("error", this.#onError);
-    socket.on("close", this.#onClose);
+    super(
+      socket,
+      (err) => controlFailure("control-writer-error", "scrcpy control write failed", err),
+      (signal) => signalError(signal, "control write aborted"),
+    );
+    socket.on("error", (err) => {
+      this.fail(controlFailure("control-writer-error", "scrcpy control socket error", err));
+    });
+    socket.on("close", () => {
+      this.fail(new ControlInputError("control-writer-closed", "scrcpy control socket closed"));
+    });
     if (socket.destroyed || !socket.writable) {
-      this.#failure = new ControlInputError(
-        "control-writer-closed",
-        "scrcpy control socket is not writable",
-      );
+      this.fail(new ControlInputError("control-writer-closed", "scrcpy control socket is not writable"));
     }
   }
 
-  async write(packet: Buffer, signal: AbortSignal): Promise<void> {
-    if (signal.aborted) throw signalError(signal, "control write aborted");
-    if (this.#failure) throw this.#failure;
-
-    await new Promise<void>((resolve, reject) => {
-      const waiter: WriteWaiter = {
-        timer: setTimeout(() => {
-          if (!this.#waiters.has(waiter)) return;
-          const error = new ControlInputError(
-            "control-writer-error",
-            "scrcpy control write timed out. Input delivery is uncertain.",
-          );
-          // The peer may already have received the packet. Retire this socket
-          // so a delayed write cannot overlap a later gesture.
-          this.#fail(error);
-          this.socket.destroy(error);
-        }, this.writeTimeoutMs),
-        resolve,
-        reject,
-        signal,
-        onAbort: () => {},
-        callbackDone: false,
-        drained: false,
-        writeReturned: false,
-      };
-      waiter.onAbort = () => {
-        this.#rejectWaiter(waiter, signalError(signal, "control write aborted"));
-      };
-      signal.addEventListener("abort", waiter.onAbort, { once: true });
-      this.#waiters.add(waiter);
-
-      if (this.#failure) {
-        this.#rejectWaiter(waiter, this.#failure);
-      } else if (signal.aborted) {
-        waiter.onAbort();
-      } else {
-        try {
-          const writable = this.socket.write(packet, (err?: Error | null) => {
-            if (err) {
-              this.#fail(
-                new ControlInputError(
-                  "control-writer-error",
-                  `scrcpy control write failed: ${err.message}`,
-                  undefined,
-                  { cause: err },
-                ),
-              );
-              return;
-            }
-            waiter.callbackDone = true;
-            this.#finishWaiterIfReady(waiter);
-          });
-          waiter.drained ||= writable;
-          waiter.writeReturned = true;
-          this.#finishWaiterIfReady(waiter);
-        } catch (err) {
-          this.#fail(
-            new ControlInputError(
-              "control-writer-error",
-              `scrcpy control write failed: ${err instanceof Error ? err.message : String(err)}`,
-              undefined,
-              { cause: err },
-            ),
-          );
-        }
-      }
-    });
+  override async write(packet: Buffer, signal: AbortSignal): Promise<void> {
+    const timer = setTimeout(() => {
+      const error = new ControlInputError(
+        "control-writer-error",
+        "scrcpy control write timed out. Input delivery is uncertain.",
+      );
+      // Retire the socket so a late write cannot overlap the next gesture.
+      this.fail(error);
+      this.socket.destroy(error);
+    }, this.writeTimeoutMs);
+    try {
+      await super.write(packet, signal);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   close(reason: Error): void {
-    const failure =
-      reason instanceof ControlInputError
-        ? reason
-        : new ControlInputError(
-            "control-writer-closed",
-            reason.message,
-            undefined,
-            { cause: reason },
-          );
-    this.#fail(failure);
-  }
-
-  #onDrain = () => {
-    for (const waiter of Array.from(this.#waiters)) {
-      waiter.drained = true;
-      this.#finishWaiterIfReady(waiter);
-    }
-  };
-
-  #onError = (err: Error) => {
-    this.#fail(
-      new ControlInputError(
-        "control-writer-error",
-        `scrcpy control socket error: ${err.message}`,
-        undefined,
-        { cause: err },
-      ),
-    );
-  };
-
-  #onClose = () => {
-    this.#fail(
-      new ControlInputError(
-        "control-writer-closed",
-        "scrcpy control socket closed",
-      ),
-    );
-  };
-
-  #fail(failure: ControlInputError): void {
-    if (!this.#failure) this.#failure = failure;
-    for (const waiter of Array.from(this.#waiters)) {
-      this.#rejectWaiter(waiter, this.#failure);
-    }
-  }
-
-  #finishWaiterIfReady(waiter: WriteWaiter): void {
-    if (
-      !waiter.writeReturned ||
-      !waiter.callbackDone ||
-      !waiter.drained
-    ) {
-      return;
-    }
-    if (!this.#waiters.delete(waiter)) return;
-    clearTimeout(waiter.timer);
-    waiter.signal.removeEventListener("abort", waiter.onAbort);
-    waiter.resolve();
-  }
-
-  #rejectWaiter(waiter: WriteWaiter, reason: unknown): void {
-    if (!this.#waiters.delete(waiter)) return;
-    clearTimeout(waiter.timer);
-    waiter.signal.removeEventListener("abort", waiter.onAbort);
-    waiter.reject(reason);
+    this.fail(closedError("control-writer-closed", reason));
   }
 }
 
@@ -424,15 +315,7 @@ export class ControlInputQueue {
 
   close(reason: Error = new Error("control input queue closed")): void {
     if (this.#closedError) return;
-    this.#closedError =
-      reason instanceof ControlInputError
-        ? reason
-        : new ControlInputError(
-            "control-queue-closed",
-            reason.message,
-            undefined,
-            { cause: reason },
-          );
+    this.#closedError = closedError("control-queue-closed", reason);
     this.#controller.abort(this.#closedError);
     this.#writer.close?.(this.#closedError);
     this.#heldKeys.clear();

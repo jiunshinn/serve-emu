@@ -1,17 +1,8 @@
-import type { DeviceService } from "../../device-service.ts";
 import type { StreamQuality } from "../../shared/api-contracts.ts";
-import type { ApiDependencies } from "../dependencies.ts";
 import { ApiError } from "../api-error.ts";
-import type { ApiRoute } from "../router.ts";
-import {
-  choice,
-  deviceGet,
-  deviceSet,
-  jsonHandler,
-  readObject,
-} from "./device-route-helpers.ts";
+import { jsonHandler, getJson, postJson, objectPayload, settingRoutes, snapshot, type Route } from "./helpers.ts";
 
-export function deviceRoutes(): ApiRoute<ApiDependencies>[] {
+export function deviceRoutes(): Route[] {
   return [
     {
       method: "GET",
@@ -22,208 +13,126 @@ export function deviceRoutes(): ApiRoute<ApiDependencies>[] {
         "internal_error",
       ),
     },
-    {
-      method: "GET",
-      path: "/api",
-      handler: async ({ deps }) => {
-        const { requestContext } = deps;
-        return Response.json({
-          generation: requestContext.generation,
-          serial: requestContext.serial,
-          device: requestContext.scrcpy.meta.deviceName,
-          codec: requestContext.scrcpy.meta.codecId,
-          size: {
-            width: requestContext.screen.width,
-            height: requestContext.screen.height,
-          },
-          status: requestContext.status,
-          clients: requestContext.clients.size,
-        });
-      },
-    },
-    {
-      method: "GET",
-      path: "/api/devices",
-      handler: jsonHandler(async (_req, deps) => {
-        const { requestContext } = deps;
-        const devices = await deps.runForPublishedContext(requestContext, () =>
-          deps.listDevices(),
+    snapshot("/api", ({ generation, serial, scrcpy, screen, status, clients }) => ({
+      generation,
+      serial,
+      device: scrcpy.meta.deviceName,
+      codec: scrcpy.meta.codecId,
+      size: { width: screen.width, height: screen.height },
+      status,
+      clients: clients.size,
+    })),
+    getJson("/api/devices", async ({ runForPublishedContext, requestContext, listDevices }) => {
+      const devices = await runForPublishedContext(requestContext, () => listDevices());
+      return {
+        ok: true,
+        currentSerial: requestContext.serial,
+        devices: devices.map((device) => ({
+          ...device,
+          current: device.serial === requestContext.serial,
+        })),
+      };
+    }),
+    getJson("/api/device-grid", ({ deviceGrid, requestContext }) => deviceGrid(requestContext)),
+    postJson("/api/devices/select", async (body, { switchSession }) => {
+      const { serial } = objectPayload(body, "select");
+      if (typeof serial !== "string" || !serial.trim()) throw new Error("serial is required");
+      return Response.json(await switchSession(serial.trim()));
+    }, { session: "published" }),
+    postJson("/api/avds/start", async (payload, deps) => {
+      const body = objectPayload(payload, "start");
+      const { avd } = body;
+      if (typeof avd !== "string" || !avd.trim()) throw new Error("avd is required");
+      const cameras: { cameraBack?: string; cameraFront?: string } = {};
+      for (const key of ["cameraBack", "cameraFront"] as const) {
+        const value = body[key];
+        if (value === undefined) continue;
+        if (typeof value !== "string") {
+          throw new ApiError(400, "invalid_request", `${key} must be a string`);
+        }
+        cameras[key] = value;
+      }
+      try {
+        deps.validateCameras(cameras);
+      } catch (cause) {
+        throw new ApiError(
+          400,
+          "invalid_request",
+          cause instanceof Error ? cause.message : "Invalid camera mode",
+          { cause },
         );
+      }
+      const select = body.select !== false;
+      // Refuse before a cold boot that the switch would only throw away.
+      if (select) deps.assertCanSwitch();
+      // A client that gives up during a long cold boot does not cancel it:
+      // agents often time out first and pick the emulator up later. The
+      // server owns the launch and stops it when it stops.
+      const launch = await deps.launchEmulator({ avd: avd.trim(), ...cameras });
+      if (!select) {
+        return Response.json({ ok: true, serial: launch.serial, avd: avd.trim() });
+      }
+      try {
+        deps.sessions.assertPublished(deps.requestContext);
         return Response.json({
-          ok: true,
-          currentSerial: requestContext.serial,
-          devices: devices.map((device) => ({
-            ...device,
-            current: device.serial === requestContext.serial,
-          })),
+          ...(await deps.switchSession(launch.serial)),
+          avd: avd.trim(),
         });
-      }),
-    },
-    {
-      method: "GET",
-      path: "/api/device-grid",
-      handler: jsonHandler(async (_req, deps) =>
-        Response.json(await deps.deviceGrid(deps.requestContext)),
-      ),
-    },
-    {
-      method: "POST",
-      path: "/api/devices/select",
-      handler: jsonHandler(async (req, deps) => {
-        const { serial } = await readObject(
-          req,
-          deps,
-          "select payload must be an object",
-          false,
-        );
-        if (typeof serial !== "string" || !serial.trim()) {
-          throw new Error("serial is required");
-        }
-        return Response.json(await deps.switchSession(serial.trim()));
-      }),
-    },
-    {
-      method: "POST",
-      path: "/api/avds/start",
-      handler: jsonHandler(async (req, deps) => {
-        const body = await readObject(req, deps, "start payload must be an object", false);
-        const { avd } = body;
-        if (typeof avd !== "string" || !avd.trim()) throw new Error("avd is required");
-        const cameras: { cameraBack?: string; cameraFront?: string } = {};
-        for (const key of ["cameraBack", "cameraFront"] as const) {
-          const value = body[key];
-          if (value === undefined) continue;
-          if (typeof value !== "string") {
-            throw new ApiError(400, "invalid_request", `${key} must be a string`);
-          }
-          cameras[key] = value;
-        }
-        try {
-          deps.validateCameras(cameras);
-        } catch (cause) {
-          throw new ApiError(
-            400,
-            "invalid_request",
-            cause instanceof Error ? cause.message : "Invalid camera mode",
-            { cause },
-          );
-        }
-        const select = body.select !== false;
-        // Refuse before a cold boot that the switch would only throw away.
-        if (select) deps.assertCanSwitch();
-        // A client that gives up during a long cold boot does not cancel it:
-        // agents often time out first and pick the emulator up later. The
-        // server owns the launch and stops it when it stops.
-        const launch = await deps.launchEmulator({ avd: avd.trim(), ...cameras });
-        if (!select) {
-          return Response.json({ ok: true, serial: launch.serial, avd: avd.trim() });
-        }
-        try {
-          deps.sessions.assertPublished(deps.requestContext);
-          return Response.json({
-            ...(await deps.switchSession(launch.serial)),
-            avd: avd.trim(),
-          });
-        } catch (err) {
-          await launch.stop();
-          throw err;
-        }
-      }),
-    },
-    {
-      method: "POST",
-      path: "/api/avds/stop",
-      handler: jsonHandler(async (req, deps) => {
-        const { requestContext, sessions } = deps;
-        const body = await readObject(req, deps, "stop payload must be an object", false);
-        let serial = typeof body.serial === "string" ? body.serial.trim() : "";
-        if (!serial && typeof body.avd === "string" && body.avd.trim()) {
-          const running = await deps.listActiveAvds();
-          sessions.assertPublished(requestContext);
-          serial = running.find((entry) => entry.avd === body.avd)?.serial ?? "";
-        }
-        if (!serial) throw new Error("serial or running avd is required");
-        if (!/^emulator-\d+$/.test(serial)) {
-          throw new Error(`${serial} is not an emulator`);
-        }
-        if (serial === requestContext.serial) {
-          await sessions.stop(requestContext, "current emulator stopped", {
-            byClient: true,
-          });
-        }
-        await deps.killEmulator(serial);
+      } catch (err) {
+        await launch.stop();
+        throw err;
+      }
+    }, { session: "published" }),
+    postJson("/api/avds/stop", async (body, deps) => {
+      const { requestContext, sessions, listActiveAvds, killEmulator } = deps;
+      const payload = objectPayload(body, "stop");
+      let serial = typeof payload.serial === "string" ? payload.serial.trim() : "";
+      if (!serial && typeof payload.avd === "string" && payload.avd.trim()) {
+        const running = await listActiveAvds();
         sessions.assertPublished(requestContext);
-        return Response.json({ ok: true, serial });
-      }),
-    },
-    ...settingRoutes("orientation", "orientation",
-      choice("orientation", ["auto", "portrait", "landscape"] as const,
-        "orientation must be auto, portrait, or landscape"),
-      (d, s, g) => d.orientation(s, g), (d, s, v, g) => d.setOrientation(s, v, g)),
-    ...settingRoutes("night-mode", "nightMode",
-      choice("mode", ["dark", "light", "auto"] as const,
-        "mode must be dark, light, or auto"),
-      (d, s, g) => d.nightMode(s, g), (d, s, v, g) => d.setNightMode(s, v, g)),
-    ...settingRoutes("font-scale", "fontScale", (payload) => {
+        serial = running.find((item) => item.avd === payload.avd)?.serial ?? "";
+      }
+      if (!serial) throw new Error("serial or running avd is required");
+      if (!/^emulator-\d+$/.test(serial)) throw new Error(`${serial} is not an emulator`);
+      if (serial === requestContext.serial) {
+        await sessions.stop(requestContext, "current emulator stopped", { byClient: true });
+      }
+      await killEmulator(serial);
+      sessions.assertPublished(requestContext);
+      return Response.json({ ok: true, serial });
+    }, { session: "published" }),
+    ...settingRoutes("/api/orientation", "orientation", ({ orientation }, { device }) => {
+      if (orientation !== "auto" && orientation !== "portrait" && orientation !== "landscape") {
+        throw new Error("orientation must be auto, portrait, or landscape");
+      }
+      return ({ serial }, signal) => device.setOrientation(serial, orientation, signal);
+    }),
+    ...settingRoutes("/api/night-mode", "nightMode", ({ mode }, { device }) => {
+      if (mode !== "dark" && mode !== "light" && mode !== "auto") {
+        throw new Error("mode must be dark, light, or auto");
+      }
+      return ({ serial }, signal) => device.setNightMode(serial, mode, signal);
+    }),
+    ...settingRoutes("/api/font-scale", "fontScale", (payload, { device }) => {
       const scale = Number(payload.scale);
       if (!Number.isFinite(scale) || scale < 0.7 || scale > 2) {
         throw new Error("scale must be a number between 0.7 and 2.0");
       }
-      return scale;
-    },
-      (d, s, g) => d.fontScale(s, g), (d, s, v, g) => d.setFontScale(s, v, g)),
-    ...settingRoutes("network", "network", (payload) => {
-      if (typeof payload.enabled !== "boolean") throw new Error("enabled must be a boolean");
-      return payload.enabled;
-    },
-      (d, s, g) => d.network(s, g), (d, s, v, g) => d.setNetwork(s, v, g)),
+      return ({ serial }, signal) => device.setFontScale(serial, scale, signal);
+    }),
+    ...settingRoutes("/api/network", "network", ({ enabled }, { device }) => {
+      if (typeof enabled !== "boolean") throw new Error("enabled must be a boolean");
+      return ({ serial }, signal) => device.setNetwork(serial, enabled, signal);
+    }),
     {
       method: "GET",
       path: "/api/stream-quality",
-      handler: async ({ deps }) =>
-        Response.json(deps.streamQuality(deps.requestContext)),
+      handler: ({ deps }) => Response.json(deps.streamQuality(deps.requestContext)),
     },
-    {
-      method: "POST",
-      path: "/api/stream-quality",
-      handler: jsonHandler(async (req, deps) => {
-        const payload = await readObject(
-          req,
-          deps,
-          "stream quality payload must be an object",
-          false,
-        );
-        return Response.json(
-          await deps.setStreamQuality(
-            deps.requestContext,
-            parseQualityPatch(payload),
-          ),
-        );
-      }),
-    },
-  ];
-}
-
-/** GET and POST handlers for one device setting at `/api/<path>`. */
-function settingRoutes<const Key extends string, Value>(
-  path: string,
-  key: Key,
-  validate: (payload: Record<string, unknown>) => Value,
-  get: (device: DeviceService, serial: string, signal: AbortSignal) => Promise<unknown>,
-  set: (
-    device: DeviceService,
-    serial: string,
-    value: Value,
-    signal: AbortSignal,
-  ) => Promise<unknown>,
-): ApiRoute<ApiDependencies>[] {
-  return [
-    { method: "GET", path: `/api/${path}`, handler: deviceGet(key, get) },
-    {
-      method: "POST",
-      path: `/api/${path}`,
-      handler: deviceSet(key, path.replace("-", " "), validate, set),
-    },
+    postJson("/api/stream-quality", async (payload, deps) => {
+      const patch = parseQualityPatch(objectPayload(payload, "stream quality"));
+      return Response.json(await deps.setStreamQuality(deps.requestContext, patch));
+    }, { session: "published" }),
   ];
 }
 

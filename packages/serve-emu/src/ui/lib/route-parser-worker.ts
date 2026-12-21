@@ -102,29 +102,23 @@ export class RouteParserWorkerController {
       cancelNotified: false,
     };
     this.#active = active;
-    const totalBytes = Number.isSafeInteger(command.file.size) && command.file.size >= 0
-      ? command.file.size
-      : Number.POSITIVE_INFINITY;
-    const postProgress = (
-      stage: "reading" | "parsing",
-      bytesRead: number,
-      processed = 0,
-      waypoints = 0,
-    ) => this.#post({
-      type: "progress",
-      requestId: command.requestId,
-      stage,
-      bytesRead,
-      totalBytes,
-      processed,
-      waypoints,
-    });
-    this.#post({
-      type: "accepted",
-      requestId: command.requestId,
-      fileName: command.file.name,
-      totalBytes,
-    });
+    const { requestId, file } = command;
+    const { signal } = active.abortController;
+    const totalBytes = Number.isSafeInteger(file.size) && file.size >= 0 ? file.size : Infinity;
+    this.#post({ type: "accepted", requestId, fileName: file.name, totalBytes });
+
+    const isCurrent = () => !signal.aborted && this.#active === active;
+    const report = (bytesRead: number, progress?: RouteParseProgress) => {
+      this.#post({
+        type: "progress",
+        requestId,
+        stage: progress?.stage ?? "reading",
+        bytesRead,
+        totalBytes,
+        processed: progress?.processed ?? 0,
+        waypoints: progress?.waypoints ?? 0,
+      });
+    };
 
     try {
       const maxFileBytes = boundedFileLimit(command.maxFileBytes);
@@ -134,22 +128,20 @@ export class RouteParserWorkerController {
           `route file exceeds the ${maxFileBytes} byte limit`,
         );
       }
-      postProgress("reading", 0);
-      const text = await command.file.text();
-      if (active.abortController.signal.aborted || this.#active !== active) return;
-      postProgress("reading", totalBytes);
-      const result = await parseRouteText(text, command.file.name, {
+      report(0);
+      const text = await file.text();
+      if (!isCurrent()) return;
+      report(totalBytes);
+      const result = await parseRouteText(text, file.name, {
         limits: command.limits,
-        signal: active.abortController.signal,
-        onProgress: (progress: RouteParseProgress) => {
-          if (active.abortController.signal.aborted || this.#active !== active) return;
-          postProgress(progress.stage, totalBytes, progress.processed, progress.waypoints);
+        signal,
+        onProgress: (progress) => {
+          if (isCurrent()) report(totalBytes, progress);
         },
       });
-      if (active.abortController.signal.aborted || this.#active !== active) return;
-      this.#post({ type: "result", requestId: command.requestId, result });
+      if (isCurrent()) this.#post({ type: "result", requestId, result });
     } catch (error) {
-      if (active.abortController.signal.aborted) {
+      if (signal.aborted) {
         if (!active.cancelNotified) this.#cancel(active, "cancelled");
         return;
       }
@@ -158,7 +150,7 @@ export class RouteParserWorkerController {
         : new RouteParseError("invalid-route", error instanceof Error ? error.message : String(error));
       this.#post({
         type: "error",
-        requestId: command.requestId,
+        requestId,
         error: { code: routeError.code, message: routeError.message },
       });
     } finally {
